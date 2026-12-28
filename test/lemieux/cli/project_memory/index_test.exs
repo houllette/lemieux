@@ -5,7 +5,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Indexer, Search, Vectors}
-  alias Lemieux.{Contract, Embeddings}
+  alias Lemieux.Contract
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory.Episodes
 
@@ -19,8 +19,8 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "a repair queued during a refresh uses the latest sources without a second writer", c do
     assert :ok = seed(c, 1, 0)
-    runtime = :"index_refresh_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     session = self()
     encoder = pausing_encoder(c.encoder, :document)
     indexer = start_supervised!({Indexer, {runtime, session, encoder}})
@@ -46,8 +46,8 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "the indexer backs off for a missing model but treats a busy journal as contention", c do
     assert :ok = seed(c, 1, 0)
-    runtime = :"index_recovery_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     digest = Path.join(c.tmp_dir, "model.digest")
     encoder = %{c.encoder | digest: fn -> File.read(digest) end}
     indexer = start_supervised!({Indexer, {runtime, self(), encoder}})
@@ -79,7 +79,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     assert :ok = seed(c, 512, 128)
     assert {:ok, []} = ProjectMemory.search(c.dir, "printing color")
     assert {:ok, 640} = Index.reconcile(c.encoder)
-    assert length(documents(640)) == 640
+    documents(640)
 
     path = Vectors.path(c.dir)
     assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
@@ -107,8 +107,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "corrections re-encode the changed source alone and withdrawal survives deletion and rebuild",
        c do
-    assert :ok = seed(c, 2, 2)
-    assert {:ok, 4} = Index.reconcile(c.encoder)
+    assert {:ok, 4} = seed_index(c, 2, 2)
     documents(4)
     assert {:ok, [pin]} = Episodes.search(c.grant, %{id: "item-1"})
 
@@ -167,8 +166,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     attrs = %{id: "item-1", supersedes: [pin["episode_revision"]]}
     assert {:ok, _} = Episodes.put(c.grant, attrs, [source("Use indigo instead.", 20)])
     assert {:error, :conflict} = Episodes.put(c.grant, attrs, [source("Use amber.", 21)])
-    send(worker, :resume)
-    assert {:error, :stale} = Task.await(job)
+    assert {:error, :stale} = resume_encoding(job, worker)
     refute_received {:encoding, _, _}
     assert :missing = Vectors.read(c.dir)
     assert {:ok, 19} = Index.reconcile(c.encoder)
@@ -179,15 +177,13 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   end
 
   test "forget while a question is being encoded forces fresh word results", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     documents(2)
     {job, worker} = suspend(c, :query, &Search.project(&1, "printing color", :interactive))
     assert {:ok, [pin]} = Episodes.search(c.grant, %{id: "item-1"})
     assert :ok = Episodes.forget(c.grant, pin["episode_revision"])
     assert {:ok, _} = Storage.set({:project, c.dir}, "replacement", "Use green printing color.")
-    send(worker, :resume)
-    assert {:ok, [%{"key" => "replacement"}], :stale} = Task.await(job)
+    assert {:ok, [%{"key" => "replacement"}], :stale} = resume_encoding(job, worker)
     assert {:ok, 2} = Index.reconcile(c.encoder)
     assert documents(1) == ["replacement Use green printing color."]
     assert :ok = ProjectMemory.prune(c.dir)
@@ -198,29 +194,26 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
 
   test "disable rotates authority and rejects late publication even after immediate re-enrollment",
        c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     documents(2)
     assert {:ok, _} = Storage.set({:project, c.dir}, "extra", "Blue.")
     {job, worker} = suspend(c, :document, &Index.reconcile/1)
     assert {:ok, _} = ProjectMemory.configure(c.dir, false)
     assert :missing = Vectors.read(c.dir)
     assert {:ok, _} = ProjectMemory.configure(c.dir, true)
-    send(worker, :resume)
-    assert {:error, :disabled} = Task.await(job)
+    assert {:error, :disabled} = resume_encoding(job, worker)
     assert {:error, :unauthorized} = Search.project(c.encoder, "printing color", :operator)
     assert :missing = Vectors.read(c.dir)
     fresh = reopen(c)
     assert {:ok, 3} = Index.reconcile(fresh)
-    assert length(documents(3)) == 3
+    documents(3)
   end
 
   test "a config edit interrupts pending work and a changed tag cannot mix batches", c do
     seed(c, 18, 1)
     {job, worker} = suspend(c, :document, &Index.reconcile/1)
     File.write!(c.config.path, JSON.encode!(%{"memory_search" => %{"mode" => "off"}}))
-    send(worker, :resume)
-    assert {:error, :disabled} = Task.await(job)
+    assert {:error, :disabled} = resume_encoding(job, worker)
     refute_received {:encoding, _, _}
     assert :missing = Vectors.read(c.dir)
 
@@ -241,8 +234,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   end
 
   test "a valid envelope cannot smuggle non-unit or non-finite document vectors", c do
-    seed(c, 1, 0)
-    assert {:ok, 1} = Index.reconcile(c.encoder)
+    assert {:ok, 1} = seed_index(c, 1, 0)
     documents(1)
     assert {:ok, index} = Vectors.read(c.dir)
     [id] = Map.keys(index.rows)
@@ -272,8 +264,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   end
 
   test "corrupt, shared, truncated, symlink and incomplete indexes cannot supply evidence", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     documents(2)
     file = Vectors.path(c.dir)
     original = File.read!(file)
@@ -286,14 +277,14 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     refute_received {:query, _}
     File.write!(file <> ".pending", "interrupted")
     assert {:ok, 2} = Index.reconcile(c.encoder)
-    assert length(documents(2)) == 2
+    documents(2)
     refute File.exists?(file <> ".pending")
     assert {:ok, index} = Vectors.read(c.dir)
     [keep | _] = Map.keys(index.rows)
     assert :ok = Vectors.write(c.dir, %{index | rows: Map.take(index.rows, [keep])})
     assert {:ok, [], :indexing} = Search.project(c.encoder, "printing color", :interactive)
     assert {:ok, 2} = Index.reconcile(c.encoder)
-    assert length(documents(1)) == 1
+    documents(1)
 
     target = c.dir <> ".unrelated"
     File.rename!(file, target)
@@ -302,7 +293,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     assert {:ok, 2} = Index.reconcile(c.encoder)
     assert File.read!(target) == original
     assert File.lstat!(file).type == :regular
-    assert length(documents(2)) == 2
+    documents(2)
   end
 
   test "key revocation during a build, changed dimensions and bad outputs never publish", c do
@@ -310,8 +301,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     {job, worker} = suspend(c, :document, &Index.reconcile/1)
     assert {:ok, row} = Storage.recall({:project, c.dir}, "rule.1")
     assert :ok = Storage.forget({:project, c.dir}, "rule.1", row["entry_id"])
-    send(worker, :resume)
-    assert {:error, :stale} = Task.await(job)
+    assert {:error, :stale} = resume_encoding(job, worker)
     assert :missing = Vectors.read(c.dir)
     assert {:ok, 1} = Index.reconcile(c.encoder)
     assert documents(1) == ["Use quartz for press exports."]
@@ -325,8 +315,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
   end
 
   test "a partial or interrupted manual repair cannot publish over a complete generation", c do
-    seed(c, 16, 1)
-    assert {:ok, 17} = Index.reconcile(c.encoder)
+    assert {:ok, 17} = seed_index(c, 16, 1)
     documents(17)
     saved = File.read!(Vectors.path(c.dir))
     owner = self()
@@ -345,8 +334,7 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
     {job, worker} = suspend(c, :document, &Index.reindex/1)
     assert {:ok, _} = ProjectMemory.configure(c.dir, false)
     assert {:ok, _} = ProjectMemory.configure(c.dir, true)
-    send(worker, :resume)
-    assert {:error, :disabled} = Task.await(job)
+    assert {:error, :disabled} = resume_encoding(job, worker)
     assert :missing = Vectors.read(c.dir)
     assert {:error, :disabled} = Index.reindex(c.encoder)
     assert {:ok, %{"history" => 16}} = ProjectMemory.counts(c.dir)
@@ -355,33 +343,12 @@ defmodule Lemieux.CLI.ProjectMemory.IndexTest do
              Storage.recall({:project, c.dir}, "rule.1")
   end
 
-  defp replace_encoder(encoder, fun) do
-    %{encoder | embedder: Embeddings.new(encoder.embedder.id, fun)}
-  end
-
-  defp suspend(c, intent, action) do
-    paused = pausing_encoder(c.encoder, intent)
-    job = Task.async(fn -> action.(paused) end)
-    assert_receive {:encoding, worker, _}
-    {job, worker}
-  end
-
-  defp pausing_encoder(encoder, intent) do
-    owner = self()
-
-    replace_encoder(encoder, fn ^intent, texts ->
-      send(owner, {:encoding, self(), texts})
-
-      receive do
-        :resume -> {:ok, Enum.map(texts, &vector/1)}
-      after
-        :timer.minutes(1) -> :error
-      end
-    end)
-  end
-
   defp documents(n, acc \\ [])
-  defp documents(0, acc), do: acc
+
+  defp documents(0, acc) do
+    refute_received {:document, _}
+    acc
+  end
 
   defp documents(n, acc) do
     assert_received {:document, batch}

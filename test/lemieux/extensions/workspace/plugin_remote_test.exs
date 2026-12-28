@@ -6,6 +6,9 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Plugin.Marketplace
   alias Lemieux.Extensions.Workspace.Plugin.Remote
@@ -17,9 +20,8 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     # `:filename.basedir/2` answers a binary for a binary name; the default
     # went through `List.to_string/1` and every remote marketplace crashed.
     test "is a path under the user cache, not a crash" do
-      root = Remote.default_cache_root()
-      assert is_binary(root)
-      assert String.ends_with?(root, Path.join("lemieux", "plugins"))
+      assert Remote.default_cache_root() ==
+               Path.join(:filename.basedir(:user_cache, "lemieux"), "plugins")
     end
 
     # The one test that uses the real per-user cache: what it checks is that
@@ -65,7 +67,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
 
       assert {:ok, plugin} = Marketplace.resolve(catalog, "moving@team", cache_dir: cache)
       assert Enum.map(plugin.skills, &Skill.qualified_name/1) == ["moving:review"]
-      assert git!(plugin.root, ["rev-parse", "HEAD"]) |> String.trim() == pinned
+      assert git(plugin.root, ["rev-parse", "HEAD"]) |> String.trim() == pinned
 
       # The pin's checkout is the checkout from now on, without the network.
       offline = fn _args -> raise "a cached pin must not run git" end
@@ -94,6 +96,51 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     end
   end
 
+  test "a selected remote git plugin is materialized and cached", %{tmp_dir: tmp_dir} do
+    repository = Path.join(tmp_dir, "remote-plugin")
+    skill(repository, "review")
+    sha = commit(repository, "fixture")
+    catalog = catalog(tmp_dir, "remote", %{"ref" => "main", "sha" => sha}, repository)
+
+    cache = Path.join(tmp_dir, "cache")
+    assert {:ok, plugin} = Marketplace.resolve(catalog, "remote@team", cache_dir: cache)
+
+    assert plugin.name == "remote"
+    assert [loaded_skill] = plugin.skills
+    assert Skill.qualified_name(loaded_skill) == "remote:review"
+
+    no_git = fn _args -> raise "a pinned cache hit must not invoke git" end
+
+    assert {:ok, _cached} =
+             Marketplace.resolve(catalog, "remote@team", cache_dir: cache, git: no_git)
+  end
+
+  test "a remote git marketplace retains relative plugin sources", %{tmp_dir: tmp_dir} do
+    assert {:ok, catalog} =
+             Marketplace.read(remote_catalog(tmp_dir), cache_dir: Path.join(tmp_dir, "cache"))
+
+    assert {:ok, plugin} = Marketplace.resolve(catalog, "quality@team")
+    assert [loaded_skill] = plugin.skills
+    assert Skill.qualified_name(loaded_skill) == "quality:review"
+  end
+
+  # The pin is fetched and checked out whatever the branch says, so a pin the
+  # repository does not have is a fetch that fails, naming the pin.
+  test "a pinned remote plugin refuses a revision the repository does not have", %{
+    tmp_dir: tmp_dir
+  } do
+    repository = Path.join(tmp_dir, "pinned-plugin")
+    skill(repository, "review")
+    commit(repository, "fixture")
+    missing = String.duplicate("0", 40)
+    catalog = catalog(tmp_dir, "remote", %{"ref" => "main", "sha" => missing}, repository)
+
+    assert {:error, reason} =
+             Marketplace.resolve(catalog, "remote@team", cache_dir: Path.join(tmp_dir, "cache"))
+
+    assert reason =~ "could not fetch pinned #{missing}"
+  end
+
   describe "a pinned plugin whose branch is gone" do
     test "is cloned from the default branch and checked out at its pin", %{tmp_dir: tmp_dir} do
       repository = Path.join(tmp_dir, "pruned-plugin")
@@ -107,7 +154,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
                Marketplace.resolve(catalog, "pruned@team", cache_dir: Path.join(tmp_dir, "cache"))
 
       assert Enum.map(plugin.skills, &Skill.qualified_name/1) == ["pruned:review"]
-      assert git!(plugin.root, ["rev-parse", "HEAD"]) |> String.trim() == pinned
+      assert git(plugin.root, ["rev-parse", "HEAD"]) |> String.trim() == pinned
     end
   end
 
@@ -120,6 +167,27 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
           "name" => name,
           "plugins" => [%{"name" => "quality", "source" => "./plugins/quality"}]
         })
+
+    test "a direct marketplace URL is fetched but cannot anchor relative plugins", %{
+      tmp_dir: tmp_dir
+    } do
+      get = fn @url -> {:ok, 200, body("remote")} end
+
+      assert {:ok, catalog} =
+               Marketplace.read(@url, get: get, cache_dir: Path.join(tmp_dir, "cache"))
+
+      assert catalog.root == nil
+      assert {:error, reason} = Marketplace.resolve(catalog, "quality@remote")
+      assert reason =~ "direct marketplace.json URL has no repository root"
+      refute File.exists?(Path.join(tmp_dir, "plugins/quality"))
+    end
+
+    test "rejects an empty response as a catalog", %{tmp_dir: dir} do
+      assert {:error, message} =
+               Marketplace.read(@url, get: fn @url -> {:ok, 200, ""} end, cache_dir: dir)
+
+      assert message =~ "could not parse #{@url}"
+    end
 
     test "is not fetched again while the copy is fresh", %{tmp_dir: tmp_dir} do
       cache = Path.join(tmp_dir, "cache")
@@ -279,8 +347,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
 
   describe "discovery" do
     test "names an unreachable marketplace and starts without it", %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       offline = fn _args -> {"fatal: unable to access the repository", 128} end
 
       assert {:ok, workspace} =
@@ -303,8 +370,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     end
 
     test "names a plugin directory it could not read and keeps the others", %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       good = Path.join(tmp_dir, "good")
       skill(good, "review")
       missing = Path.join(tmp_dir, "missing")
@@ -337,7 +403,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     end
   end
 
-  test "invalid sources, empty catalogs and oversized responses cannot populate a cache", %{
+  test "invalid sources, missing files and oversized responses cannot populate a cache", %{
     tmp_dir: dir
   } do
     cache = Path.join(dir, "cache")
@@ -439,14 +505,7 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     repository = Path.join(tmp_dir, "remote-marketplace")
     skill(Path.join(repository, "plugins/quality"), "review")
 
-    write(
-      repository,
-      ".claude-plugin/marketplace.json",
-      JSON.encode!(%{
-        "name" => "team",
-        "plugins" => [%{"name" => "quality", "source" => "./plugins/quality"}]
-      })
-    )
+    write(repository, ".claude-plugin/marketplace.json", body("team"))
 
     commit(repository, "catalog")
     "file://#{repository}"
@@ -481,37 +540,15 @@ defmodule Lemieux.Extensions.Workspace.PluginRemoteTest do
     )
   end
 
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
-
   defp commit(repository, message) do
     File.mkdir_p!(repository)
 
     unless File.dir?(Path.join(repository, ".git")),
-      do: git!(repository, ["init", "-b", "main"])
+      do: git(repository, ["init", "-b", "main"])
 
-    git!(repository, ["add", "-A", "."])
+    git(repository, ["add", "-A", "."])
 
-    git!(repository, [
-      "-c",
-      "user.name=Lemieux",
-      "-c",
-      "user.email=lmx@example.test",
-      "commit",
-      "-m",
-      message
-    ])
-
-    repository |> git!(["rev-parse", "HEAD"]) |> String.trim()
-  end
-
-  defp git!(repository, args) do
-    {output, status} = System.cmd("git", ["-C", repository | args], stderr_to_stdout: true)
-    assert status == 0, output
-    output
+    git(repository, ["commit", "-m", message])
+    repository |> git(["rev-parse", "HEAD"]) |> String.trim()
   end
 end

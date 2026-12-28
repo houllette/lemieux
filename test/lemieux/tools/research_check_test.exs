@@ -3,13 +3,18 @@ defmodule Lemieux.Tools.ResearchCheckTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.ResearchCheck
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @url "https://example.org/docs/release"
+  @claim %{
+    "fact" => "The 1.36 API version",
+    "url" => @url,
+    "passage" => "Workload API to v1alpha2"
+  }
 
   defmodule FetchedPage do
     @behaviour Lemieux.Tool
@@ -44,47 +49,19 @@ defmodule Lemieux.Tools.ResearchCheckTest do
   end
 
   test "checks every passage against actual successful fetch receipts", %{tmp_dir: dir} do
-    supervisor = :"research_check_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    context = SessionFixtures.runtime(%{tmp_dir: dir})
 
-    provider =
-      Scripted.new([
-        [
-          {:tool_call, %{id: "fetch-1", name: "web_fetch", arguments: %{"url" => @url}}},
-          {:done, :tool_calls}
-        ],
-        [
-          {:tool_call,
-           %{
-             id: "check-1",
-             name: "research_check",
-             arguments: %{
-               "claims" => [
-                 %{
-                   "fact" => "The 1.36 API version",
-                   "url" => @url,
-                   "passage" => "Workload API to v1alpha2"
-                 }
-               ]
-             }
-           }},
-          {:done, :tool_calls}
-        ],
-        Scripted.complete("done")
-      ])
+    script = [
+      Scripted.tool_call("fetch-1", "web_fetch", %{"url" => @url}),
+      Scripted.tool_call("check-1", "research_check", %{"claims" => [@claim]}),
+      Scripted.complete("done")
+    ]
 
-    assert {:ok, session} =
-             Lemieux.start_session(
-               supervisor: supervisor,
-               provider: provider,
-               store: JSONL.new(dir),
-               model: "test:model",
-               subscriber: self(),
-               tools: [FetchedPage, ResearchCheck]
-             )
+    {session, _provider} =
+      SessionFixtures.start_session(context, script, tools: [FetchedPage, ResearchCheck])
 
-    :ok = Session.prompt(session, "Check the 1.36 Workload API")
-    assert_receive {:lemieux, _, {:finished, :stop}}, 5_000
+    assert {:lemieux, _, {:finished, :stop}} =
+             SessionFixtures.say(session, "Check the 1.36 Workload API")
 
     receipt =
       session
@@ -97,11 +74,7 @@ defmodule Lemieux.Tools.ResearchCheckTest do
     assert Tool.descriptor(ResearchCheck).identity["name"] == "research_check"
 
     claims = [
-      %{
-        "fact" => "The 1.36 API version",
-        "url" => @url,
-        "passage" => "Workload API to v1alpha2"
-      },
+      @claim,
       %{
         "fact" => "A claim absent from the page",
         "url" => @url,
@@ -122,10 +95,13 @@ defmodule Lemieux.Tools.ResearchCheckTest do
              "passage_not_found",
              "url_not_fetched"
            ]
+
+    assert {:error, message} = ResearchCheck.run(%{"claims" => []}, %{session: session})
+    assert message =~ "1 to 10 claims"
   end
 
-  test "refuses a check without an active session or usable claims" do
-    assert {:error, message} = ResearchCheck.run(%{"claims" => []}, %{})
+  test "refuses a check without an active session" do
+    assert {:error, message} = ResearchCheck.run(%{"claims" => [@claim]}, %{})
     assert message =~ "active session"
   end
 end

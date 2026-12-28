@@ -46,7 +46,7 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Marketplace do
   @spec read(source :: String.t(), opts :: keyword()) :: {:ok, t()} | {:error, String.t()}
   def read(source, opts \\ []) when is_binary(source) and is_list(opts) do
     with {:ok, fetched} <- Remote.marketplace(source, opts),
-         {:ok, manifest} <- decode(fetched.contents, fetched.path),
+         {:ok, manifest} <- Plugin.decode_manifest(fetched.contents, fetched.path),
          {:ok, name} <- required_string(manifest, "name", fetched.path),
          {:ok, plugins} <- plugins(manifest, fetched.path) do
       {:ok,
@@ -83,14 +83,6 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Marketplace do
            ) do
       notes = Enum.map(fetched, &"plugin #{plugin_name}: #{&1}")
       {:ok, %{plugin | diagnostics: notes ++ plugin.diagnostics}}
-    end
-  end
-
-  defp decode(contents, path) do
-    case JSON.decode(contents) do
-      {:ok, manifest} when is_map(manifest) -> {:ok, manifest}
-      {:ok, _other} -> {:error, "#{path} must contain a JSON object"}
-      {:error, reason} -> {:error, "could not parse #{path}: #{inspect(reason)}"}
     end
   end
 

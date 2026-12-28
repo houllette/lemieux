@@ -46,15 +46,15 @@ defmodule Lemieux.Extensions.Verify.Discovery do
   @type discovery :: %{command: String.t(), discovered_from: String.t()}
 
   @conventions [
-    :run_script,
+    {"tests/run.sh", "sh tests/run.sh"},
     :makefile,
-    :mix,
+    {"mix.exs", "mix test"},
     :package_json,
-    :cargo,
-    :go,
+    {"Cargo.toml", "cargo test"},
+    {"go.mod", "go test ./..."},
     :pytest,
-    :gradle,
-    :maven
+    {"gradlew", "./gradlew test"},
+    {"pom.xml", "mvn -q test"}
   ]
 
   @doc """
@@ -75,9 +75,8 @@ defmodule Lemieux.Extensions.Verify.Discovery do
     end
   end
 
-  defp convention(:run_script, cwd) do
-    if present?(cwd, "tests/run.sh"),
-      do: found("sh tests/run.sh", "tests/run.sh")
+  defp convention({file, command}, workspace) do
+    if present?(workspace, file), do: found(command, file)
   end
 
   defp convention(:makefile, cwd) do
@@ -89,10 +88,6 @@ defmodule Lemieux.Extensions.Verify.Discovery do
     end
   end
 
-  defp convention(:mix, cwd) do
-    if present?(cwd, "mix.exs"), do: found("mix test", "mix.exs")
-  end
-
   defp convention(:package_json, cwd) do
     with {:ok, contents} <- read(cwd, "package.json"),
          {:ok, %{"scripts" => %{"test" => script}}} when is_binary(script) <-
@@ -102,14 +97,6 @@ defmodule Lemieux.Extensions.Verify.Discovery do
     else
       _no_script -> nil
     end
-  end
-
-  defp convention(:cargo, cwd) do
-    if present?(cwd, "Cargo.toml"), do: found("cargo test", "Cargo.toml")
-  end
-
-  defp convention(:go, cwd) do
-    if present?(cwd, "go.mod"), do: found("go test ./...", "go.mod")
   end
 
   defp convention(:pytest, cwd) do
@@ -125,14 +112,6 @@ defmodule Lemieux.Extensions.Verify.Discovery do
         if configures_pytest?(cwd, file, marker), do: found("pytest -q", file)
       end
     )
-  end
-
-  defp convention(:gradle, cwd) do
-    if present?(cwd, "gradlew"), do: found("./gradlew test", "gradlew")
-  end
-
-  defp convention(:maven, cwd) do
-    if present?(cwd, "pom.xml"), do: found("mvn -q test", "pom.xml")
   end
 
   defp found(command, file), do: {:ok, %{command: command, discovered_from: file}}

@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.CheckpointsTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.GitFixture, only: [git: 2]
+
   alias Lemieux.Checkpoint
   alias Lemieux.Extensions.Checkpoints
   alias Lemieux.Harness
@@ -43,29 +45,13 @@ defmodule Lemieux.Extensions.CheckpointsTest do
     def run(_args, _context), do: {:ok, "started"}
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-
-    %{
-      store: Path.join(tmp_dir, "checkpoints"),
-      work: work,
-      ctx: %{cwd: work, session_id: "s1", call_id: "c1", environment: Lemieux.Environment.local()}
-    }
-  end
+  setup {LemieuxTest.CheckpointFixtures, :workspace}
 
   defp init_repo(work, files) do
-    git =
-      &System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false" | &1],
-        cd: work
-      )
-
-    git.(["init", "-q"])
+    git(work, ["init", "-q"])
     Enum.each(files, fn {name, contents} -> File.write!(Path.join(work, name), contents) end)
-    git.(["add", "-A"])
-    git.(["commit", "-qm", "init"])
+    git(work, ["add", "-A"])
+    git(work, ["commit", "-qm", "init"])
   end
 
   defp assemble(catalog, opts) do
@@ -134,18 +120,7 @@ defmodule Lemieux.Extensions.CheckpointsTest do
     work: work,
     ctx: ctx
   } do
-    git =
-      &System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false" | &1],
-        cd: work
-      )
-
-    git.(["init", "-q"])
-    File.write!(Path.join(work, "tracked.txt"), "v0\n")
-    git.(["add", "-A"])
-    git.(["commit", "-qm", "init"])
-
+    init_repo(work, %{"tracked.txt" => "v0\n"})
     harness = assemble([Tools.Bash], dir: store, git: true)
     prompt(harness, ctx)
 
@@ -219,8 +194,7 @@ defmodule Lemieux.Extensions.CheckpointsTest do
     assert reason =~ "background"
   end
 
-  test "an MCP tool's call is noted as unrecorded", %{store: store, work: work, ctx: ctx} do
-    init_repo(work, %{"tracked.txt" => "v0\n"})
+  test "an MCP tool's call is noted as unrecorded", %{store: store, ctx: ctx} do
     harness = assemble([Tools.Read], dir: store, git: true)
     prompt(harness, ctx)
 

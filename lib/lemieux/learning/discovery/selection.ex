@@ -56,19 +56,6 @@ defmodule Lemieux.Learning.Discovery.Selection do
   @type action :: {:expand, parent()} | {:evaluate, String.t(), [String.t()]} | :done
   @type posterior :: %{required(String.t()) => number()}
 
-  @posterior_keys [
-    "successes",
-    "failures",
-    "alpha",
-    "beta",
-    "mean",
-    "clade_successes",
-    "clade_failures",
-    "clade_alpha",
-    "clade_beta",
-    "clade_mean"
-  ]
-
   @doc """
   Beta posteriors for every candidate in the archive, at node and clade level.
 
@@ -178,9 +165,6 @@ defmodule Lemieux.Learning.Discovery.Selection do
     step(archive, budget_reached?, rng)
   end
 
-  # The corner rules, in order: nothing pending and no budget left stops;
-  # nothing pending expands; an exhausted budget or an empty evaluable set
-  # evaluates what is pending; otherwise the widening rule decides.
   defp step(%{pending: []}, true, rng), do: {:done, rng}
   defp step(%{pending: []} = archive, false, rng), do: expand(archive, rng)
   defp step(archive, true, rng), do: evaluate(archive, rng)
@@ -268,20 +252,24 @@ defmodule Lemieux.Learning.Discovery.Selection do
       {successes, failures} = counts[candidate.id]
       {clade_successes, clade_failures} = clade_counts(candidate.id, children, counts)
 
-      values = [
-        successes,
-        failures,
-        prior_alpha + successes,
-        prior_beta + failures,
-        mean(prior_alpha + successes, prior_beta + failures),
-        clade_successes,
-        clade_failures,
-        prior_alpha + clade_successes,
-        prior_beta + clade_failures,
-        mean(prior_alpha + clade_successes, prior_beta + clade_failures)
-      ]
+      alpha = prior_alpha + successes
+      beta = prior_beta + failures
+      clade_alpha = prior_alpha + clade_successes
+      clade_beta = prior_beta + clade_failures
 
-      {candidate.id, @posterior_keys |> Enum.zip(values) |> Map.new()}
+      {candidate.id,
+       %{
+         "successes" => successes,
+         "failures" => failures,
+         "alpha" => alpha,
+         "beta" => beta,
+         "mean" => mean(alpha, beta),
+         "clade_successes" => clade_successes,
+         "clade_failures" => clade_failures,
+         "clade_alpha" => clade_alpha,
+         "clade_beta" => clade_beta,
+         "clade_mean" => mean(clade_alpha, clade_beta)
+       }}
     end)
   end
 

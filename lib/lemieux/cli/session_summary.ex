@@ -25,8 +25,7 @@ defmodule Lemieux.CLI.SessionSummary do
   @namespace "lmx.session_summary"
 
   @impl true
-  def apply(%Harness{} = harness, _state),
-    do: %{harness | hooks: (harness.hooks || []) ++ [stop: &stop/2]}
+  def apply(%Harness{} = harness, _state), do: Harness.append_hooks(harness, stop: &stop/2)
 
   @impl true
   def describe(_state), do: %{"name" => "session_summary", "exchanges" => 2, "requests" => 1}

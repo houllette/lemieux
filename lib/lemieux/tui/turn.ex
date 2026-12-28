@@ -14,6 +14,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @tick_ms 250
 
     @doc false
+    @spec started(state :: TUI.t()) :: TUI.t()
+    def started(state) do
+      state
+      |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
+      |> start_processing()
+    end
+
+    @doc false
     @spec start_processing(TUI.t()) :: TUI.t()
     def start_processing(%TUI{turn: %{started_at: started}} = state)
         when is_integer(started),
@@ -26,15 +34,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{
         state
         | turn: %{
-            started_at: state.clock.(),
-            tick: token,
-            frame: 2,
-            label: Processing.pick(state.status.words),
-            usage: empty_processing_usage(),
-            signals: Followup.empty(),
-            phase: nil,
-            delegation: nil,
-            compacting: nil
+            idle_turn()
+            | started_at: state.clock.(),
+              tick: token,
+              frame: 2,
+              label: Processing.pick(state.status.words)
           }
       }
     end
@@ -131,13 +135,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       input = usage_count(usage, "input_tokens")
 
       input =
-        if usage_value(usage, "input_includes_cached") in [true, "true"],
+        if Map.get(usage, "input_includes_cached") in [true, "true"],
           do: max(input - cached - cache_write, 0),
           else: input
 
       output = usage_count(usage, "output_tokens")
       tokens = input + cached + cache_write + output
-      cost = usage_value(usage, "cost_usd")
+      cost = Map.get(usage, "cost_usd")
 
       %{
         input: current.input + input,
@@ -193,14 +197,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp usage_count(usage, key) do
-      case usage_value(usage, key) do
+      case Map.get(usage, key) do
         value when is_integer(value) and value >= 0 -> value
         value when is_float(value) and value >= 0 -> trunc(value)
         _other -> 0
       end
     end
-
-    defp usage_value(usage, key), do: Map.get(usage, key)
 
     defp add_cost(%{measured?: false}, cost) when is_number(cost), do: cost
 
@@ -233,12 +235,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec compact_number(non_neg_integer()) :: String.t()
-    def compact_number(amount) when amount < 1_000, do: Integer.to_string(amount)
-
-    def compact_number(amount) when amount < 1_000_000,
-      do: :erlang.float_to_binary(amount / 1_000, decimals: 1) <> "k"
-
-    def compact_number(amount),
-      do: :erlang.float_to_binary(amount / 1_000_000, decimals: 1) <> "m"
+    defdelegate compact_number(amount), to: Lemieux.Conversation.Accounting, as: :tokens
   end
 end

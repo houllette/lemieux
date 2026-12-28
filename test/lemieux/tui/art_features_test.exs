@@ -1,6 +1,5 @@
 defmodule Lemieux.TUI.ArtFeaturesTest do
   use ExUnit.Case, async: true
-  alias Lemieux.Extensions.A2UI, as: AgentUI
   alias Lemieux.TUI
   alias Lemieux.TUI.{Art, Blocks, RichText, StartupAnimation, Theme, Width}
   import Lemieux.TUI.TestSupport
@@ -19,35 +18,19 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
 
   test "progress is measured and has a readable narrow fallback" do
     row = Art.progress(42, "context")
-    assert text(RichText.lines([row], 48, Theme.mono())) =~ "42"
+    wide = text(RichText.lines([row], 48, Theme.mono()))
+    assert wide =~ "context"
+    assert wide =~ "42"
+    assert wide =~ "█"
     assert text(RichText.lines([row], 12, Theme.mono())) =~ "42.0%"
-    refute text(RichText.lines([row], 48, Theme.mono())) =~ "fetching"
+    refute wide =~ "fetching"
   end
 
   test "closed A2UI fences render; invalid and incomplete input shows compact diagnostics" do
     source =
-      Enum.map_join(
-        [
-          %{
-            "version" => "v0.9.1",
-            "createSurface" => %{
-              "surfaceId" => "test",
-              "catalogId" => AgentUI.catalog_id()
-            }
-          },
-          %{
-            "version" => "v0.9.1",
-            "updateComponents" => %{
-              "surfaceId" => "test",
-              "components" => [
-                %{"id" => "root", "component" => "ProgressBar", "value" => 42, "label" => "tests"}
-              ]
-            }
-          }
-        ],
-        "\n",
-        &JSON.encode!/1
-      )
+      a2ui_source("test", [
+        %{"id" => "root", "component" => "ProgressBar", "value" => 42, "label" => "tests"}
+      ])
 
     rows = Blocks.rows("```a2ui\n" <> source <> "\n```", Theme.mono())
     assert Enum.any?(rows, &match?({:model_ui, _}, &1))
@@ -143,7 +126,6 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
 
     assert length(state.terminal.boot.steps) == 128
     [{widget, _}] = TUI.Boot.render(state, %ExRatatui.Layout.Rect{width: 72, height: 3})
-    assert text(widget.text) =~ "Preparing session"
     refute text(widget.text) =~ "\n_"
     assert List.last(widget.text) |> then(&text([&1])) =~ "Preparing session"
   end
@@ -160,6 +142,9 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
     for width <- [1, 12, 24, 40, 80] do
       lines = Art.lines(animation, "lib/測試.ex", width, Theme.mono())
 
+      assert lines != []
+      if width >= 24, do: assert(text(lines) =~ "測試.ex")
+
       for line <- lines do
         assert Width.of(Enum.map_join(line.spans, & &1.content)) <= max(width, 2)
         assert Enum.all?(line.spans, &(is_nil(&1.style.fg) and is_nil(&1.style.bg)))
@@ -169,33 +154,14 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
 
   test "resume rebuilds the same visualization from the original assistant text" do
     source =
-      Enum.map_join(
-        [
-          %{
-            "version" => "v0.9.1",
-            "createSurface" => %{
-              "surfaceId" => "test",
-              "catalogId" => AgentUI.catalog_id()
-            }
-          },
-          %{
-            "version" => "v0.9.1",
-            "updateComponents" => %{
-              "surfaceId" => "test",
-              "components" => [
-                %{
-                  "id" => "root",
-                  "component" => "Table",
-                  "headers" => ["name", "count"],
-                  "rows" => [["a", 3]]
-                }
-              ]
-            }
-          }
-        ],
-        "\n",
-        &JSON.encode!/1
-      )
+      a2ui_source("test", [
+        %{
+          "id" => "root",
+          "component" => "Table",
+          "headers" => ["name", "count"],
+          "rows" => [["a", 3]]
+        }
+      ])
 
     answer = "```a2ui\n" <> source <> "\n```"
     entry = %{type: :assistant, payload: %{"content" => [%{"type" => "text", "text" => answer}]}}
@@ -205,7 +171,6 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
              text(RichText.lines(Blocks.rows(answer, Theme.mono()), 60, Theme.mono()))
 
     assert Enum.any?(restored, &match?({:model_ui, _tree}, &1))
-    assert entry.payload["content"] |> hd() |> Map.fetch!("text") == answer
   end
 
   defp text(lines),

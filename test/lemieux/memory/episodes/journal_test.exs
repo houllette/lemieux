@@ -86,8 +86,7 @@ defmodule Lemieux.Memory.Episodes.JournalTest do
     orphan = Path.join(c.path, String.duplicate("f", 64) <> ".episode")
     File.write!(orphan, "unpublished")
     File.write!(c.pending, "interrupted manifest")
-    Process.exit(server, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^server, :killed}
+    LemieuxTest.Sync.kill_and_wait(server, monitor)
     assert {:error, :unavailable} = Episodes.search(reader, %{id: "event"})
     reopened = open(c.opts)
     refute File.exists?(c.pending)

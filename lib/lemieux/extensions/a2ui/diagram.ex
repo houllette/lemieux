@@ -22,6 +22,11 @@ defmodule Lemieux.Extensions.A2UI.Diagram do
           ~w(id label shape from to style arrow kind technology description external boundary parent participant participants position events branches group direction name type keys comment attributes from_cardinality to_cardinality identifying)a,
           &{Atom.to_string(&1), &1}
         )
+
+  @doc false
+  @spec record_key(key :: String.t()) :: {:ok, atom()} | :error
+  def record_key(key), do: Map.fetch(@keys, key)
+
   @doc "The additive diagram components in the terminal catalog."
   @spec types() :: [String.t()]
   def types, do: @types

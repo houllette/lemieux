@@ -32,11 +32,8 @@ defmodule Lemieux.CLI.ConfigReload do
     if is_binary(Config.path(options.config)) and is_pid(app) do
       runtime = Session.info(session).supervisor
 
-      spec = %{
-        id: __MODULE__,
-        start: {__MODULE__, :start_link, [{session, app, options, opts}]},
-        restart: :temporary
-      }
+      child = {__MODULE__, {session, app, options, opts}}
+      spec = Supervisor.child_spec(child, restart: :temporary)
 
       DynamicSupervisor.start_child(Lemieux.Supervisor.background_supervisor(runtime), spec)
     else

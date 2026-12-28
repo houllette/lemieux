@@ -288,12 +288,8 @@ defmodule Lemieux.Provider do
 
   # Large enough that no current API model is compacted absurdly early, small
   # enough that a newer model the catalog has not heard of is compacted well
-  # before most real windows overflow. A local model is the case a guess
-  # cannot correct: Ollama truncates silently rather than refusing, so no
-  # overflow ever arrives. Its provider asks the daemon instead, before the
-  # first request when the model is loaded and after every answer
-  # (`{:context_window, tokens}`), and the session replaces this number with
-  # what it hears.
+  # before most real windows overflow. Ollama can silently truncate, so
+  # Lemieux.Providers.ReqLLM can query the daemon for its served window.
   @fallback_context_window 128_000
 
   @doc """

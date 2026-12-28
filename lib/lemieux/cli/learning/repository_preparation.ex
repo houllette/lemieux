@@ -72,8 +72,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparation do
 
     frozen =
       source
-      |> file_digests()
-      |> Map.keys()
+      |> source_files()
       |> Enum.filter(&verification_file?/1)
       |> Kernel.++(["qualification_pytest.ini", "qualification-contract.json"])
       |> Enum.uniq()

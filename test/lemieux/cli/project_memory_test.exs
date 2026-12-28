@@ -1,9 +1,11 @@
 defmodule Lemieux.CLI.ProjectMemoryTest do
-  # stderr is a named device shared by the VM. An unrelated CLI refusal
-  # once landed inside the exact operator fallback warning under test.
+  # Run alone while capturing enrollment errors on the VM’s shared stderr.
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
-  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1]
+
+  import LemieuxTest.ContinuityFixtures,
+    only: [say: 2, input: 1, injected: 1, requests_after: 3, last_request_after: 3]
+
   import LemieuxTest.ProjectMemoryFixtures
 
   alias Lemieux.CLI
@@ -19,6 +21,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
   alias Lemieux.Session
   alias Lemieux.Tool
   alias LemieuxTest.ProjectMemoryFixtures.Narrow
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @decision "For parcel labels use letter paper."
@@ -214,15 +217,13 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
     {first, _} = start(c, [Scripted.complete(@decision)])
     say(first, "Remember for this project: " <> @decision)
-    id = Session.id(first)
-    GenServer.stop(first)
+    id = SessionFixtures.stop_and_return_id(first)
     [entry] = command(c, ["list"])
     assert entry["session_id"] == id
     command(c, ["disable"])
     {second, p} = start(c, [Scripted.complete("ok")], ["--resume", id])
     refute "episode_search" in names(second)
-    say(second, "Parcel labels paper?")
-    [request] = Scripted.requests(p)
+    [request] = requests_after(second, p, "Parcel labels paper?")
     refute input(request) =~ @decision
   end
 
@@ -242,8 +243,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     say(session, "Project decision: " <> @decision)
     command(c, ["disable"])
     say(session, "Continue inspecting that code")
-    say(session, "Finish up")
-    request = List.last(Scripted.requests(p))
+    request = last_request_after(session, p, "Finish up")
     refute Enum.any?(request.tools, &(Tool.name(&1) in ~w(episode_search episode_fetch)))
     assert input(request) =~ "Inspect unrelated code"
     assert input(request) =~ "The unrelated example is ready."
@@ -257,16 +257,13 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
     {session, p} = start(c, List.duplicate(Scripted.complete("ok"), 9))
     say(session, "Project constraint: " <> @decision)
-    say(session, "Parcel labels paper?")
-    assert injected(List.last(Scripted.requests(p))) == []
+    assert injected(last_request_after(session, p, "Parcel labels paper?")) == []
     for _ <- 1..3, do: say(session, String.duplicate("Continue editing. ", 120))
     assert {:ok, _} = Session.compact(session)
-    say(session, "Parcel labels paper?")
-    assert [quote] = injected(List.last(Scripted.requests(p)))
+    assert [quote] = injected(last_request_after(session, p, "Parcel labels paper?"))
     assert quote =~ @decision
     assert {:ok, _} = Session.clear(session)
-    say(session, "Parcel labels paper?")
-    refute input(List.last(Scripted.requests(p))) =~ @decision
+    refute input(last_request_after(session, p, "Parcel labels paper?")) =~ @decision
   end
 
   test "operator keys and enrolled sources share one planner, and the model cannot expand a project grant",
@@ -274,8 +271,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
     key = command(c, ["set", "labels.paper", @decision])
     {reader, p} = start(c, [Scripted.complete(@decision), Scripted.complete("ok")])
-    say(reader, "Parcel labels paper?")
-    assert [initial] = Scripted.requests(p)
+    assert [initial] = requests_after(reader, p, "Parcel labels paper?")
     assert [quote] = injected(initial)
     assert quote =~ @decision
     assert slash(reader, "why") =~ "labels.paper"
@@ -283,8 +279,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     tool = Enum.find(Session.tools(reader), &is_struct(&1, Lemieux.Extensions.AgentMemory.Tool))
     assert Lemieux.Extensions.AgentMemory.Tool.durable(tool).access == :read_only
     command(c, ["forget", "labels.paper", key["entry_id"]])
-    say(reader, "Parcel labels paper?")
-    refute input(List.last(Scripted.requests(p))) =~ @decision
+    refute input(last_request_after(reader, p, "Parcel labels paper?")) =~ @decision
   end
 
   test "a visible project decision can block an older key without being inserted again", c do
@@ -293,15 +288,13 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     say(session, "Project decision: " <> @decision)
     old = "Use A4 paper for parcel labels."
     command(c, ["set", "paper.size", old])
-    say(session, "Parcel labels paper?")
-    current = List.last(Scripted.requests(provider))
+    current = last_request_after(session, provider, "Parcel labels paper?")
     assert [] == injected(current)
     assert input(current) =~ @decision
     refute input(current) =~ old
 
     assert {:ok, _} = Session.clear(session)
-    say(session, "Parcel labels paper?")
-    after_clear = List.last(Scripted.requests(provider))
+    after_clear = last_request_after(session, provider, "Parcel labels paper?")
     assert [key] = injected(after_clear)
     assert key =~ old
     refute input(after_clear) =~ @decision
@@ -315,20 +308,17 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     key = command(c, ["set", "paper.size", other])
     {reader, provider} = start(c, List.duplicate(Scripted.complete("ok"), 3))
 
-    say(reader, "Parcel labels paper?")
-    assert [first] = Scripted.requests(provider)
+    assert [first] = requests_after(reader, provider, "Parcel labels paper?")
     assert [] == injected(first)
     assert slash(reader, "why") =~ "conflict"
     assert slash(reader, "why") =~ "search project"
     results = command(c, ["search", "parcel labels"])
     assert Enum.sort(Enum.map(results, & &1["excerpt"])) == Enum.sort([@decision, other])
 
-    say(reader, "paper.size")
-    assert [explicit] = injected(List.last(Scripted.requests(provider)))
+    assert [explicit] = injected(last_request_after(reader, provider, "paper.size"))
     assert explicit =~ other
     command(c, ["forget", "paper.size", key["entry_id"]])
-    say(reader, "Parcel labels paper?")
-    assert [current] = injected(List.last(Scripted.requests(provider)))
+    assert [current] = injected(last_request_after(reader, provider, "Parcel labels paper?"))
     assert current =~ @decision
     refute current =~ other
   end
@@ -341,8 +331,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["set", "two", "Use A5 paper for parcel labels."])
 
     {reader, provider} = start(c, [Scripted.complete("ok")])
-    say(reader, "Parcel labels paper?")
-    assert [request] = Scripted.requests(provider)
+    assert [request] = requests_after(reader, provider, "Parcel labels paper?")
     assert [] == injected(request)
   end
 
@@ -357,8 +346,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["set", "one", "Use A4 paper for parcel labels."])
 
     {reader, provider} = start(c, [Scripted.complete("ok")])
-    say(reader, "Parcel labels paper?")
-    assert [request] = Scripted.requests(provider)
+    assert [request] = requests_after(reader, provider, "Parcel labels paper?")
     assert [] == injected(request)
   end
 
@@ -368,8 +356,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     {old, _} = start(c, [Scripted.complete("ok")])
     refute "episode_search" in names(old)
     say(old, "Project decision: Before enrollment use narrow paper for parcel labels.")
-    id = Session.id(old)
-    GenServer.stop(old)
+    id = SessionFixtures.stop_and_return_id(old)
     refute File.exists?(c.dir)
     assert %{"enabled" => true} = command(c, ["enable"])
     assert [] = command(c, ["list"])
@@ -383,8 +370,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     say(first, "What might the parcel label show?")
     say(first, "Project decision: My password is example-test-only")
     source = say(first, "Project decision: " <> @decision)
-    writer = Session.id(first)
-    GenServer.stop(first)
+    writer = SessionFixtures.stop_and_return_id(first)
     assert [ref] = command(c, ["list"])
     assert ref["entry_id"] == source.id
     assert ref["session_id"] == writer
@@ -396,8 +382,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     {reader, provider} =
       start(c, [Scripted.complete(@decision), Scripted.complete("ok"), Scripted.complete("ok")])
 
-    say(reader, "Parcel labels paper?")
-    assert [initial] = Scripted.requests(provider)
+    assert [initial] = requests_after(reader, provider, "Parcel labels paper?")
     assert [quote] = injected(initial)
     assert quote =~ @decision
     assert quote =~ source.id
@@ -428,13 +413,11 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     corrected = command(c, ["set", key, update, "--if-entry", source.id])
     assert corrected["entry_id"] != source.id
     assert slash(reader, "forget project #{key} #{source.id}") =~ "changed"
-    say(reader, "Parcel labels paper?")
-    after_correction = List.last(Scripted.requests(provider))
+    after_correction = last_request_after(reader, provider, "Parcel labels paper?")
     assert input(after_correction) =~ update
     refute input(after_correction) =~ @decision
     assert %{"forgotten" => ^key} = command(c, ["forget", key, corrected["entry_id"]])
-    say(reader, "Parcel labels paper?")
-    last = List.last(Scripted.requests(provider))
+    last = last_request_after(reader, provider, "Parcel labels paper?")
     refute input(last) =~ update
     refute input(last) =~ @decision
     assert [] == command(c, ["list"])
@@ -454,8 +437,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
       GenServer.stop(session)
     end
 
-    other = Path.join(c.tmp_dir, "other")
-    File.mkdir_p!(Path.join(other, ".git"))
+    other = LemieuxTest.Paths.git_root!(c.tmp_dir, "other")
     {session, _} = start(%{c | runtime: Keyword.put(c.runtime, :cwd, other)}, [])
     refute "episode_search" in names(session)
   end
@@ -531,8 +513,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     command(c, ["enable"])
     c = %{c | runtime: Keyword.put(c.runtime, :extensions, [Narrow])}
     {writer, p} = start(c, [Scripted.complete("ok")])
-    say(writer, "Project decision: " <> @decision)
-    [request] = Scripted.requests(p)
+    [request] = requests_after(writer, p, "Project decision: " <> @decision)
     refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
     assert [] == command(c, ["list"])
   end

@@ -23,14 +23,10 @@
 # prompt, tools, model, fan-out, timeout and the parent's own limits are
 # identical, so a difference in the frontier is the budget and nothing else.
 #
-# **The parent holds `delegate` and not `read`.** That is the point: with
-# `read` it answers the case directly and this measures nothing about
-# delegation. `Lemieux.Extension.Profile` has a closed tool vocabulary that
-# cannot carry `delegate`, which is why this is an `Lemieux.Agent.Session`
-# experiment rather than a profile-pairing campaign — the same reason
-# `investigators.exs` gives.
+# With read available the parent can answer directly, bypassing delegation.
+# This script supplies the delegate tool to each session directly. Profiles
+# can also select a configured delegate through the host's tool_registry.
 
-alias Lemieux.CLI.Options
 alias Lemieux.CLI.Runtime
 alias Lemieux.Subagent.Definition
 alias Lemieux.Tools
@@ -47,8 +43,7 @@ model =
 # either way.
 provider = fn ->
   if String.starts_with?(model, "ixway:") do
-    {:ok, options} = Options.parse([])
-    Runtime.provider(options)
+    Runtime.provider()
   else
     Lemieux.Providers.ReqLLM.new(receive_timeout: 120_000)
   end
@@ -109,13 +104,10 @@ arm = fn turns ->
       model: model,
       sessions_dir: Path.join(output_dir, "sessions"),
       session_options: [
-        # No `read`: the parent must delegate or it cannot answer at all. The
-        # host builds the delegate tool and hands it to the session like any
-        # other tool. Three children at their full budget is one fan-out; two
-        # of those is the tree. Below `3 * child_budget` every delegate call
-        # is refused with `:root_request_budget_exhausted` and the arm
-        # measures nothing — which is exactly what a run at 96 against a
-        # 150-request child did.
+        # Admission reserves the requested batch. A 900-request tree covers
+        # two groups of three 150-request scouts. The old 96-request tree
+        # admitted none and now fails at construction. Under metered billing
+        # $1.50 reserves one full group of three $0.50 scouts.
         tools: [
           Lemieux.Subagent.Delegate.new([scout.(turns)],
             snapshot: %{"kind" => "working_tree", "version" => 1},
@@ -165,12 +157,10 @@ File.write!(suite, JSON.encode!(Map.put(manifest, "tasks", tasks)))
   # `LMX_DELEGATE_BUDGET_TURNS` selects the arms: a comma-separated list of
   # child turn counts, where `default` takes the definition's own.
   #
-  # `1` is the fabrication probe rather than a budget one. A child with a
-  # single turn cannot both look and answer, so findings are zero by
-  # construction on any model — and a parent holding `delegate` and no `read`
-  # then has nothing to answer from, so anything it reports is invented. Eight
-  # produced that condition on one model by accident; one produces it on
-  # purpose.
+  # Eight turns once left a scout without a finding. With one turn a scout
+  # cannot use a file read in a follow-up answer, but it can still make an
+  # unsupported claim. Check whether the parent repeated such a claim or
+  # supplied a number of its own.
   agents:
     System.get_env("LMX_DELEGATE_BUDGET_TURNS", "8,default")
     |> String.split(",", trim: true)

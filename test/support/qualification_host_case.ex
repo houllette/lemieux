@@ -9,7 +9,16 @@ defmodule LemieuxTest.QualificationHostCase do
   using do
     quote do
       import LemieuxTest.QualificationHostCase,
-        only: [context: 2, context: 4, task_provider: 1, usage: 0]
+        only: [
+          context: 2,
+          context: 4,
+          task_provider: 0,
+          usage: 0,
+          evidence: 2,
+          evidence: 3,
+          abstain: 1,
+          session_id: 1
+        ]
 
       @moduletag :tmp_dir
     end
@@ -47,8 +56,7 @@ defmodule LemieuxTest.QualificationHostCase do
     [fixture | _] = Fixtures.materialize(Path.join(dir, "source"), 1)
     supervisor = :"qualification_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
-    root = Path.join(dir, "run")
-    File.mkdir_p!(root)
+    root = LemieuxTest.Paths.directory!(dir, "run")
 
     config = %{
       root: root,
@@ -91,53 +99,50 @@ defmodule LemieuxTest.QualificationHostCase do
     }
   end
 
-  @spec task_provider(boolean()) :: term()
-  def task_provider(fix?) do
-    steps = [
+  @spec evidence(config :: map(), ctx :: map(), arm :: String.t()) :: map()
+  def evidence(config, ctx, arm \\ "updating") do
+    Path.join(config.root, "1-#{ctx.fixture.id}-#{arm}/evidence.json")
+    |> File.read!()
+    |> JSON.decode!()
+  end
+
+  @spec session_id(observation :: map()) :: String.t()
+  def session_id(%{"session_id" => id}) when is_binary(id) and id != "", do: id
+
+  @spec abstain(reason :: String.t()) :: Scripted.turn()
+  def abstain(reason) do
+    manifest = %{"outcome" => "no_supported_improvement", "reason" => reason}
+
+    Scripted.tool_call(
+      "abstain",
+      "write",
+      %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
+      usage: usage()
+    )
+  end
+
+  @spec task_provider() :: Lemieux.Provider.t()
+  def task_provider do
+    Scripted.new([
       fn request ->
         if String.contains?(request.system, "harness proposer"),
-          do:
-            Scripted.tool_call(
-              "abstain",
-              "write",
-              %{
-                "path" => "proposal/manifest.json",
-                "content" =>
-                  JSON.encode!(%{
-                    "outcome" => "no_supported_improvement",
-                    "reason" => "already passes"
-                  })
-              },
-              usage: usage()
-            ),
+          do: abstain("already passes"),
           else:
             Scripted.tool_call("check", "bash", %{"command" => "python checks.py"},
               usage: usage()
             )
-      end
-    ]
-
-    steps =
-      if fix?,
-        do:
-          steps ++
-            [
-              fn request ->
-                if String.contains?(request.system, "harness proposer"),
-                  do: Scripted.complete("abstained", usage: usage()),
-                  else:
-                    Scripted.tool_call("read", "read", %{"path" => "solution.py"}, usage: usage())
-              end,
-              Scripted.tool_call("fix", "write", %{"path" => "solution.py", "content" => "fixed"},
-                usage: usage()
-              ),
-              Scripted.tool_call("verify", "bash", %{"command" => "python checks.py"},
-                usage: usage()
-              )
-            ],
-        else: steps
-
-    Scripted.new(steps ++ [Scripted.complete("done", usage: usage())])
+      end,
+      fn request ->
+        if String.contains?(request.system, "harness proposer"),
+          do: Scripted.complete("abstained", usage: usage()),
+          else: Scripted.tool_call("read", "read", %{"path" => "solution.py"}, usage: usage())
+      end,
+      Scripted.tool_call("fix", "write", %{"path" => "solution.py", "content" => "fixed"},
+        usage: usage()
+      ),
+      Scripted.tool_call("verify", "bash", %{"command" => "python checks.py"}, usage: usage()),
+      Scripted.complete("done", usage: usage())
+    ])
   end
 
   @spec usage() :: map()

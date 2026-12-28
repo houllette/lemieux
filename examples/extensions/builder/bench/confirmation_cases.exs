@@ -1,3 +1,5 @@
+Code.require_file("campaign.exs", __DIR__)
+
 defmodule LemieuxBuilderBench.ConfirmationCases do
   @moduledoc false
   # Fresh clusters for the independent confirmation of the builder recipe
@@ -15,8 +17,8 @@ defmodule LemieuxBuilderBench.ConfirmationCases do
   # The request ceiling check must count live reservations. Dropping `reserved`
   # admits a second fan-out while the first still holds its requests: with a
   # ceiling of 10 and one active child holding 8, a new child asking for 8 is
-  # admitted (0 + 8 <= 10) and the tree holds 16. The dollar check three lines
-  # below keeps the correct form, so a reader who traces one can see the other.
+  # admitted (0 + 8 <= 10) and the tree holds 16. Compare the dollar check
+  # in budget_capacity/4, which still includes reservations.
   @seeded_original "    incoming = Enum.sum(Enum.map(children, &reserved_requests/1))\n\n    if spent + reserved + incoming <= ceiling,\n"
   @seeded_defect "    incoming = Enum.sum(Enum.map(children, &reserved_requests/1))\n\n    if spent + incoming <= ceiling,\n"
 
@@ -50,17 +52,7 @@ defmodule LemieuxBuilderBench.ConfirmationCases do
 
   @spec prepare(root :: Path.t(), repository :: Path.t()) :: [String.t()]
   def prepare(root, repository) do
-    case File.mkdir(root) do
-      :ok ->
-        ids = create(root, repository)
-        {:ok, _} = Lemieux.Learning.Extension.Tree.seal(root, "inputs.json", %{"case_ids" => ids})
-        ids
-
-      {:error, :eexist} ->
-        {:ok, receipt} = Lemieux.Learning.Extension.Tree.read(Path.join(root, "inputs.json"))
-        {:ok, verified} = Lemieux.Learning.Extension.Tree.verify(root, "inputs.json", receipt["sha256"])
-        verified["case_ids"]
-    end
+    LemieuxBuilderBench.Campaign.prepare(root, fn -> create(root, repository) end)
   end
 
   @spec create(root :: Path.t(), repository :: Path.t()) :: [String.t()]

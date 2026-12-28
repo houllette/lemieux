@@ -169,12 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             footer
         )
 
-      inner = %Rect{
-        x: area.x + min(1, area.width),
-        y: area.y + min(1, area.height),
-        width: max(area.width - 2, 0),
-        height: max(area.height - 2, 0)
-      }
+      inner = Takeover.tray_inner(area)
 
       footer = min(footer, inner.height)
       notice_y = max(inner.height - footer - notice_height, 0)
@@ -192,12 +187,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
       count = body.count
       selected = Enum.find_index(rows, &(&1.id == data.selected)) || 0
       start = max(min(selected - div(count, 2), length(rows) - count), 0)
-      list = rect(inner, 0, body.list)
-      detail = rect(inner, body.list + body.gap, body.detail)
+      list = Takeover.rows(inner, 0, body.list)
+      detail = Takeover.rows(inner, body.list + body.gap, body.detail)
       logs_y = detail.y + detail.height - inner.y + body.after_detail
-      command = rect(inner, logs_y, body.command)
-      logs = rect(inner, logs_y + body.command, max(notice_y - logs_y - body.command, 0))
-      notice = rect(inner, notice_y, notice_height)
+      command = Takeover.rows(inner, logs_y, body.command)
+      logs = Takeover.rows(inner, logs_y + body.command, max(notice_y - logs_y - body.command, 0))
+      notice = Takeover.rows(inner, notice_y, notice_height)
       buttons = place_buttons(buttons, inner, max(inner.height - footer, 0))
 
       %{
@@ -468,15 +463,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows
     end
 
-    defp rect(inner, top, height) do
-      %Rect{
-        x: inner.x,
-        y: inner.y + min(top, inner.height),
-        width: inner.width,
-        height: min(height, max(inner.height - top, 0))
-      }
-    end
-
     defp draw(_widget, %{width: width, height: height}) when width <= 0 or height <= 0, do: []
     defp draw(widget, rect), do: [{widget, rect}]
 
@@ -554,20 +540,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
             {:button, atom()} | {:list, non_neg_integer()} | :logs | :outside | :inside
     def mouse_target(state, event) do
       g = geometry(state, Screen.panes(state))
-      hit = Enum.find(g.buttons, fn {_action, _label, rect} -> inside?(event, rect) end)
+      hit = Enum.find(g.buttons, fn {_action, _label, rect} -> Takeover.inside?(event, rect) end)
 
       cond do
         hit != nil ->
           {action, _label, _rect} = hit
           {:button, action}
 
-        inside?(event, g.list) ->
+        Takeover.inside?(event, g.list) ->
           {:list, g.start + max(event.y - g.list.y - g.list_header, 0)}
 
-        inside?(event, g.logs) ->
+        Takeover.inside?(event, g.logs) ->
           :logs
 
-        not inside?(event, g.area) ->
+        not Takeover.inside?(event, g.area) ->
           :outside
 
         true ->
@@ -636,11 +622,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def describe(:not_running), do: "This task is no longer running; its output is kept."
     def describe(:native_tasks_unavailable), do: "This host does not expose native tasks."
     def describe(reason), do: "Could not update task: #{inspect(reason)}"
-
-    defp inside?(event, rect) do
-      event.x >= rect.x and event.x < rect.x + rect.width and
-        event.y >= rect.y and event.y < rect.y + rect.height
-    end
 
     defp maybe(list, true, item), do: list ++ [item]
     defp maybe(list, _false, _item), do: list

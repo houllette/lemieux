@@ -16,6 +16,8 @@ defmodule Lemieux.CLI.Corpus do
   says the reviewer put it there on purpose. Nothing here runs a model.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1]
+
   alias Lemieux.Benchmark.Corpus.Cohort
   alias Lemieux.Benchmark.Corpus.Promote
   alias Lemieux.Benchmark.Manifest
@@ -176,9 +178,4 @@ defmodule Lemieux.CLI.Corpus do
   end
 
   defp report({:error, reason}, _manifest), do: fail("could not promote: #{inspect(reason)}")
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
-  end
 end

@@ -1,6 +1,6 @@
 defmodule Lemieux.TUI.ClipboardTest do
   use ExUnit.Case, async: true
-  alias Lemieux.Extensions.A2UI, as: Catalog
+  import Lemieux.TUI.TestSupport, only: [a2ui_source: 2]
   alias Lemieux.TUI.{Blocks, Clipboard, RichText, Selection, Theme, Window}
 
   defp rendered(source, width),
@@ -27,30 +27,18 @@ defmodule Lemieux.TUI.ClipboardTest do
       %{"id" => "c", "label" => "Render response"}
     ]
 
-    messages = [
+    components = [
       %{
-        "version" => "v0.9.1",
-        "createSurface" => %{"surfaceId" => "s", "catalogId" => Catalog.catalog_id()}
-      },
-      %{
-        "version" => "v0.9.1",
-        "updateComponents" => %{
-          "surfaceId" => "s",
-          "components" => [
-            %{
-              "id" => "root",
-              "component" => "Flowchart",
-              "direction" => "LR",
-              "labelWidth" => 12,
-              "nodes" => nodes,
-              "edges" => [%{"from" => "a", "to" => "b"}, %{"from" => "b", "to" => "c"}]
-            }
-          ]
-        }
+        "id" => "root",
+        "component" => "Flowchart",
+        "direction" => "LR",
+        "labelWidth" => 12,
+        "nodes" => nodes,
+        "edges" => [%{"from" => "a", "to" => "b"}, %{"from" => "b", "to" => "c"}]
       }
     ]
 
-    native = "```a2ui\n" <> Enum.map_join(messages, "\n", &JSON.encode!/1) <> "\n```"
+    native = "```a2ui\n" <> a2ui_source("s", components) <> "\n```"
 
     mermaid =
       ~s|```mermaid\nflowchart LR\nA["Parse request\\nCafé"] --> B[Run agent loop] --> C[Render response]\n```|
@@ -82,24 +70,12 @@ defmodule Lemieux.TUI.ClipboardTest do
       }
     ]
 
-    source =
-      [
-        %{
-          "version" => "v0.9.1",
-          "createSurface" => %{"surfaceId" => "s", "catalogId" => Catalog.catalog_id()}
-        },
-        %{
-          "version" => "v0.9.1",
-          "updateComponents" => %{"surfaceId" => "s", "components" => nodes}
-        }
-      ]
-      |> Enum.map_join("\n", &JSON.encode!/1)
+    source = a2ui_source("s", nodes)
 
     fence = "~~~a2ui\n" <> source <> "\n~~~"
     output = Clipboard.presentation(fence, 80, Theme.dark())
     assert output == "```text\n" <> rendered(fence, 80) <> "\n```"
-    assert output =~ " First"
-    assert output =~ "\n\n"
+    assert output =~ " First\n\n"
     assert output =~ "Done"
     assert String.split(output, "\n") |> length() > 10
   end

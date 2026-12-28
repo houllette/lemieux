@@ -30,6 +30,8 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Controller
   alias Lemieux.Learning.Discovery.Candidate
+  alias Lemieux.Learning.Discovery.Comparison
+  alias Lemieux.Learning.Discovery.Config
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Evaluator
   alias Lemieux.Learning.Discovery.Frontier
@@ -46,10 +48,6 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   ]
   @default_surface ["options.system", "options.tool_descriptions"]
   @default_max_content_bytes 32_000
-  # A function, not an attribute: computing the digest at compile time would
-  # make this module recompile whenever the contract module changes.
-  defp trusted_local,
-    do: %{"id" => "trusted-local", "sha256" => Contract.sha256("trusted-local")}
 
   @typedoc """
   A trusted, executable campaign configuration. Required: `:id`,
@@ -71,11 +69,11 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   @spec plan(config :: config(), manifest_sha256 :: String.t()) ::
           {:ok, Plan.t(), binary()} | {:error, term()}
   def plan(config, manifest_sha256) when is_list(config) and is_binary(manifest_sha256) do
-    with {:ok, seed_profile} <- fetch(config, :seed_profile),
+    with {:ok, seed_profile} <- Config.required(config, :seed_profile),
          :ok <- Profile.validate(seed_profile),
          {:ok, evolver} <- evolver_profile(config),
-         {:ok, budget} <- fetch(config, :budget),
-         {:ok, id} <- fetch(config, :id),
+         {:ok, budget} <- Config.required(config, :budget),
+         {:ok, id} <- Config.required(config, :id),
          {:ok, runtime_identity} <- Evaluator.runtime_identity(config) do
       seed_bytes = Contract.encode!(seed_profile)
       scope = %{"id" => Keyword.get(config, :scope, "local/" <> id)}
@@ -122,10 +120,10 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   @spec run(config :: config()) ::
           {:ok, Shadow.result()} | {:error, term()} | {:error, term(), State.t()}
   def run(config) when is_list(config) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, provider} <- fetch(config, :provider),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
-         {:ok, manifest_path} <- fetch(config, :manifest),
+         {:ok, manifest_path} <- Config.required(config, :manifest),
          {:ok, manifest_bytes} <- File.read(manifest_path),
          {:ok, manifest} <- Manifest.read(manifest_path),
          {:ok, plan, seed_bytes} <- plan(config, Contract.sha256(manifest_bytes)),
@@ -139,42 +137,12 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   defp run_prepared(config, output_dir, provider, manifest, manifest_bytes, plan, seed_bytes) do
     with :ok <- fresh_directory(output_dir),
          {:ok, exposure} <- expose(plan, manifest, config),
-         :ok <- write_preamble(output_dir, plan, seed_bytes, exposure) do
-      evolver = elem(evolver_profile(config), 1)
-
-      proposer_context = %{
-        workspace_root: Path.join(output_dir, "proposals"),
-        provider: Keyword.get(config, :proposer_provider, provider),
-        evolver_profile: evolver,
-        critic_profile: critic_profile(config, evolver),
-        sessions_dir: sessions_dir(config, output_dir),
-        timeout_ms: Keyword.get(config, :timeout_ms, :timer.minutes(10))
-      }
-
-      proposer_context = Map.merge(proposer_context, controller_context(config))
-
-      proposer = fn plan, state, context ->
-        Proposer.propose(plan, state, Map.merge(context, proposer_context))
-      end
-
-      evaluator = fn plan, candidate, context ->
-        evaluate(plan, candidate, context, manifest, provider, config, output_dir)
-      end
-
-      result =
-        Shadow.run(plan, proposer, evaluator,
-          mode: :shadow,
-          sandbox: trusted_local(),
-          exposed_corpus: %{"id" => "manifest", "sha256" => Contract.sha256(manifest_bytes)},
-          search: true,
-          artifacts: %{Contract.sha256(seed_bytes) => seed_bytes},
-          policy: Keyword.get(config, :search, %{}),
-          observer: &persist(output_dir, &1),
-          proposer_context: %{},
-          evaluator_context: %{}
-        )
-
-      persist_result(output_dir, plan, result)
+         :ok <- write_preamble(output_dir, plan, seed_bytes),
+         :ok <- File.write(Path.join(output_dir, "exposure.json"), Exposure.encode!(exposure)),
+         {:ok, evolver} <- evolver_profile(config) do
+      search(config, output_dir, provider, manifest, manifest_bytes, plan, evolver,
+        artifacts: %{Contract.sha256(seed_bytes) => seed_bytes}
+      )
     end
   end
 
@@ -234,10 +202,10 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   @spec resume(config :: config()) ::
           {:ok, Shadow.result()} | {:error, term()} | {:error, term(), State.t()}
   def resume(config) when is_list(config) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, provider} <- fetch(config, :provider),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
-         {:ok, manifest_path} <- fetch(config, :manifest),
+         {:ok, manifest_path} <- Config.required(config, :manifest),
          {:ok, manifest_bytes} <- File.read(manifest_path),
          {:ok, manifest} <- Manifest.read(manifest_path),
          {:ok, plan} <- read_plan(output_dir),
@@ -245,17 +213,10 @@ defmodule Lemieux.Learning.Discovery.Campaign do
          :ok <- same_runtime(plan, runtime_identity),
          {:ok, evolver} <- evolver_profile(config),
          :ok <- same_campaign(plan, evolver, Contract.sha256(manifest_bytes)),
-         {:ok, archive} <- do_read_archive(output_dir, plan) do
+         {:ok, archive} <- read_archive(output_dir, plan) do
       controlled_campaign(config, plan, fn effective ->
-        resume_prepared(
-          effective,
-          output_dir,
-          provider,
-          manifest,
-          manifest_bytes,
-          plan,
-          evolver,
-          archive
+        search(effective, output_dir, provider, manifest, manifest_bytes, plan, evolver,
+          resume: archive
         )
       end)
     end
@@ -264,21 +225,12 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   defp same_runtime(%Plan{target_interface: identity}, identity), do: :ok
   defp same_runtime(_plan, _identity), do: {:error, :campaign_runtime_changed}
 
-  defp resume_prepared(
-         config,
-         output_dir,
-         provider,
-         manifest,
-         manifest_bytes,
-         plan,
-         evolver,
-         archive
-       ) do
+  defp search(config, output_dir, provider, manifest, manifest_bytes, plan, evolver, opts) do
     proposer_context = %{
       workspace_root: Path.join(output_dir, "proposals"),
       provider: Keyword.get(config, :proposer_provider, provider),
       evolver_profile: evolver,
-      critic_profile: critic_profile(config, evolver),
+      critic_profile: Config.critic_profile(config, evolver),
       sessions_dir: sessions_dir(config, output_dir),
       timeout_ms: Keyword.get(config, :timeout_ms, :timer.minutes(10))
     }
@@ -293,18 +245,17 @@ defmodule Lemieux.Learning.Discovery.Campaign do
       evaluate(plan, candidate, context, manifest, provider, config, output_dir)
     end
 
-    result =
-      Shadow.run(plan, proposer, evaluator,
+    shadow_opts =
+      [
         mode: :shadow,
-        sandbox: trusted_local(),
+        sandbox: Config.trusted_local(),
         exposed_corpus: %{"id" => "manifest", "sha256" => Contract.sha256(manifest_bytes)},
         search: true,
-        artifacts: archive.artifacts,
         policy: Keyword.get(config, :search, %{}),
-        observer: &persist(output_dir, &1),
-        resume: archive
-      )
+        observer: &persist(output_dir, &1)
+      ] ++ opts
 
+    result = Shadow.run(plan, proposer, evaluator, shadow_opts)
     persist_result(output_dir, plan, result)
   end
 
@@ -342,7 +293,51 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   own outer search from an archive written by this module.
   """
   @spec read_archive(dir :: Path.t(), plan :: Plan.t()) :: {:ok, map()} | {:error, term()}
-  def read_archive(dir, %Plan{} = plan) when is_binary(dir), do: do_read_archive(dir, plan)
+  def read_archive(dir, %Plan{} = plan) when is_binary(dir) do
+    with {:ok, state_bytes} <- File.read(Path.join(dir, "state.json")),
+         {:ok, state} <- State.decode(plan, state_bytes),
+         {:ok, candidates} <- read_all(Path.join(dir, "candidates"), &Candidate.decode(plan, &1)),
+         {:ok, evaluations} <- read_evaluations(Path.join(dir, "evaluations"), plan, candidates) do
+      artifacts =
+        dir
+        |> Path.join("artifacts")
+        |> File.ls!()
+        |> Map.new(&{&1, File.read!(Path.join([dir, "artifacts", &1]))})
+
+      incomplete =
+        case File.read(Path.join(dir, "incomplete.jsonl")) do
+          {:ok, body} -> body |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+          {:error, _} -> []
+        end
+
+      {:ok,
+       %{
+         state: state,
+         candidates: candidates,
+         evaluations: evaluations,
+         artifacts: artifacts,
+         incomplete: incomplete
+       }}
+    end
+  end
+
+  @doc false
+  @spec read_candidates(dir :: Path.t(), plan :: Plan.t()) ::
+          {:ok, [Candidate.t()]} | {:error, term()}
+  def read_candidates(dir, plan) do
+    path = Path.join(dir, "candidates")
+    with {:ok, names} <- File.ls(path), do: read_all(path, names, &Candidate.decode(plan, &1))
+  end
+
+  @doc false
+  @spec read_artifact(dir :: Path.t(), sha256 :: String.t()) :: {:ok, binary()} | {:error, term()}
+  def read_artifact(dir, sha256) do
+    case File.read(Path.join([dir, "artifacts", sha256])) do
+      {:ok, bytes} -> {:ok, bytes}
+      {:error, :enoent} -> {:error, {:candidate_content_missing, sha256}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc """
   Reconstructs a finished campaign's result from its archive.
@@ -361,7 +356,7 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   @spec read_result(dir :: Path.t()) :: {:ok, Shadow.result()} | {:error, term()}
   def read_result(dir) when is_binary(dir) do
     with {:ok, plan} <- read_plan(dir),
-         {:ok, archive} <- do_read_archive(dir, plan),
+         {:ok, archive} <- read_archive(dir, plan),
          {:ok, bytes} <- File.read(Path.join(dir, "frontier.json")),
          {:ok, frontier} <- Frontier.decode(plan, bytes) do
       {:ok,
@@ -404,48 +399,15 @@ defmodule Lemieux.Learning.Discovery.Campaign do
     end
   end
 
-  defp do_read_archive(dir, plan) do
-    with {:ok, state_bytes} <- File.read(Path.join(dir, "state.json")),
-         {:ok, state} <- State.decode(plan, state_bytes),
-         {:ok, candidates} <- read_all(Path.join(dir, "candidates"), &Candidate.decode(plan, &1)),
-         {:ok, evaluations} <- read_evaluations(Path.join(dir, "evaluations"), plan, candidates) do
-      artifacts =
-        dir
-        |> Path.join("artifacts")
-        |> File.ls!()
-        |> Map.new(&{&1, File.read!(Path.join([dir, "artifacts", &1]))})
+  defp read_all(dir, decoder), do: read_all(dir, File.ls!(dir), decoder)
 
-      incomplete =
-        case File.read(Path.join(dir, "incomplete.jsonl")) do
-          {:ok, body} -> body |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
-          {:error, _} -> []
-        end
-
-      {:ok,
-       %{
-         state: state,
-         candidates: candidates,
-         evaluations: evaluations,
-         artifacts: artifacts,
-         incomplete: incomplete
-       }}
-    end
-  end
-
-  defp read_all(dir, decoder) do
-    dir
-    |> File.ls!()
-    |> Enum.sort()
-    |> Enum.reduce_while({:ok, []}, fn name, {:ok, built} ->
+  defp read_all(dir, names, decoder) do
+    Lemieux.Result.traverse(Enum.sort(names), fn name ->
       case decoder.(File.read!(Path.join(dir, name))) do
-        {:ok, value} -> {:cont, {:ok, [value | built]}}
-        {:error, reason} -> {:halt, {:error, {:archive_unreadable, name, reason}}}
+        {:ok, _value} = result -> result
+        {:error, reason} -> {:error, {:archive_unreadable, name, reason}}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   defp read_evaluations(dir, plan, candidates) do
@@ -472,17 +434,7 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   @spec preamble(output_dir :: Path.t(), plan :: Plan.t(), seed_bytes :: binary()) ::
           :ok | {:error, term()}
   def preamble(output_dir, %Plan{} = plan, seed_bytes) when is_binary(seed_bytes) do
-    with :ok <- fresh_directory(output_dir),
-         :ok <- File.mkdir_p(Path.join(output_dir, "seed")),
-         :ok <-
-           Enum.each(
-             ~w(candidates evaluations artifacts),
-             &File.mkdir_p!(Path.join(output_dir, &1))
-           ),
-         :ok <- File.write(Path.join(output_dir, "plan.json"), Plan.encode!(plan)),
-         :ok <- File.write(Path.join(output_dir, "seed/profile.json"), seed_bytes) do
-      File.write(Path.join(output_dir, "artifacts/" <> Contract.sha256(seed_bytes)), seed_bytes)
-    end
+    with :ok <- fresh_directory(output_dir), do: write_preamble(output_dir, plan, seed_bytes)
   end
 
   @doc "Renders a human-readable campaign report."
@@ -491,14 +443,9 @@ defmodule Lemieux.Learning.Discovery.Campaign do
     members = MapSet.new(Enum.map(result.frontier.members, & &1["candidate_id"]))
     excluded = Map.new(result.frontier.excluded, &{&1["candidate_id"], &1["reason"]})
     scores = Map.new(result.frontier.members, &{&1["candidate_id"], &1["scores"]})
-    policy = Policy.read(plan)
+    outcomes = Comparison.outcomes(plan, result.evaluations, Policy.read(plan))
 
-    rows =
-      Enum.map_join(
-        result.candidates,
-        "\n",
-        &candidate_row(&1, result.evaluations, policy, members, excluded)
-      )
+    rows = Enum.map_join(result.candidates, "\n", &candidate_row(&1, outcomes, members, excluded))
 
     calibration = result.calibration || %{}
 
@@ -535,14 +482,9 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   # "dev passed" counts cases, not evaluations: a case is solved only when
   # every attempt on it succeeded, so a policy that repeats a case cannot
   # report 2/3 for one solved case and one flaky one.
-  defp candidate_row(%Candidate{} = candidate, all_evaluations, policy, members, excluded) do
-    by_case =
-      all_evaluations
-      |> Enum.filter(&(&1.candidate_id == candidate.id and &1.split == "development"))
-      |> Enum.group_by(& &1.case_id)
-
-    solved =
-      Enum.count(by_case, fn {_case_id, runs} -> Enum.all?(runs, &Policy.success?(&1, policy)) end)
+  defp candidate_row(%Candidate{} = candidate, outcomes, members, excluded) do
+    by_case = Map.get(outcomes, candidate.id, %{})
+    solved = Enum.count(by_case, fn {_case_id, outcome} -> outcome["success"] end)
 
     parent = Enum.map_join(candidate.parents, ",", & &1["id"])
 
@@ -579,7 +521,7 @@ defmodule Lemieux.Learning.Discovery.Campaign do
     digest = Candidate.content_sha256(candidate)
 
     with {:ok, bytes} <- Map.fetch(context.artifacts, digest) |> content_result(digest),
-         {:ok, profile} <- decode(bytes) do
+         {:ok, profile} <- Config.decode_profile(bytes) do
       Evaluator.run(plan, candidate,
         manifest: manifest,
         profile: profile,
@@ -603,13 +545,6 @@ defmodule Lemieux.Learning.Discovery.Campaign do
 
   defp content_result({:ok, bytes}, _digest), do: {:ok, bytes}
   defp content_result(:error, digest), do: {:error, {:candidate_content_missing, digest}}
-
-  defp decode(bytes) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _invalid -> {:error, :candidate_content_not_json}
-    end
-  end
 
   # With a model portfolio, each model's task success is its own objective
   # beside the mean, so the frontier keeps a candidate that is best on one
@@ -642,21 +577,6 @@ defmodule Lemieux.Learning.Discovery.Campaign do
           _missing ->
             {:error, {:evolver_profile, :required}}
         end
-    end
-  end
-
-  defp critic_profile(config, evolver) do
-    case Keyword.get(config, :critic_profile, :default) do
-      false ->
-        nil
-
-      %{} = profile ->
-        profile
-
-      :default ->
-        Proposer.critic_profile(evolver["model"],
-          quota: evolver["options"]["usage_mode"] == "quota"
-        )
     end
   end
 
@@ -703,7 +623,9 @@ defmodule Lemieux.Learning.Discovery.Campaign do
     end
   end
 
-  defp expose(plan, manifest, config) do
+  @doc false
+  @spec corpus(plan :: Plan.t(), manifest :: Manifest.t()) :: {:ok, Corpus.t()} | {:error, term()}
+  def corpus(plan, manifest) do
     membership =
       Map.new(manifest.tasks, fn task ->
         cond do
@@ -713,7 +635,11 @@ defmodule Lemieux.Learning.Discovery.Campaign do
         end
       end)
 
-    with {:ok, corpus} <- Corpus.new(manifest, membership),
+    Corpus.new(manifest, membership)
+  end
+
+  defp expose(plan, manifest, config) do
+    with {:ok, corpus} <- corpus(plan, manifest),
          {:ok, corpus} <-
            Corpus.expose(corpus, plan.development_case_ids ++ plan.validation_case_ids, %{
              consumer_role: "discovery_proposer",
@@ -755,15 +681,13 @@ defmodule Lemieux.Learning.Discovery.Campaign do
       else: File.mkdir_p(dir)
   end
 
-  defp write_preamble(dir, plan, seed_bytes, exposure) do
+  defp write_preamble(dir, plan, seed_bytes) do
     with :ok <- File.mkdir_p(Path.join(dir, "seed")),
          :ok <-
            Enum.each(~w(candidates evaluations artifacts), &File.mkdir_p!(Path.join(dir, &1))),
          :ok <- File.write(Path.join(dir, "plan.json"), Plan.encode!(plan)),
-         :ok <- File.write(Path.join(dir, "seed/profile.json"), seed_bytes),
-         :ok <-
-           File.write(Path.join(dir, "artifacts/" <> Contract.sha256(seed_bytes)), seed_bytes) do
-      File.write(Path.join(dir, "exposure.json"), Exposure.encode!(exposure))
+         :ok <- File.write(Path.join(dir, "seed/profile.json"), seed_bytes) do
+      File.write(Path.join(dir, "artifacts/" <> Contract.sha256(seed_bytes)), seed_bytes)
     end
   end
 
@@ -829,11 +753,4 @@ defmodule Lemieux.Learning.Discovery.Campaign do
   defp persist_result(_dir, _plan, {:error, reason}), do: {:error, reason}
 
   defp safe(id), do: String.replace(id, ~r/[^A-Za-z0-9._-]/, "_")
-
-  defp fetch(config, key) do
-    case Keyword.fetch(config, key) do
-      {:ok, value} when not is_nil(value) -> {:ok, value}
-      _missing -> {:error, {key, :required}}
-    end
-  end
 end

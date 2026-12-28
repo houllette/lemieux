@@ -36,10 +36,6 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         else: argument_completions(state, value)
     end
 
-    # One clause per command rather than one `cond` over all of them: the
-    # command list keeps growing, and a `cond` that grows with it is a single
-    # function Credo eventually fails the build over. The prefixes also read
-    # as what they are this way.
     defp argument_completions(state, "/provider " <> _rest = value),
       do: value_completions(state.catalog.providers, value, "/provider ")
 
@@ -149,10 +145,9 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     # other harnesses keep under `~/.claude` or `~/.codex`, a repository's,
     # a plugin's — used to land in the one list a bare `/` opened, and a
     # machine with a few skill packs installed for another agent showed
-    # dozens of them before the first of lmx's own commands (issue #1). The
-    # default tab is lmx's commands and nothing else; each other tab is one
-    # place skills came from, named for it. With no skill outside the
-    # default tab there are no tabs, and the menu is the one list it was.
+    # dozens of them before the first of lmx's own commands (issue #1).
+    # Commands includes the visible registry and bundled skills. External
+    # skills get a tab per source. Without those skills we hide the tabs.
     @commands_tab "Commands"
     # The default first, then where a person is likely to look: the
     # repository they are in, their own skills, the other harnesses', the
@@ -161,7 +156,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     @doc """
     The slash menu's tabs for `value`, a bare `/NAME` prefix, or `nil` when
-    every slash command is one of Lemieux's own.
+    no skills appear outside the Commands tab.
 
     `:tabs` are the labels in order, `:tab` is the one the menu shows — the
     one chosen with Shift-Tab or a click, or, when nothing on it matches the
@@ -279,18 +274,8 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp personal_tab(_root), do: "Personal"
 
-    # Every other menu whose list is a set of names — commands, skills,
-    # providers, tools, servers, colours — is alphabetical. A catalog arrives in
-    # whatever order a provider's API, a config file or a `@commands` literal
-    # happened to put it in; that is an order nobody can predict and therefore
-    # nobody can scan, and what somebody does know is the first letter of the
-    # thing they are looking for.
-    #
-    # Three lists keep an order of their own, because theirs already says
-    # something alphabetical would throw away: `/effort` runs from least to
-    # most, `/tools` leads with the action that only reads, and
-    # `/resume` is newest first. `/model` uses preferred choices, lifecycle
-    # status and release dates rather than putting GPT-4 ahead of GPT-6.
+    # Rank exact names and prefixes ahead of other matches. Effort and fast
+    # choices keep their supplied order, and resume stays newest first.
     defp value_completions(values, value, prefix) do
       query = value |> String.replace_prefix(prefix, "") |> String.downcase() |> String.trim()
 
@@ -299,7 +284,6 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       |> Enum.map(&%{label: &1, value: prefix <> &1})
     end
 
-    # The same menu with the list left as it was handed over.
     defp offered_in_order(values, value, prefix) do
       query = value |> String.replace_prefix(prefix, "") |> String.downcase() |> String.trim()
 
@@ -354,16 +338,16 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp path_completions(state, value) do
       case typed_path(value) do
-        {kind, path} -> offered(state, value, path, kind)
-        nil -> []
+        {:reference, path} -> offered(state, value, path)
+        _other -> []
       end
     end
 
-    # What path the caret sits in, and how it got there: an `@` reference or a
-    # command argument. One function, because `listed/1` reads a directory from the
-    # same text this offers completions from, and the two disagreeing is a menu
-    # listing one directory against another's query.
-    @doc "Identifies the reference or path argument currently being typed."
+    @doc """
+    Identifies a reference or command path at the end of the draft.
+    Composer and the menu parse the same suffix to keep the directory
+    listing and its query in sync.
+    """
     @spec typed_path(String.t()) :: {:reference | :argument, String.t()} | nil
     def typed_path(value) do
       case Regex.run(@path_reference, value, capture: :all_but_first) do
@@ -373,7 +357,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     end
 
     @doc """
-    What a typed `@` reference searches for across every file, or `nil`
+    What a typed `@` reference searches for in the file index, or `nil`
     when it should list a directory instead: nothing typed yet, or a path
     ending in `/`, which asks to look inside it.
     """
@@ -395,11 +379,9 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp command_path("/mcp add " <> path), do: {:argument, path}
     defp command_path(_value), do: nil
 
-    # The fuzzy matches `Lemieux.TUI.Composer` ranked for this very text win
-    # over the directory listing: they include that directory's files and
-    # every other file that fits, and the resources connected MCP servers
-    # offer. See `Lemieux.TUI.FileIndex` and `Lemieux.TUI.ResourceIndex`.
-    defp offered(%{references: %{fuzzy: %{query: path} = fuzzy}} = state, value, path, :reference) do
+    # Prefer cached FileIndex and ResourceIndex matches for this query.
+    # Fall back to the directory listing if neither has matches.
+    defp offered(%{references: %{fuzzy: %{query: path} = fuzzy}} = state, value, path) do
       head = String.replace_suffix(value, path, "")
 
       files =
@@ -415,12 +397,12 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         )
 
       case fuzzy_offers(path, files, resources) do
-        [] -> listing(state, value, path, :reference)
+        [] -> listing(state, value, path)
         offers -> offers
       end
     end
 
-    defp offered(state, value, path, kind), do: listing(state, value, path, kind)
+    defp offered(state, value, path), do: listing(state, value, path)
 
     # A colon already typed is somebody reaching for a server's resource, so
     # those come first; otherwise the files do, as before resources existed.
@@ -433,7 +415,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp resource_label(%{label: label}), do: label
 
-    defp listing(state, value, path, kind) do
+    defp listing(state, value, path) do
       {directory, query} = split_reference(path)
 
       if state.references.directory == directory do
@@ -442,7 +424,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         state.references.entries
         |> Enum.filter(&offerable?(&1.name, query))
         |> Enum.take(@path_limit)
-        |> Enum.map(&path_completion(&1, directory, head, kind))
+        |> Enum.map(&path_completion(&1, directory, head))
       else
         []
       end
@@ -457,31 +439,25 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp offerable?(name, query),
       do: String.starts_with?(String.downcase(name), String.downcase(query))
 
-    defp path_completion(%{name: name, type: :directory}, directory, head, kind) do
+    defp path_completion(%{name: name, type: :directory}, directory, head) do
       %{
         label: name <> "/",
         # The trailing slash goes inside the quotes when there are quotes, so
         # what lands on the line is one reference rather than a quoted name
         # with a stray separator after it.
-        value: head <> rendered_path(joined(directory, name) <> "/", kind),
+        value: head <> Reference.render(joined(directory, name) <> "/"),
         # Keeps the menu open so a second Tab descends into it rather than
         # sending a half-written path.
         opens_arguments?: true
       }
     end
 
-    defp path_completion(%{name: name}, directory, head, kind),
+    defp path_completion(%{name: name}, directory, head),
       do: %{
         label: name,
-        value: head <> rendered_path(joined(directory, name), kind) <> " ",
-        submit?: kind == :argument
+        value: head <> Reference.render(joined(directory, name)) <> " ",
+        submit?: false
       }
-
-    # A prompt's reference needs its `@` and its quoting; a command's argument
-    # is the rest of the line and needs neither — `/mcp add @"x.json"` is not
-    # a path `Lemieux.MCP.Config` can open.
-    defp rendered_path(path, :reference), do: Reference.render(path)
-    defp rendered_path(path, :argument), do: path
 
     defp split_reference(~s(@") <> rest),
       do: rest |> String.trim_trailing(~s(")) |> split_path()

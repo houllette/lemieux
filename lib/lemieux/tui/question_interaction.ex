@@ -72,21 +72,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp question_key(%ExRatatui.Event.Key{code: code}, state, _ctx)
-         when code in ["left", "right"] do
-      by = if code == "left", do: -1, else: 1
-
-      flow =
-        state.tools.question_flow
-        |> QuestionFlow.stash_editor(ExRatatui.textarea_get_value(state.input))
-        |> QuestionFlow.tab(by)
-
-      {:noreply, question_update(state, flow)}
-    end
-
     defp question_key(%ExRatatui.Event.Key{code: code, modifiers: modifiers}, state, _ctx)
-         when code in ["tab", "back_tab"] do
-      by = if code == "back_tab" or "shift" in modifiers, do: -1, else: 1
+         when code in ["left", "right", "tab", "back_tab"] do
+      backward? = code in ["left", "back_tab"] or (code == "tab" and "shift" in modifiers)
+      by = if backward?, do: -1, else: 1
 
       flow =
         state.tools.question_flow
@@ -148,21 +137,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp question_key(
            %ExRatatui.Event.Key{code: "enter", modifiers: modifiers} = event,
-           %{tools: %{question_flow: %{note_option: id}}} = state,
+           %{tools: %{question_flow: %{other?: other?, note_option: note}}} = state,
            ctx
          )
-         when not is_nil(id) do
-      if "shift" in modifiers, do: ctx.edit.(event, state), else: save_note_answer(state)
-    end
-
-    defp question_key(
-           %ExRatatui.Event.Key{code: "enter", modifiers: modifiers} = event,
-           %{tools: %{question_flow: %{other?: true}}} = state,
-           ctx
-         ) do
-      if "shift" in modifiers,
-        do: ctx.edit.(event, state),
-        else: save_other_answer(state)
+         when other? or not is_nil(note) do
+      if "shift" in modifiers, do: ctx.edit.(event, state), else: save_answer(state)
     end
 
     defp question_key(%ExRatatui.Event.Key{code: "enter"}, state, ctx),
@@ -170,49 +149,37 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp question_key(event, state, ctx), do: question_edit_or_ignore(event, state, ctx)
 
-    defp save_other_answer(state) do
-      case QuestionFlow.custom(
-             state.tools.question_flow,
-             ExRatatui.textarea_get_value(state.input)
-           ) do
-        {:staged, next} -> {:noreply, question_update(state, next)}
-        {:empty, _same} -> {:noreply, state}
+    defp save_answer(state) do
+      flow = state.tools.question_flow
+      text = ExRatatui.textarea_get_value(state.input)
+
+      result =
+        if is_nil(flow.note_option),
+          do: QuestionFlow.custom(flow, text),
+          else: QuestionFlow.save_note(flow, text)
+
+      case result do
+        {status, next} when status in [:staged, :saved] ->
+          {:noreply, question_update(state, next)}
+
+        {:empty, _same} ->
+          {:noreply, state}
       end
     end
 
-    defp save_note_answer(state) do
-      case QuestionFlow.save_note(
-             state.tools.question_flow,
-             ExRatatui.textarea_get_value(state.input)
-           ) do
-        {:staged, next} -> {:noreply, question_update(state, next)}
-        {:saved, next} -> {:noreply, question_update(state, next)}
-        {:empty, _same} -> {:noreply, state}
-      end
-    end
-
-    defp choose_question_answer(state, {:other, next}, _ctx) do
-      {:noreply, question_update(state, next)}
-    end
-
-    defp choose_question_answer(state, {:staged, next}, _ctx),
-      do: {:noreply, question_update(state, next)}
-
-    defp choose_question_answer(state, {:incomplete, next}, _ctx),
-      do: {:noreply, question_update(state, next)}
+    defp choose_question_answer(state, {status, next}, _ctx)
+         when status in [:other, :staged, :incomplete],
+         do: {:noreply, question_update(state, next)}
 
     defp choose_question_answer(state, {:submit, complete}, ctx),
       do: submit_questions(state, complete, ctx)
 
-    defp question_edit_or_ignore(event, %{tools: %{question_flow: %{other?: true}}} = state, ctx),
-      do: ctx.edit.(event, state)
-
     defp question_edit_or_ignore(
            event,
-           %{tools: %{question_flow: %{note_option: id}}} = state,
+           %{tools: %{question_flow: %{other?: other?, note_option: note}}} = state,
            ctx
          )
-         when not is_nil(id),
+         when other? or not is_nil(note),
          do: ctx.edit.(event, state)
 
     defp question_edit_or_ignore(_event, state, _ctx), do: {:noreply, state}
@@ -232,37 +199,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp cancel_questions(state) do
-      flow = state.tools.question_flow
-      :ok = Editor.replace(state.input, flow.draft)
+      state = clear_question(state, state.tools.question_flow)
       :ok = Session.cancel(state.session)
-      conversation = %{state.conversation | asking: nil, question: nil, approvals: []}
-
-      state =
-        state
-        |> put_in([Access.key!(:tools), :question_flow], nil)
-        |> Map.put(:conversation, conversation)
-
+      state = put_in(state.conversation.approvals, [])
       {:noreply, %{state | exit_armed: nil}}
     end
 
     defp submit_questions(state, %{deferred?: true} = flow, _ctx) do
       case Session.answer(state.session, flow.call_id, QuestionFlow.response(flow), :continue) do
         {:ok, disposition} ->
-          state = clear_submitted(state, flow)
+          state = clear_question(state, flow)
 
-          state =
-            if disposition == :continuing,
-              do:
-                state
-                |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
-                |> Turn.start_processing(),
-              else: state
+          state = if disposition == :continuing, do: Turn.started(state), else: state
 
           {:noreply, Transcript.say(state, :lmx, answer_status(disposition))}
 
         {:error, :unknown_call} ->
           {:noreply,
-           Flash.show(clear_submitted(state, flow), "that question is no longer pending")}
+           Flash.show(clear_question(state, flow), "that question is no longer pending")}
 
         {:error, :invalid_answer} ->
           {:noreply, Flash.show(state, "answer could not be saved · revise it and try again")}
@@ -270,7 +224,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit_questions(state, flow, ctx) do
-      ctx.run.(clear_submitted(state, flow), [
+      ctx.run.(clear_question(state, flow), [
         {:answer, flow.call_id, QuestionFlow.response(flow)}
       ])
     end
@@ -279,7 +233,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp answer_status(:continuing), do: "Answer received · continuing the task"
     defp answer_status(:saved), do: "Answer saved · send a prompt to use it"
 
-    defp clear_submitted(state, flow) do
+    defp clear_question(state, flow) do
       :ok = Editor.replace(state.input, flow.draft)
       conversation = %{state.conversation | asking: nil, question: nil}
 

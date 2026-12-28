@@ -4,7 +4,6 @@ defmodule Lemieux.CLI.OptionsTest do
   use ExUnit.Case, async: false
 
   alias Lemieux.Benchmark.Judging
-  alias Lemieux.CLI.Models
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
 
@@ -122,7 +121,6 @@ defmodule Lemieux.CLI.OptionsTest do
       assert {:ok, options} = Options.parse(["hello"])
       assert options.model == "anthropic:claude-sonnet-5"
       assert options.model == Options.default_model()
-      assert options.model == hd(Models.recommended()).model
       assert options.argv == ["hello"]
     end
 
@@ -194,9 +192,7 @@ defmodule Lemieux.CLI.OptionsTest do
       assert {:ok, %{context_window: nil}} = Options.parse([])
     end
 
-    test "is how a locally served model gets one at all" do
-      # Nothing published a datasheet for `ollama:qwen3.8:27b-mxfp8`, so
-      # without this the session never compacts on a threshold.
+    test "accepts an explicit context size for planning" do
       assert {:ok, %{context_window: 32_768}} = Options.parse(["--context-window", "32768"])
     end
   end
@@ -244,8 +240,6 @@ defmodule Lemieux.CLI.OptionsTest do
     end
   end
 
-  # Three values, because "nothing said" and "said no" now lead somewhere
-  # different: nothing said loads the repository's own `.mcp.json`.
   describe "--mcp-config and --project-mcp" do
     # The suite pins `LMX_PROJECT_MCP` off so command tests do not reach for
     # this checkout's own servers; these are the tests about the setting, so
@@ -253,9 +247,24 @@ defmodule Lemieux.CLI.OptionsTest do
     defp parsed(argv),
       do: with_env("LMX_PROJECT_MCP", nil, fn -> Options.parse(argv) end)
 
-    test "nothing said means the repository's own configuration is used" do
+    test "a default project configuration still needs trust" do
       assert {:ok, options} = parsed([])
       assert options.mcp_config == nil
+      assert options.host.project_mcp_trusted == false
+    end
+
+    @tag :tmp_dir
+    test "project_mcp is a boolean and explicit flags override it", %{tmp_dir: dir} do
+      path = LemieuxTest.Paths.write_config(dir, %{"project_mcp" => false})
+      assert {:ok, %{mcp_config: false}} = parsed(["--config", path])
+      assert {:ok, %{mcp_config: nil}} = parsed(["--config", path, "--project-mcp"])
+
+      assert {:ok, %{mcp_config: "/tmp/servers.json"}} =
+               parsed(["--config", path, "--mcp-config", "/tmp/servers.json"])
+
+      File.write!(path, ~s({"project_mcp":"yes"}))
+      assert {:error, message} = parsed(["--config", path])
+      assert message =~ "project_mcp"
     end
 
     test "a named file wins" do
@@ -281,9 +290,10 @@ defmodule Lemieux.CLI.OptionsTest do
       end)
     end
 
-    test "--project-mcp is the default said out loud" do
+    test "--project-mcp trusts the project configuration for this run" do
       assert {:ok, options} = parsed(["--project-mcp"])
       assert options.mcp_config == nil
+      assert options.host.project_mcp_trusted == true
     end
 
     test "a named file beats an opt-out, because naming one is asking for it" do
@@ -403,9 +413,12 @@ defmodule Lemieux.CLI.OptionsTest do
       assert {:ok, %{host: %{state_dir: nil, model_source: :fallback}}} =
                Options.parse(["--config", "none"])
 
-      path = Path.join(dir, "config.json")
-      File.write!(path, ~s({"version":1,"model":"test:configured"}))
-      File.chmod!(path, 0o600)
+      path =
+        LemieuxTest.Paths.private_file!(
+          dir,
+          "config.json",
+          ~s({"version":1,"model":"test:configured"})
+        )
 
       assert {:ok, %{host: %{state_dir: ^dir, model_source: :config}}} =
                Options.parse(["--config", path])

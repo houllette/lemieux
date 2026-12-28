@@ -3,14 +3,12 @@
 defmodule MeasureMemoryRanking do
   @moduledoc false
 
-  alias Lemieux.CLI.Config
-  alias Lemieux.CLI.ProjectMemory.{Encoder, Index, Search, Vectors}
-  alias Lemieux.{Contract, Embeddings, ID}
+  alias Lemieux.CLI.ProjectMemory.{Index, Search, Vectors}
   alias Lemieux.Conversation.Command.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Storage
-  alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.{Query, Semantic}
+  alias LemieuxTest.MemoryBenchmark
   alias LemieuxTest.ProjectSearchFixtures, as: Fixture
   alias LemieuxTest.RankingFixtures, as: Corpus
 
@@ -40,20 +38,14 @@ defmodule MeasureMemoryRanking do
   end
 
   defp temporary(run) do
-    dir = Path.join(Containment.real_path(System.tmp_dir!()), "lmx-ranking-" <> ID.generate())
-    File.mkdir!(dir)
-
-    try do
-      File.chmod!(dir, 0o700)
+    MemoryBenchmark.with_directory("ranking", fn dir ->
       run.(Fixture.setup_index(%{tmp_dir: dir}))
-    after
-      File.rm_rf!(dir)
-    end
+    end)
   end
 
   defp measure(c, project, methods, opts) do
     truth = Corpus.seed(c, project, methods != [:words])
-    {encoder, calls} = encoder(c, opts)
+    {encoder, calls} = MemoryBenchmark.encoder(c, opts, :ranking)
 
     for method <- methods do
       if method == :vectors, do: build(c.dir, encoder, calls)
@@ -62,26 +54,28 @@ defmodule MeasureMemoryRanking do
       :counters.put(calls, 4, 0)
 
       samples =
-        for [id, question, expected] <- project.questions do
-          before = :counters.get(calls, 1)
-          {time, {rows, outcome}} = :timer.tc(fn -> lookup(method, encoder, question) end)
-          expected_calls = if method in [:words, :aliases] or id == "exact", do: 0, else: 1
-          ^expected_calls = :counters.get(calls, 1) - before
-          found = Enum.map(rows, &Corpus.source(&1, truth))
-
-          %{
-            id: id,
-            us: time,
-            outcome: outcome,
-            duplicates: length(found -- Enum.uniq(found)),
-            rank: rank(expected, truth, found),
-            expected: expected,
-            first: get_in(List.first(rows), ["key"])
-          }
-        end
+        for question <- project.questions, do: sample(question, method, encoder, calls, truth)
 
       report(summary(samples, method, calls))
     end
+  end
+
+  defp sample([id, question, expected], method, encoder, calls, truth) do
+    before = :counters.get(calls, 1)
+    {time, {rows, outcome}} = :timer.tc(fn -> lookup(method, encoder, question) end)
+    expected_calls = if method in [:words, :aliases] or id == "exact", do: 0, else: 1
+    ^expected_calls = :counters.get(calls, 1) - before
+    found = Enum.map(rows, &Corpus.source(&1, truth))
+
+    %{
+      id: id,
+      us: time,
+      outcome: outcome,
+      duplicates: length(found -- Enum.uniq(found)),
+      rank: rank(expected, truth, found),
+      expected: expected,
+      first: get_in(List.first(rows), ["key"])
+    }
   end
 
   defp rank(nil, _, _), do: :unsupported
@@ -195,40 +189,6 @@ defmodule MeasureMemoryRanking do
     {:ok, pins} = Semantic.merge(words, control(:vectors, history, limit), limit)
     {:ok, combined} = Semantic.merge(keys, pins, limit)
     combined
-  end
-
-  defp encoder(c, opts) do
-    model = opts[:local] || "hashed"
-    port = Keyword.get(opts, :port, 11_434)
-    :ok = Config.update(c.config.path, &put_in(&1, ["memory_search", "model"], model))
-    {:ok, config} = Config.load(c.config.path)
-    calls = :counters.new(4, [])
-
-    factory = fn name ->
-      {base, digest} =
-        if opts[:local] do
-          {Embeddings.local(name, port), fn -> Encoder.local_digest(name, port) end}
-        else
-          {Embeddings.new("hashed", fn _, texts -> {:ok, Enum.map(texts, &Corpus.hashed/1)} end),
-           fn -> {:ok, Contract.sha256("hashed-v1")} end}
-        end
-
-      metered =
-        Embeddings.new(base.id, fn role, texts ->
-          :counters.add(calls, if(role == :query, do: 1, else: 2), 1)
-          :counters.add(calls, 3, :erlang.iolist_size(texts))
-          base.encode.(role, texts)
-        end)
-
-      {metered,
-       fn ->
-         :counters.add(calls, 4, 1)
-         digest.()
-       end}
-    end
-
-    {Encoder.resolve(config, [memory_timeout_ms: 10_000], c.policy, memory_encoder: factory),
-     calls}
   end
 
   defp build(directory, encoder, calls) do

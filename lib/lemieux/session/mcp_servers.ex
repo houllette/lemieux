@@ -25,7 +25,6 @@ defmodule Lemieux.Session.MCPServers do
     do: "needs authorization: sign in to #{Map.get(info, :url) || Map.get(info, :server)}"
 
   defp describe_mcp_failure(reason) when is_binary(reason), do: reason
-  defp describe_mcp_failure(reason), do: inspect(reason)
 
   defp note_mcp_result(state, name, {:ok, %{notices: notices}}) do
     %{
@@ -106,22 +105,15 @@ defmodule Lemieux.Session.MCPServers do
     result = settled_result(state, name, result)
     {tools, clients, failures} = connection(result)
 
-    state =
-      if config && not MapSet.member?(state.mcp_disabled, name) do
-        state
-        |> note_mcp_result(name, result)
-        |> Map.update!(:mcp_connections, &Map.put(&1, name, {tools, clients}))
-        |> Map.update!(:mcp_errors, &(&1 |> Map.delete(name) |> Map.merge(failures)))
-        |> refresh_mcp_tools()
-        |> then(&Core.emit(&1, {:mcp_server, mcp_server_status(&1, config)}))
-      else
-        # Removed or turned off while it was connecting: whatever it started
-        # is let go rather than joining a catalog that no longer names it.
-        MCP.disconnect(clients, state.supervisor)
-        state
-      end
-
-    mcp_settled(state)
+    # Disabling, removing or replacing a server drops its pending reference
+    # before the mailbox can dispatch a result for it.
+    state
+    |> note_mcp_result(name, result)
+    |> Map.update!(:mcp_connections, &Map.put(&1, name, {tools, clients}))
+    |> Map.update!(:mcp_errors, &(&1 |> Map.delete(name) |> Map.merge(failures)))
+    |> refresh_mcp_tools()
+    |> then(&Core.emit(&1, {:mcp_server, mcp_server_status(&1, config)}))
+    |> mcp_settled()
   end
 
   # A close notification can beat the connection task's result into this
@@ -177,14 +169,9 @@ defmodule Lemieux.Session.MCPServers do
     state.mcp_waiters
     |> Enum.reverse()
     |> Enum.reduce(%{state | mcp_waiters: []}, fn {request, from}, state ->
-      case Lemieux.Session.handle_call(request, from, state) do
-        {:reply, reply, state} ->
-          GenServer.reply(from, reply)
-          state
-
-        {:noreply, state} ->
-          state
-      end
+      {:reply, reply, state} = Lemieux.Session.handle_call(request, from, state)
+      GenServer.reply(from, reply)
+      state
     end)
   end
 
@@ -249,21 +236,15 @@ defmodule Lemieux.Session.MCPServers do
   def change_mcp_enabled(state, name, false) do
     config = Enum.find(state.mcp_servers, &(Map.fetch!(&1, "name") == name))
 
-    state =
-      state
-      |> forget_mcp_connecting([name])
-      |> disconnect_mcp_connections(MapSet.new([name]))
-      |> Map.update!(:mcp_disabled, &MapSet.put(&1, name))
-      |> Map.update!(:mcp_errors, &Map.delete(&1, name))
-      |> Map.update!(:mcp_needs_auth, &Map.delete(&1, name))
-      |> refresh_mcp_tools()
-
-    state =
-      if config,
-        do: Core.emit(state, {:mcp_server, mcp_server_status(state, config)}),
-        else: state
-
-    mcp_settled(state)
+    state
+    |> forget_mcp_connecting([name])
+    |> disconnect_mcp_connections(MapSet.new([name]))
+    |> Map.update!(:mcp_disabled, &MapSet.put(&1, name))
+    |> Map.update!(:mcp_errors, &Map.delete(&1, name))
+    |> Map.update!(:mcp_needs_auth, &Map.delete(&1, name))
+    |> refresh_mcp_tools()
+    |> then(&Core.emit(&1, {:mcp_server, mcp_server_status(&1, config)}))
+    |> mcp_settled()
   end
 
   def change_mcp_enabled(state, name, true) do
@@ -391,8 +372,8 @@ defmodule Lemieux.Session.MCPServers do
         MapSet.member?(state.disabled_tools, Tool.name(tool)) ->
           "disabled for this session"
 
-        not Profile.allowed?(state.tool_profile, tool) ->
-          "excluded by the host tool profile: #{profile_reason(state, tool)}"
+        denied = profile_denial(state, tool) ->
+          "excluded by the host tool profile: #{denied}"
 
         not MapSet.member?(enabled_names, Tool.name(tool)) ->
           "excluded from the executable catalog"
@@ -411,9 +392,11 @@ defmodule Lemieux.Session.MCPServers do
     }
   end
 
-  defp profile_reason(state, tool) do
-    {:deny, reason} = Profile.decision(state.tool_profile, tool)
-    reason
+  defp profile_denial(state, tool) do
+    case Profile.decision(state.tool_profile, tool) do
+      :allow -> nil
+      {:deny, reason} -> reason
+    end
   end
 
   @doc "Associates a client with its active connector or closes a late arrival."

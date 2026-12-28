@@ -16,15 +16,12 @@ defmodule Lemieux.MCP.ClientTest do
 
   @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
 
-  defp start(mode, opts \\ []) do
+  defp start(mode) do
     start_supervised!(
       {Client,
-       [
-         server: "fixture",
-         transport: {Lemieux.MCP.Transport.Stdio, %{command: "python3", args: [@fixture, mode]}},
-         timeout: :timer.seconds(10)
-       ] ++ opts},
-      id: {:client, mode, System.unique_integer([:positive])}
+       server: "fixture",
+       transport: {Lemieux.MCP.Transport.Stdio, %{command: "python3", args: [@fixture, mode]}},
+       timeout: :timer.seconds(10)}
     )
   end
 

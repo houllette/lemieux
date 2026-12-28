@@ -112,7 +112,9 @@ defmodule Lemieux.CLI.Learning.AssetEvidence do
         do: result
   end
 
-  defp glob_catalog(observation) do
+  @doc "Reports glob visibility in request order."
+  @spec glob_catalog(observation :: map()) :: [boolean()]
+  def glob_catalog(observation) do
     for %{"type" => "request", "payload" => request} <- transcript(observation),
         do: Enum.any?(request["catalog"]["per_tool"], &(&1["name"] == "glob"))
   end

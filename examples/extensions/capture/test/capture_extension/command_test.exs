@@ -1,11 +1,11 @@
 defmodule CaptureExtension.CommandTest do
   use ExUnit.Case, async: true
 
+  import CaptureExtension.TranscriptFixtures
   import ExUnit.CaptureIO
 
   alias CaptureExtension.Command
   alias CaptureExtension.Config
-  alias Lemieux.Entry
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
@@ -44,7 +44,7 @@ defmodule CaptureExtension.CommandTest do
   test "a sessionEnd for a failing session answers with the draft and logs the line", context do
     :ok = Store.append(context.store, context.session_id, failing("make test"))
 
-    {result, stderr} = with_stderr(fn -> Command.run(context.input, context.env) end)
+    {result, stderr} = with_io(:stderr, fn -> Command.run(context.input, context.env) end)
 
     assert {:ok, output} = result
     assert output["class"] == "mechanical"
@@ -67,15 +67,15 @@ defmodule CaptureExtension.CommandTest do
   end
 
   test "a clean session answers with an empty object and writes nothing", context do
-    :ok = Store.append(context.store, context.session_id, [Entry.new(:user, %{"text" => "hi"})])
+    :ok = Store.append(context.store, context.session_id, [user("hi")])
 
-    assert {:ok, %{}} = Command.run(context.input, context.env)
+    assert {:ok, %{}} == Command.run(context.input, context.env)
     refute File.exists?(context.env["LMX_CAPTURE_DRAFTS_DIR"])
   end
 
   test "other events are ignored rather than refused", context do
     input = JSON.encode!(%{"hook_event_name" => "postToolUse", "session_id" => "s", "cwd" => "/"})
-    assert {:ok, %{}} = Command.run(input, context.env)
+    assert {:ok, %{}} == Command.run(input, context.env)
   end
 
   test "malformed or empty input is an error the operator can read", context do
@@ -91,8 +91,8 @@ defmodule CaptureExtension.CommandTest do
     :ok = Store.append(context.store, context.session_id, failing("just check"))
     env = Map.put(context.env, "LMX_CAPTURE_VERIFICATION_PATTERNS", "just check | mix test")
 
-    assert {:ok, %{"class" => "mechanical"}} =
-             with_stderr(fn -> Command.run(context.input, env) end) |> elem(0)
+    assert {{:ok, %{"class" => "mechanical"}}, _stderr} =
+             with_io(:stderr, fn -> Command.run(context.input, env) end)
 
     assert {:error, "LMX_CAPTURE_MAX_FILE_BYTES must be a positive integer"} =
              Command.run(
@@ -115,29 +115,13 @@ defmodule CaptureExtension.CommandTest do
     assert config.verification_patterns == Config.default_verification_patterns()
   end
 
-  defp with_stderr(fun) do
-    stderr = capture_io(:stderr, fn -> send(self(), {:result, fun.()}) end)
-    assert_received {:result, result}
-    {result, stderr}
+  test "configuration keeps the first option and validates explicit nils" do
+    assert {:ok, config} = Config.new(max_file_bytes: 20, max_file_bytes: 10, unknown: true)
+    assert config.max_file_bytes == 20
+    assert {:error, "max_file_bytes must be a positive integer"} = Config.new(max_file_bytes: nil)
   end
 
   defp failing(command) do
-    [
-      Entry.new(:user, %{"text" => "make it pass"}),
-      Entry.new(:assistant, %{
-        "content" => [],
-        "tool_calls" => [
-          %{"id" => "c1", "name" => "bash", "arguments" => %{"command" => command}}
-        ]
-      }),
-      Entry.new(:tool_result, %{
-        "call_id" => "c1",
-        "name" => "bash",
-        "arguments" => %{},
-        "output" => "[exit status 2]",
-        "error" => false,
-        "structured_content" => %{"status" => "exited", "exit_status" => 2}
-      })
-    ]
+    [user("make it pass"), bash_call("c1", command), bash_result("c1", 2)]
   end
 end

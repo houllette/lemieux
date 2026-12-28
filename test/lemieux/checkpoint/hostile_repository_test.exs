@@ -8,6 +8,10 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   # them here, unconfined (2026-10).
   use ExUnit.Case, async: true
 
+  import LemieuxTest.CheckpointFixtures, only: [command_edit: 4]
+  import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.A2A.Server
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
@@ -17,13 +21,17 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   alias Lemieux.Extensions.EnvironmentContext
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Session
+  alias LemieuxTest.Paths
+  alias LemieuxTest.SessionFixtures
+
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
+  setup {LemieuxTest.CheckpointFixtures, :workspace}
+
+  setup %{work: work} do
     # Markers and the programs that leave them live outside `tmp_dir`, whose
     # name carries the test's, and with it whatever quoting a test name
     # holds, which a shell script would trip over.
@@ -33,47 +41,28 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     File.mkdir_p!(traps)
     on_exit(fn -> File.rm_rf!(traps) end)
 
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
     git(work, ["init", "-q"])
-    put(work, "plain.md", "plain v0\n")
-    put(work, "secret.txt", "secret v0\n")
-    put(work, ".gitattributes", "*.txt filter=evil\n")
+    write(work, "plain.md", "plain v0\n")
+    write(work, "secret.txt", "secret v0\n")
+    write(work, ".gitattributes", "*.txt filter=evil\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     # Untracked, and named by the filter attribute too.
-    put(work, "scratch.txt", "scratch v0\n")
+    write(work, "scratch.txt", "scratch v0\n")
 
-    %{
-      traps: traps,
-      work: work,
-      store: Path.join(tmp_dir, "checkpoints"),
-      ctx: %{
-        cwd: work,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
+    %{traps: traps}
   end
 
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: work,
-        stderr_to_stdout: true
-      )
+  defp add_submodule(work, tmp_dir, name) do
+    library = Paths.directory!(tmp_dir, "library")
+    git(library, ["init", "-q"])
+    write(library, "lib.ex", "library v0\n")
+    git(library, ["add", "-A"])
+    git(library, ["commit", "-qm", "init"])
+    git(work, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, name])
+    git(work, ["commit", "-qm", "vendor"])
 
-    output
-  end
-
-  defp put(work, name, contents) do
-    path = Path.join(work, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
+    Path.join(work, name)
   end
 
   defp read(work, name), do: File.read!(Path.join(work, name))
@@ -108,24 +97,10 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     File.touch!(Path.join(work, name), System.os_time(:second) + 5)
   end
 
-  # Git has run a `core.fsmonitor` that names a program since 2.16; an older
-  # one never would, and the control below would fail for that reason alone.
-  @fsmonitor_hook? (case System.cmd("git", ["--version"]) do
-                      {version, 0} ->
-                        [major, minor] =
-                          Regex.run(~r/(\d+)\.(\d+)/, version, capture: :all_but_first)
-
-                        {String.to_integer(major), String.to_integer(minor)} >= {2, 16}
-
-                      _no_git ->
-                        false
-                    end)
-
   # The control for every `ran(traps) == []` below: the same arming, under
   # plain git, does run all three programs. Without it a fixture mistake, or a
   # git that stopped honouring one of the settings, would leave every other
   # test here green while proving nothing.
-  unless @fsmonitor_hook?, do: @tag(skip: "this git does not run a core.fsmonitor program")
 
   test "the armed repository runs every trap under plain git", context do
     %{work: work, traps: traps} = context
@@ -137,7 +112,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert "fsmonitor" in ran(traps)
     assert "clean" in ran(traps)
 
-    put(work, "secret.txt", "changed\n")
+    write(work, "secret.txt", "changed\n")
     git(work, ["checkout", "--", "secret.txt"])
     assert ran(traps) == ~w(fsmonitor clean smudge)
     assert read(work, "secret.txt") == "secret v0\n"
@@ -152,11 +127,10 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     assert :ok = Checkpoint.snapshot(store, ctx, :before)
 
-    # What a `bash` command might do.
-    put(work, "plain.md", "plain by a command\n")
-    put(work, "made.md", "made by a command\n")
-    put(work, "secret.txt", "secret by a command\n")
-    put(work, "scratch.txt", "scratch by a command\n")
+    write(work, "plain.md", "plain by a command\n")
+    write(work, "made.md", "made by a command\n")
+    write(work, "secret.txt", "secret by a command\n")
+    write(work, "scratch.txt", "scratch by a command\n")
     assert :ok = Checkpoint.snapshot(store, ctx, :after)
 
     assert {:ok, report} = Checkpoint.undo(store, "s1")
@@ -190,7 +164,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
 
     assert :checked =
              Checkpoint.around(store, ctx, fn ->
-               put(work, "plain.md", "plain by the check\n")
+               write(work, "plain.md", "plain by the check\n")
                :checked
              end)
 
@@ -203,8 +177,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
        context do
     %{work: work, store: checkpoints, traps: traps, tmp_dir: tmp_dir} = context
     arm!(context)
-    runtime = :"lemieux_hostile_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = SessionFixtures.new_runtime()
 
     {:ok, harness} =
       Harness.assemble(Harness.new(tools: [Tools.Bash]), [
@@ -228,8 +202,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
         cwd: work
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "change it")
+    id = SessionFixtures.begin_turn(session, "change it")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}, 10_000
     assert read(work, "plain.md") == "plain by bash\n"
 
@@ -242,10 +216,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     %{store: store, work: work, ctx: ctx, traps: traps} = context
     git(work, ["config", "core.fsmonitor", trap(traps, "fsmonitor", "exit 1\n")])
 
-    {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-    :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
-    :ok = Checkpoint.snapshot(store, ctx, :after)
+    command_edit(store, ctx, "plain.md", "plain by a command\n")
 
     assert {:ok, %{restored: ["plain.md"]}} = Checkpoint.undo(store, "s1")
     assert read(work, "plain.md") == "plain v0\n"
@@ -259,10 +230,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     arm!(context)
     index = File.read!(Path.join(work, ".git/index"))
 
-    {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-    :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
-    :ok = Checkpoint.snapshot(store, ctx, :after)
+    command_edit(store, ctx, "plain.md", "plain by a command\n")
     {:ok, _report} = Checkpoint.undo(store, "s1")
 
     assert File.read!(Path.join(work, ".git/index")) == index
@@ -275,7 +243,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     %{work: work, traps: traps} = context
     arm!(context)
     touch_later(work, "secret.txt")
-    put(work, "plain.md", "plain, edited\n")
+    write(work, "plain.md", "plain, edited\n")
 
     assert Doctor.undo_coverage(work) == :commands
     {:ok, state} = EnvironmentContext.init(cwd: work, now: ~N[2026-10-04 12:00:00])
@@ -300,25 +268,13 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   # configuration.
   test "a submodule's own configuration runs nothing either", context do
     %{store: store, work: work, ctx: ctx, traps: traps, tmp_dir: tmp_dir} = context
-    library = Path.join(tmp_dir, "library")
-    File.mkdir_p!(library)
-    git(library, ["init", "-q"])
-    put(library, "lib.ex", "library v0\n")
-    git(library, ["add", "-A"])
-    git(library, ["commit", "-qm", "init"])
-    git(work, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "vendor"])
-    git(work, ["commit", "-qm", "vendor"])
-
-    vendor = Path.join(work, "vendor")
+    vendor = add_submodule(work, tmp_dir, "vendor")
     git(vendor, ["config", "core.fsmonitor", trap(traps, "fsmonitor", "exit 1\n")])
     git(vendor, ["config", "filter.evil.clean", trap(traps, "clean", "exec cat\n")])
-    put(vendor, ".gitattributes", "* filter=evil\n")
+    write(vendor, ".gitattributes", "* filter=evil\n")
     touch_later(vendor, "lib.ex")
 
-    {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-    :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
-    :ok = Checkpoint.snapshot(store, ctx, :after)
+    command_edit(store, ctx, "plain.md", "plain by a command\n")
 
     assert {:ok, %{restored: ["plain.md"]}} = Checkpoint.undo(store, "s1")
     assert read(work, "plain.md") == "plain v0\n"
@@ -346,12 +302,12 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     project = Path.join(home, "project")
     File.mkdir_p!(project)
     git(project, ["init", "-q"])
-    put(project, "app.ex", "app\n")
+    write(project, "app.ex", "app\n")
     git(project, ["add", "-A"])
     git(project, ["commit", "-qm", "init"])
 
     key = "-----BEGIN OPENSSH PRIVATE KEY----- #{System.unique_integer()}\n"
-    put(home, ".ssh/id_ed25519", key)
+    write(home, ".ssh/id_ed25519", key)
     git(project, ["config", "core.worktree", home])
 
     ctx = %{cwd: project, session_id: "s1", call_id: "c1"}
@@ -377,27 +333,16 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   # it, under its own configuration.
   test "a warning git prints hides no submodule from a snapshot", context do
     %{store: store, work: work, ctx: ctx, traps: traps, tmp_dir: tmp_dir} = context
-    library = Path.join(tmp_dir, "library")
-    File.mkdir_p!(library)
-    git(library, ["init", "-q"])
-    put(library, "lib.ex", "library v0\n")
-    git(library, ["add", "-A"])
-    git(library, ["commit", "-qm", "init"])
     # `+` sorts before every other name here, `.gitattributes` included.
-    git(work, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "+vendor"])
-    git(work, ["commit", "-qm", "vendor"])
+    vendor = add_submodule(work, tmp_dir, "+vendor")
     assert git(work, ["ls-files", "--stage"]) =~ ~r/\A160000 \S+ 0\t\+vendor\n/
 
-    vendor = Path.join(work, "+vendor")
     git(vendor, ["config", "core.fsmonitor", trap(traps, "fsmonitor", "exit 1\n")])
     touch_later(vendor, "lib.ex")
     add_unknown_index_extension!(Path.join(work, ".git/index"))
     assert git(work, ["ls-files", "--stage"]) =~ "ignoring ZZZZ extension"
 
-    {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-    assert :ok = Checkpoint.snapshot(store, ctx, :before)
-    put(work, "plain.md", "plain by a command\n")
-    assert :ok = Checkpoint.snapshot(store, ctx, :after)
+    command_edit(store, ctx, "plain.md", "plain by a command\n")
 
     assert ran(traps) == []
 
@@ -440,8 +385,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     assert state.block =~ "no uncommitted changes when the session started"
     refute state.block =~ "ambiguous"
 
-    runtime = :"lemieux_hostile_a2a_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
     server =
       start_supervised!(
@@ -488,8 +432,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     ctx: ctx,
     tmp_dir: tmp_dir
   } do
-    victim = Path.join(tmp_dir, "victim")
-    File.mkdir_p!(victim)
+    victim = Paths.directory!(tmp_dir, "victim")
     git(victim, ["init", "-q"])
 
     File.write!(Path.join(work, ".git/commondir"), Path.join(victim, ".git") <> "\n")
@@ -501,16 +444,13 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
   end
 
   test "an external .git symlink or forged gitdir file is refused", %{tmp_dir: tmp_dir} do
-    victim = Path.join(tmp_dir, "victim")
-    File.mkdir_p!(victim)
+    victim = Paths.directory!(tmp_dir, "victim")
     git(victim, ["init", "-q"])
 
-    forged_file = Path.join(tmp_dir, "forged-file")
-    File.mkdir_p!(forged_file)
+    forged_file = Paths.directory!(tmp_dir, "forged-file")
     File.write!(Path.join(forged_file, ".git"), "gitdir: #{Path.join(victim, ".git")}\n")
 
-    forged_link = Path.join(tmp_dir, "forged-link")
-    File.mkdir_p!(forged_link)
+    forged_link = Paths.directory!(tmp_dir, "forged-link")
     File.ln_s!(Path.join(victim, ".git"), Path.join(forged_link, ".git"))
 
     assert {:error, :foreign_work_tree} = Git.Repository.locate(forged_file)
@@ -521,10 +461,8 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     work: work,
     traps: traps
   } do
-    excludes = Path.join(traps, "secret.ignore")
-    attrs = Path.join(traps, "secret.attributes")
-    File.write!(excludes, "*.md\n")
-    File.write!(attrs, "* filter=evil\n")
+    excludes = Paths.file!(traps, "secret.ignore", "*.md\n")
+    attrs = Paths.file!(traps, "secret.attributes", "* filter=evil\n")
 
     git(work, ["config", "core.excludesfile", excludes])
     git(work, ["config", "core.attributesfile", attrs])
@@ -542,8 +480,7 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
     work: work,
     traps: traps
   } do
-    decoy = Path.join(traps, "decoy")
-    File.write!(decoy, "ref: refs/heads/main\n")
+    decoy = Paths.file!(traps, "decoy", "ref: refs/heads/main\n")
 
     index = Path.join(work, ".git/index")
     original_index = File.read!(index)
@@ -565,19 +502,19 @@ defmodule Lemieux.Checkpoint.HostileRepositoryTest do
              Git.Repository.with_private(repository, [refs: true], fn _private -> :ok end)
   end
 
+  @mkfifo System.find_executable("mkfifo")
+  @tag skip: is_nil(@mkfifo) and "requires mkfifo"
   test "host-side git commands time out rather than hanging on a FIFO", %{work: work} do
-    if mkfifo = System.find_executable("mkfifo") do
-      fifo = Path.join(work, "stall.fifo")
-      assert {_, 0} = System.cmd(mkfifo, [fifo], stderr_to_stdout: true)
+    fifo = Path.join(work, "stall.fifo")
+    assert {_, 0} = System.cmd(@mkfifo, [fifo], stderr_to_stdout: true)
 
-      {:ok, repository} = Git.Repository.locate(work)
+    {:ok, repository} = Git.Repository.locate(work)
 
-      assert {:error, {:git, :timeout, message}} =
-               Git.Repository.with_private(repository, [], fn private ->
-                 Git.Repository.run(private, ["hash-object", "--", "stall.fifo"], timeout_ms: 200)
-               end)
+    assert {:error, {:git, :timeout, message}} =
+             Git.Repository.with_private(repository, [], fn private ->
+               Git.Repository.run(private, ["hash-object", "--", "stall.fifo"], timeout_ms: 200)
+             end)
 
-      assert message =~ "timed out"
-    end
+    assert message =~ "timed out"
   end
 end

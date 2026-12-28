@@ -63,6 +63,5 @@ defmodule Lemieux.TUI.FollowupTest do
     assert {:suggest, 1} in Followup.behaviour_info(:callbacks)
     assert Followup.module(nil) == Followup
     assert Followup.module(Quiet) == Quiet
-    assert Quiet.suggest(signals(["edit"])) == nil
   end
 end

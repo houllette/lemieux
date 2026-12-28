@@ -349,7 +349,6 @@ defmodule Lemieux.Conversation do
             delegated_spent_usd: 0.0,
             delegated_usage?: false,
             busy?: false,
-            # The call_id of a question the agent is waiting on, or nil.
             asking: nil,
             # The complete question is separate from `asking` so consumers
             # that already treat that field as a call id keep doing so while
@@ -375,8 +374,7 @@ defmodule Lemieux.Conversation do
             # for anchors and getting them back, holding any prose that came
             # with the command.
             feedback: nil,
-            # Whether the "nothing knows this model's window" note has been
-            # said. Once per conversation, not once per turn.
+            # Suppress the fallback window notice until the model changes.
             noted_window?: false,
             # What the next prompt or steer carries ahead of what is typed:
             # a `!command`'s output, a note that `/undo` put files back.
@@ -477,10 +475,8 @@ defmodule Lemieux.Conversation do
   @spec input(conversation :: t(), line :: String.t()) :: {t(), [effect()]}
   def input(conversation, line), do: line |> String.trim() |> typed(conversation)
 
-  # An open capture owns the line before anything else looks at it. Falling
-  # through to the command table would let `/help` land as feedback prose, and
-  # falling through to the prompt clause would send a half-typed complaint to
-  # the model as an instruction.
+  # Catch slash commands before the dialogue records them as feedback.
+  # Capture other answers here before they can become model prompts.
   defp typed("/cancel", %__MODULE__{feedback: %Dialogue{}} = conversation),
     do: {%{conversation | feedback: nil}, [{:say, "feedback discarded"}, :ready]}
 
@@ -494,11 +490,6 @@ defmodule Lemieux.Conversation do
 
   defp typed("", conversation), do: ready_unless_busy(conversation)
 
-  # Every slash command is a module: the name after the slash finds it in the
-  # conversation's registry, and its `parse/2` decides what the rest of the
-  # line means — `Lemieux.Conversation.Command` says why. A lookup rather
-  # than a clause per command is what lets a host add one, or shadow one,
-  # without editing this module.
   defp typed(line, %__MODULE__{asking: id, question: %{questionnaire: true}} = conversation)
        when is_binary(id) and line in ["/decline", "/cancel-question"] do
     status = if line == "/decline", do: "declined", else: "cancelled"
@@ -523,9 +514,8 @@ defmodule Lemieux.Conversation do
     end
   end
 
-  # A person's own command, ahead of a question or an approval: `!ls` typed
-  # under a question is somebody looking at the files before answering it,
-  # not the answer.
+  # Outside a questionnaire, `!ls` lets someone inspect the files before
+  # answering a simple question or deciding on a pending approval.
   defp typed("!" <> command, conversation) do
     case String.trim(command) do
       "" ->
@@ -669,12 +659,7 @@ defmodule Lemieux.Conversation do
 
   defp reason([]), do: nil
 
-  defp reason([text]) do
-    case String.trim(text) do
-      "" -> nil
-      reason -> reason
-    end
-  end
+  defp reason([text]), do: String.trim(text)
 
   @doc """
   Whether a tool catalog is Elixir mode: `elixir` present, the file tools gone.
@@ -835,8 +820,6 @@ defmodule Lemieux.Conversation do
       {:deny, message} when is_binary(message) and message != "" -> {:deny, message}
       _invalid -> {:deny, "the host denied this command"}
     end
-  rescue
-    _error -> {:deny, "the host denied this command"}
   catch
     _kind, _reason -> {:deny, "the host denied this command"}
   end

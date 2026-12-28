@@ -16,13 +16,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
   setup c do
     server = start_supervised!({Episodes.Local, scope: c.scope})
 
-    {:ok, history} =
-      Episodes.new(
-        backend: {Episodes.Local, server},
-        scope: c.scope,
-        epoch: "v1",
-        authorize: fn _, _ -> :allow end
-      )
+    history = episode_grant(server, c.scope, "v1")
 
     long = String.duplicate("ordinary context ", 90) <> "export procedure ends with the blue seal"
     sources = [source("step one", 0), source(long, 1), source(@secret, 2)]
@@ -61,8 +55,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     ]
 
     {session, p} = start(%{c | history: history}, script, mode: :both, embedder: encoder)
-    say(session, "Find the packaging details")
-    [first, second, last] = Scripted.requests(p)
+    [first, second, last] = requests_after(session, p, "Find the packaging details")
     assert [] == injected(first)
     assert input(second) =~ c.pin["revision"]
     refute input(second) =~ "blue seal"
@@ -72,6 +65,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     assert_received {:docs, ["step one", long]}
     assert long == c.long
     refute_received {:query, _}
+    refute_received {:docs, _}
   end
 
   test "read-only tools expand the exact long quote with no new user authority", c do
@@ -86,8 +80,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
     ]
 
     {reader, provider} = start(c, calls ++ answers(5))
-    say(reader, "Look it up")
-    [first, second, last] = Scripted.requests(provider)
+    [first, second, last] = requests_after(reader, provider, "Look it up")
     assert Enum.map(first.tools, &Tool.name/1) == ["episode_search", "episode_fetch"]
     assert [] = injected(first)
     assert {:ok, nil} = SourceMemory.receipt(reader, "continuity.recall")
@@ -164,17 +157,19 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
         c.args
         | "revision" => String.duplicate("0", 64)
       }),
-      Scripted.tool_call("expand", "episode_fetch", Map.put(c.args, "radius", 7)),
-      Scripted.tool_call("tiny", "episode_fetch", c.args),
-      Scripted.complete("done")
+      Scripted.tool_call("expand", "episode_fetch", Map.put(c.args, "radius", 7))
     ]
 
-    {reader, provider} = start(c, calls, max_bytes: 512)
-    say(reader, "look")
-    assert length(results(reader)) == 5
-    for result <- results(reader), do: assert(result.payload["error"])
-    for request <- Scripted.requests(provider), do: refute(input(request) =~ "blue seal")
-    GenServer.stop(reader)
+    tiny = [Scripted.tool_call("tiny", "episode_fetch", c.args)]
+
+    for {id, attempts, budget} <- [{"invalid", calls, 8192}, {"small", tiny, 512}] do
+      {reader, provider} = start(c, attempts ++ answers(1), [max_bytes: budget], id: id)
+      say(reader, "look")
+      assert length(results(reader)) == length(attempts)
+      for result <- results(reader), do: assert(result.payload["error"])
+      for request <- Scripted.requests(provider), do: refute(input(request) =~ "blue seal")
+      GenServer.stop(reader)
+    end
   end
 
   test "tool policy and the final offered catalog both restrict explicit expansion", c do
@@ -196,13 +191,11 @@ defmodule Lemieux.Extensions.Continuity.EpisodeToolTest do
   test "both modes together do not duplicate an expanded source on a tool wave", c do
     script = [Scripted.tool_call("one", "episode_fetch", c.args) | answers(2)]
     {reader, provider} = start(c, script, mode: :both)
-    say(reader, @query)
-    assert [first, last] = Scripted.requests(provider)
+    assert [first, last] = requests_after(reader, provider, @query)
     assert [_] = injected(first)
     assert injected(last) == []
     assert length(:binary.matches(input(last), "blue seal")) == 1
-    say(reader, @query)
-    visible = List.last(Scripted.requests(provider))
+    visible = last_request_after(reader, provider, @query)
     assert injected(visible) == []
     assert length(:binary.matches(input(visible), "blue seal")) == 1
     assert {:ok, receipt} = SourceMemory.receipt(reader, "continuity.recall")

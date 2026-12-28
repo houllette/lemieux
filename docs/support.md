@@ -246,16 +246,12 @@ than deleting entries it does not know. See the
 
 ### Installed release updates
 
-On macOS and Linux an `lmx` installed with `install.sh` or `install.py`
-checks for a new release hourly and installs it only after its signature
-verifies. A compatible update loads into the running terminal UI; otherwise
-it is staged, and `lmx` asks you to restart. Save an unsent draft before
-restarting, then resume the session with `lmx -c`. A source checkout
-updates only when you type `/update`, which fast-forwards it with Git and
-always needs a restart. See [updates](releases.md#updates-from-the-tui) for
-the checks, the opt-outs and the source-checkout rules, and
-[recovery and rollback](releases.md#recovery-and-rollback) for failed updates
-and going back to an earlier version.
+Installer-managed macOS and Linux releases verify signed updates. Save an
+unsent draft before restarting. A fresh, untouched screen can restart on
+its own. In a source checkout, use `mix lmx update` or `/update` to
+fast-forward a clean branch, then run `mix deps.get` and restart.
+See [updates](releases.md#updates-from-the-tui) and
+[recovery and rollback](releases.md#recovery-and-rollback).
 
 ### If an install or update was interrupted
 

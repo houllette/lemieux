@@ -24,15 +24,13 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     @doc "Summarizes a finished delegation group."
     @spec group_summary(map()) :: String.t()
     def group_summary(%{"status" => status, "results" => results}) when is_list(results),
-      do: "Subagents #{group_status(status)} · #{investigations(length(results))}"
+      do: "Subagents #{group_status(status)} · #{Activity.investigations(length(results))}"
 
     def group_summary(%{"status" => status}), do: "Subagents #{group_status(status)}"
     def group_summary(_payload), do: "Subagents finished"
 
     defp group_status("ok"), do: "complete"
     defp group_status(status), do: String.replace(status, "_", " ")
-
-    defp investigations(count), do: Activity.investigations(count)
 
     @doc "Matches a child row by durable child ID."
     @spec child_row?(term(), term()) :: boolean()
@@ -179,12 +177,12 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
            %{
              type: :extension_state,
              payload: %{"namespace" => "lemieux.notification", "value" => value}
-           } = entry,
+           },
            replay,
            _view
          ) do
       updated = ReplayRows.complete_tasks(replay.rows, value["background_results"] || [])
-      append(%{replay | rows: updated}, entry_lines(entry))
+      append(%{replay | rows: updated}, notification_rows(value))
     end
 
     defp transcript_entry(
@@ -227,12 +225,6 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     # A message a stop hook sent the model is the harness talking, not the
     # person; `harness_lines/1` says it in that voice.
-    defp entry_lines(%{
-           type: :extension_state,
-           payload: %{"namespace" => "lemieux.notification", "value" => value}
-         }),
-         do: notification_rows(value)
-
     defp entry_lines(%{type: :user, payload: %{"source" => "notification"}}), do: []
 
     defp entry_lines(%{type: :user, payload: %{"source" => "question_answer"} = payload}),

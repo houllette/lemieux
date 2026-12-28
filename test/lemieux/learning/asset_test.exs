@@ -237,8 +237,7 @@ defmodule Lemieux.Learning.AssetTest do
 
   test "a reviewed search setting changes actual disclosure and preserves independent host restrictions",
        %{tmp_dir: dir} do
-    supervisor = :"asset_search_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
     File.write!(Path.join(dir, "input.txt"), "fixture")
     assert {:ok, base} = Harness.assemble(Harness.new(), [Search])
     assert [first, second] = catalogs(base, supervisor, dir)

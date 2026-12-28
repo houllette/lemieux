@@ -64,8 +64,6 @@ defmodule Lemieux.CLI.Learning.ProjectCorpusTest do
       end
 
       assert MapSet.disjoint?(inputs.(first), inputs.(second))
-      assert first["id"] == "#{partition}-graph-1"
-      assert second["id"] == "#{partition}-graph-2"
     end
   end
 

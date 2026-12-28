@@ -151,26 +151,21 @@ defmodule Lemieux.Subagent.Delegate do
     )
 
     require!(ceiling?(max_requests), "delegate max_requests must be a positive integer")
-    require!(admissible?(definitions, max_requests), oversized(definitions, max_requests))
+    validate_request_bounds!(definitions, max_requests)
   end
 
-  # A child whose own request budget exceeds the tree's can never be admitted:
-  # `Lemieux.Subagent.Admission` refuses the reservation, so every call fails with
-  # `:root_request_budget_exhausted` and the model spends a turn discovering it. The
-  # runtime message is clear, just three turns too late — the mistake is in
-  # configuration, where it can be named once.
-  defp admissible?(_definitions, nil), do: true
+  # Admission would reject these reservations with :root_request_budget_exhausted.
+  defp validate_request_bounds!(_definitions, nil), do: :ok
 
-  defp admissible?(definitions, tree),
-    do: Enum.all?(definitions, &((&1.max_requests || 0) <= tree))
+  defp validate_request_bounds!(definitions, tree) do
+    oversized = Enum.filter(definitions, &((&1.max_requests || 0) > tree))
 
-  defp oversized(definitions, tree) do
-    over =
-      definitions
-      |> Enum.filter(&((&1.max_requests || 0) > tree))
-      |> Enum.map_join(", ", &"#{&1.id} asks for #{&1.max_requests}")
+    if oversized != [] do
+      details = Enum.map_join(oversized, ", ", &"#{&1.id} asks for #{&1.max_requests}")
 
-    "delegate max_requests #{tree} cannot admit a child that reserves more: #{over}"
+      raise ArgumentError,
+            "delegate max_requests #{tree} cannot admit a child that reserves more: #{details}"
+    end
   end
 
   defp require!(true, _message), do: :ok
@@ -346,7 +341,6 @@ defmodule Lemieux.Subagent.Delegate do
     case Map.get(task, key, []) do
       list when is_list(list) -> list
       map when is_map(map) and map_size(map) == 0 -> []
-      map when is_map(map) -> [map]
       nil -> []
       other -> [other]
     end
@@ -367,8 +361,6 @@ defmodule Lemieux.Subagent.Delegate do
   def outcome(%Result{} = result, budget),
     do: {:error, Result.render(result, budget, nothing_returned(result))}
 
-  # The bound the session will apply to this call's result, so the rendering
-  # fits it by design rather than by having its JSON cut afterwards.
   defp budget(%{tool_output_bytes: bytes}) when is_integer(bytes) and bytes > 0,
     do: min(bytes, @max_output_bytes)
 
@@ -444,19 +436,8 @@ defmodule Lemieux.Subagent.Delegate do
 
   defp within_call_deadline(opts, _context), do: opts
 
-  defp requests(tool, tasks) when length(tasks) in 1..3 do
-    tasks
-    |> Enum.reduce_while({:ok, []}, fn task, {:ok, requests} ->
-      case request(tool, task) do
-        {:ok, request} -> {:cont, {:ok, [request | requests]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
-    |> then(fn
-      {:ok, requests} -> {:ok, Enum.reverse(requests)}
-      error -> error
-    end)
-  end
+  defp requests(tool, tasks) when length(tasks) in 1..3,
+    do: Lemieux.Result.traverse(tasks, &request(tool, &1))
 
   defp requests(_tool, tasks), do: {:error, {:fan_out_limit, length(tasks)}}
 

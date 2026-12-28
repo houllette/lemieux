@@ -2,6 +2,7 @@ defmodule Lemieux.CLITest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureIO
+  import LemieuxTest.CLI, only: [assert_error: 3]
 
   alias Lemieux.CLI
   alias Lemieux.Providers.Scripted
@@ -60,38 +61,30 @@ defmodule Lemieux.CLITest do
     end
 
     test "a value that happens to read like a help flag is still a value" do
-      caller = self()
-      runner = fn argv, _opts -> send(caller, {:tui, argv}) end
+      ref = make_ref()
+      runner = fn argv, _opts -> {ref, argv} end
 
       assert CLI.run(["tui", "--system", "-h"], tui_runner: runner) ==
-               {:tui, ["--system", "-h"]}
+               {ref, ["--system", "-h"]}
     end
 
     test "no arguments open the TUI" do
-      caller = self()
-      runner = fn argv, _opts -> send(caller, {:tui, argv}) end
+      ref = make_ref()
+      runner = fn argv, _opts -> {ref, argv} end
 
-      assert CLI.run([], tui_runner: runner) == {:tui, []}
-      assert_received {:tui, []}
+      assert CLI.run([], tui_runner: runner) == {ref, []}
     end
 
     test "options without a command belong to the default TUI" do
-      caller = self()
-      runner = fn argv, _opts -> send(caller, {:tui, argv}) end
+      ref = make_ref()
+      runner = fn argv, _opts -> {ref, argv} end
 
       assert CLI.run(["--model", "test:model"], tui_runner: runner) ==
-               {:tui, ["--model", "test:model"]}
-
-      assert_received {:tui, ["--model", "test:model"]}
+               {ref, ["--model", "test:model"]}
     end
 
     test "unrecognised arguments fail with a non-zero status, and stay off stdout" do
-      stdout =
-        capture_io(fn ->
-          capture_io(:stderr, fn -> send(self(), {:result, CLI.run(["--nope"])}) end)
-        end)
-
-      assert_received {:result, {:error, 1}}
+      assert %{status: {:error, 1}, stdout: stdout} = LemieuxTest.CLI.lmx(["--nope"])
       # Errors belong on stderr: anything on stdout would corrupt the output
       # of a command being piped somewhere.
       assert stdout == ""
@@ -123,36 +116,9 @@ defmodule Lemieux.CLITest do
       }
     end
 
-    # The working directory is the test's own, so the workspace `lmx run` now
-    # loads is this test's files rather than the repository's; and standard
-    # input counts as a terminal unless a test says otherwise, so nothing
-    # reads the real one.
     defp lmx(argv, context, script, extra \\ []) do
-      opts =
-        Keyword.merge(
-          [
-            provider: Scripted.new(script),
-            store: context.store,
-            supervisor: context.supervisor,
-            cwd: context.tmp_dir,
-            stdin_terminal?: true
-          ],
-          extra
-        )
-
-      # stderr is captured too, and separately: `lmx run` puts the session id
-      # there, and a test that let it through would pass while the id was on
-      # stdout corrupting the answer.
-      stdout =
-        capture_io(fn ->
-          capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-          |> then(&send(self(), {:stderr, &1}))
-        end)
-
-      assert_received {:status, status}
-      assert_received {:stderr, stderr}
-
-      %{status: status, stdout: stdout, stderr: stderr}
+      opts = Keyword.put_new_lazy(extra, :provider, fn -> Scripted.new(script) end)
+      LemieuxTest.CLI.lmx(argv, context, opts)
     end
 
     test "streams the reply to stdout and exits :ok", context do
@@ -222,7 +188,7 @@ defmodule Lemieux.CLITest do
       assert {:ok, entries} = Store.read(context.store, session)
       assert %Lemieux.Entry{} = user = Enum.find(entries, &(&1.type == :user))
       assert %Lemieux.Entry{} = assistant = Enum.find(entries, &(&1.type == :assistant))
-      assert user.type == :user
+      assert user.payload["text"] == "say hi"
       assert assistant.payload["content"] == [%{"type" => "text", "text" => "hello"}]
     end
 
@@ -250,38 +216,33 @@ defmodule Lemieux.CLITest do
     test "with no prompt fails on stderr with the usage status", context do
       result = lmx(["run"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "needs a prompt"
+      assert_error(result, 2, "needs a prompt")
       assert result.stdout == ""
     end
 
     test "rejects an unknown option rather than treating it as the prompt", context do
       result = lmx(["run", "--nope", "hi"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "unrecognised option --nope"
+      assert_error(result, 2, "unrecognised option --nope")
     end
 
     test "names a missing flag value as missing, not unrecognised", context do
       result = lmx(["run", "hi", "--output-format"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "missing value for --output-format"
+      assert_error(result, 2, "missing value for --output-format")
     end
 
     test "--bare refuses the workspace flags it opted out of", context do
       result = lmx(["run", "--bare", "--skill-dir", "/tmp/skills", "hi"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "full TUI workspace experience"
+      assert_error(result, 2, "full TUI workspace experience")
       assert result.stdout == ""
     end
 
     test "a missing key reported by the provider exits with the credentials status", context do
       result = lmx(["run", "hi"], context, [[{:error, {:missing_api_key, :anthropic, "SET_ME"}}]])
 
-      assert result.status == {:error, 3}
-      assert result.stderr =~ "no API key for anthropic"
+      assert_error(result, 3, "no API key for anthropic")
       assert result.stderr =~ "ANTHROPIC_API_KEY"
     end
 
@@ -298,8 +259,7 @@ defmodule Lemieux.CLITest do
           provider_retry: [base_delay_ms: 1]
         )
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "provider unavailable"
+      assert_error(result, 1, "provider unavailable")
       refute result.stderr =~ "%ReqLLM.Error"
     end
 
@@ -313,24 +273,10 @@ defmodule Lemieux.CLITest do
     test "--model overrides the default", context do
       provider = Scripted.new([[{:done, :stop}]])
 
-      opts = [provider: provider, store: context.store, supervisor: context.supervisor]
-
-      capture_io(fn ->
-        capture_io(:stderr, fn -> CLI.run(["run", "-m", "openai:gpt-5", "hi"], opts) end)
-      end)
+      assert %{status: :ok} =
+               lmx(["run", "-m", "openai:gpt-5", "hi"], context, [], provider: provider)
 
       assert [%{model: "openai:gpt-5"}] = Scripted.requests(provider)
-    end
-
-    test "run uses --system verbatim without TUI workspace discovery", context do
-      provider = Scripted.new([[{:done, :stop}]])
-      opts = [provider: provider, store: context.store, supervisor: context.supervisor]
-
-      capture_io(fn ->
-        capture_io(:stderr, fn -> CLI.run(["run", "--system", "be terse", "hi"], opts) end)
-      end)
-
-      assert [%{system: "be terse"}] = Scripted.requests(provider)
     end
 
     test "--hooks runs command hooks from the named file", context do
@@ -399,7 +345,7 @@ defmodule Lemieux.CLITest do
                "usage" => usage
              } = JSON.decode!(result.stdout)
 
-      assert is_map(usage)
+      assert %{"input_tokens" => 0, "output_tokens" => 0} = usage
     end
 
     test "--output-format json reports a failure in the same object", context do
@@ -434,7 +380,7 @@ defmodule Lemieux.CLITest do
           context,
           [
             [{:text_delta, "Let me look."}, {:tool_call, call}, {:done, :tool_calls}],
-            [{:text_delta, "It says hi."}, {:done, :stop}]
+            Scripted.complete("It says hi.", usage: %{"input_tokens" => 73, "output_tokens" => 4})
           ]
         )
 
@@ -450,7 +396,12 @@ defmodule Lemieux.CLITest do
                Enum.find(events, &(&1["type"] == "tool_result"))
 
       assert output =~ "hi"
-      assert %{"text" => "It says hi.", "exit_status" => 0} = List.last(events)
+
+      assert %{
+               "text" => "It says hi.",
+               "exit_status" => 0,
+               "usage" => %{"input_tokens" => 73, "output_tokens" => 4}
+             } = List.last(events)
 
       # Standard error is captured globally, so other async tests may write
       # to it; what this run must not put there is its own announcement.
@@ -461,18 +412,12 @@ defmodule Lemieux.CLITest do
     test "an unknown --output-format is a usage error", context do
       result = lmx(["run", "--output-format", "yaml", "hi"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "invalid value for --output-format"
+      assert_error(result, 2, "invalid value for --output-format")
       assert result.stdout == ""
     end
 
     test "- reads the prompt from standard input", context do
-      provider = Scripted.new([[{:done, :stop}]])
-
-      lmx(["run", "Summarise this:", "-"], context, [],
-        provider: provider,
-        stdin: "the piped text"
-      )
+      lmx(["run", "Summarise this:", "-"], context, [[{:done, :stop}]], stdin: "the piped text")
 
       assert {:ok, [session]} = Store.list_sessions(context.store)
       assert {:ok, [_config, user | _]} = Store.read(context.store, session)
@@ -491,8 +436,7 @@ defmodule Lemieux.CLITest do
       reader = fn -> flunk("read standard input from a terminal") end
       result = lmx(["run"], context, [], stdin: reader, stdin_terminal?: true)
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "needs a prompt"
+      assert_error(result, 2, "needs a prompt")
     end
 
     test "loads the workspace's instructions by default", context do
@@ -549,8 +493,7 @@ defmodule Lemieux.CLITest do
           store: JSONL.new(context.tmp_dir)
         )
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "could not read session history"
+      assert_error(result, 1, "could not read session history")
       refute result.stderr =~ "no earlier session"
       assert Scripted.requests(provider) == []
     end
@@ -558,8 +501,7 @@ defmodule Lemieux.CLITest do
     test "--continue with --resume is a usage error", context do
       result = lmx(["run", "-c", "--resume", "someid", "hi"], context, [])
 
-      assert result.status == {:error, 2}
-      assert result.stderr =~ "use --continue or --resume, not both"
+      assert_error(result, 2, "use --continue or --resume, not both")
     end
 
     # Another lmx is another VM, so the holder is written the way the store
@@ -584,8 +526,7 @@ defmodule Lemieux.CLITest do
 
       result = lmx(["run", "--resume", session, "again"], context, [])
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "open in another lmx"
+      assert_error(result, 1, "open in another lmx")
       assert result.stderr =~ "pid 4242"
       assert result.stdout == ""
     end

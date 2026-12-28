@@ -67,6 +67,8 @@ defmodule Lemieux.Harness.Snapshot do
     :correlations,
     :extensions
   ]
+  @wire_fields Enum.map([:effort | @enforce_keys], &{&1, Atom.to_string(&1)})
+
   defstruct schema_version: @version,
             id: nil,
             semantic_sha256: nil,
@@ -121,7 +123,7 @@ defmodule Lemieux.Harness.Snapshot do
       "sandbox_profile" => Keyword.get(opts, :sandbox_profile, %{}),
       "runtime" => %{
         "lemieux_version" => Lemieux.version(),
-        "req_llm_version" => dependency_version(:req_llm)
+        "req_llm_version" => Lemieux.req_llm_version()
       },
       "correlations" => Keyword.get(opts, :correlations, %{}),
       "extensions" => Keyword.get(opts, :extensions, %{})
@@ -144,7 +146,6 @@ defmodule Lemieux.Harness.Snapshot do
         attrs
         |> Map.take(@behavior_fields ++ ~w(id correlations extensions))
         |> Map.put_new_lazy("id", &new_id/0)
-        |> Map.put_new("effort", nil)
         |> Map.put_new("correlations", %{})
         |> Map.put_new("extensions", %{})
         |> Map.put("schema_version", @version)
@@ -203,7 +204,6 @@ defmodule Lemieux.Harness.Snapshot do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(map)
     end
@@ -247,13 +247,6 @@ defmodule Lemieux.Harness.Snapshot do
       :default -> nil
       "default" -> nil
       value -> to_string(value)
-    end
-  end
-
-  defp dependency_version(app) do
-    case Application.spec(app, :vsn) do
-      nil -> "unknown"
-      version -> to_string(version)
     end
   end
 
@@ -306,25 +299,7 @@ defmodule Lemieux.Harness.Snapshot do
   end
 
   defp from_verified_map(map) do
-    %__MODULE__{
-      id: map["id"],
-      semantic_sha256: map["semantic_sha256"],
-      manifest_sha256: map["manifest_sha256"],
-      resolved_assets: map["resolved_assets"],
-      system_prompt_sha256: map["system_prompt_sha256"],
-      model: map["model"],
-      effort: map["effort"],
-      request_params: map["request_params"],
-      context_limits: map["context_limits"],
-      tools: map["tools"],
-      hooks: map["hooks"],
-      workflow: map["workflow"],
-      compaction: map["compaction"],
-      environment_context: map["environment_context"],
-      sandbox_profile: map["sandbox_profile"],
-      runtime: map["runtime"],
-      correlations: map["correlations"],
-      extensions: map["extensions"]
-    }
+    fields = for {field, key} <- @wire_fields, do: {field, Map.fetch!(map, key)}
+    struct!(__MODULE__, fields)
   end
 end

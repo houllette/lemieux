@@ -2,16 +2,15 @@ defmodule Lemieux.Session.Mailbox do
   @moduledoc false
 
   alias Lemieux.Clock
-  alias Lemieux.Diagnostic
   alias Lemieux.Input
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Session.Accounting
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Assessment
-  alias Lemieux.Session.Catalog
   alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
   alias Lemieux.Session.Delegation
+  alias Lemieux.Session.Diagnostics
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.MCPServers
   alias Lemieux.Session.Prompts
@@ -70,31 +69,8 @@ defmodule Lemieux.Session.Mailbox do
 
   def message({:question_timeout, id}, state), do: {:noreply, Questions.expire(state, id)}
 
-  def message({:park_timeout, call_id, from}, state) do
-    case Map.pop(state.parked, call_id) do
-      {%{from: ^from, request: nil} = waiting, parked} ->
-        state =
-          state
-          |> Map.put(:parked, parked)
-          |> Core.append({
-            :approval,
-            Approvals.approval_payload(call_id, waiting.kind, :timed_out, %{}),
-            nil
-          })
-          |> Prompts.observe_working()
-
-        {:noreply,
-         Approvals.release(
-           state,
-           call_id,
-           waiting,
-           waiting.timeout_reply || Approvals.timed_out(state, waiting.kind)
-         )}
-
-      _stale ->
-        {:noreply, state}
-    end
-  end
+  def message({:park_timeout, call_id, from}, state),
+    do: Approvals.expire_legacy(state, call_id, from)
 
   def message(
         {:provider_event, ref, {:response_metadata, metadata}},
@@ -128,31 +104,10 @@ defmodule Lemieux.Session.Mailbox do
         {:provider_event, ref, {:error, reason}},
         %{turn_ref: ref, compaction: %{context_recovery_reason: nil}} = state
       ) do
-    state = state |> Catalog.learn_window(reason) |> Accounting.account_missing_usage()
-
-    cond do
-      Recovery.recoverable_context_error?(state, reason) ->
-        {:noreply,
-         %{
-           state
-           | compaction: %{
-               state.compaction
-               | context_recovery_attempted?: true,
-                 context_recovery_reason: reason
-             }
-         }}
-
-      Recovery.retryable_now?(state, reason) ->
-        {:noreply, Recovery.begin_provider_retry(state, reason)}
-
-      true ->
-        {:noreply, Recovery.fold(state, {:error, Recovery.stop_error(state, reason)})}
-    end
+    {:noreply, Recovery.provider_failure(state, reason, :stream)}
   end
 
-  # The backoff is over. The turn that failed is gone; this builds the
-  # request again from the transcript and sends it, which is exactly what a
-  # person retyping "continue" would get, without the retyping.
+  # Rebuild the failed attempt within the current prompt, retaining its retry history.
   def message({:provider_retry, ref}, %{provider_retry: %{ref: ref} = retry} = state) do
     state = %{
       state
@@ -164,8 +119,6 @@ defmodule Lemieux.Session.Mailbox do
 
     {:noreply, Requests.start_turn(%{state | retry_note: Recovery.retry_note(retry)})}
   end
-
-  def message({:provider_retry, _stale}, state), do: {:noreply, state}
 
   def message(
         {:provider_event, ref, _event},
@@ -210,21 +163,14 @@ defmodule Lemieux.Session.Mailbox do
     {:noreply, Compacting.finish_compacting(state, result)}
   end
 
-  # The one retry a summary gets is due. The same cut is summarised again;
-  # the conversation has not moved while the session waited.
   def message(
         {:compaction_retry, ref},
         %{compaction: %{compacting: %{retry: %{ref: ref}} = compacting}} = state
       ) do
-    state =
-      state
-      |> Core.put_compaction(:compacting, nil)
-      |> Core.put_compaction(:trigger, compacting.trigger)
+    state = Core.put_compaction(state, :compacting, nil)
 
     {:noreply, Compacting.resume_compaction(state, compacting)}
   end
-
-  def message({:compaction_retry, _stale}, state), do: {:noreply, state}
 
   def message(
         {:DOWN, ref, :process, _pid, reason},
@@ -246,17 +192,12 @@ defmodule Lemieux.Session.Mailbox do
   # provider's own error event raised inside `req_llm` (#32).
   def message({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = state) do
     state =
-      if Diagnostic.internal_crash?(reason) do
-        diagnostic =
-          Diagnostic.new("runtime", "A Lemieux provider worker failed unexpectedly.", reason)
-
-        Core.append(
-          state,
-          {:error, %{"reason" => diagnostic["message"], "diagnostic" => diagnostic}, nil}
-        )
-      else
-        state
-      end
+      Diagnostics.record_crash(
+        state,
+        "runtime",
+        "A Lemieux provider worker failed unexpectedly.",
+        reason
+      )
 
     {:noreply,
      Recovery.close(
@@ -338,8 +279,6 @@ defmodule Lemieux.Session.Mailbox do
 
     {:noreply, Requests.build_turn(state)}
   end
-
-  def message({:mcp_grace_over, _stale}, state), do: {:noreply, state}
 
   def message({:tool_timeout, ref, timeout_ms, token}, state) do
     case state.wave.tool_tasks[ref] do

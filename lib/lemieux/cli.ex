@@ -28,6 +28,8 @@ defmodule Lemieux.CLI do
   `program/1`, which is `"lmx"` everywhere else.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1, usage_fail: 1]
+
   alias Lemieux.CLI.ACP
   alias Lemieux.CLI.AgentMemoryCommand
   alias Lemieux.CLI.Corpus
@@ -236,8 +238,6 @@ defmodule Lemieux.CLI do
   """
   @spec run(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def run(argv, opts) do
-    # `configure/0` placed the log file by the environment; a `--config` on
-    # the line names another state directory, or none.
     :ok = Logs.follow(argv)
 
     result =
@@ -247,9 +247,7 @@ defmodule Lemieux.CLI do
         {:error, message} -> usage_fail(message)
       end
 
-    # Whoever called this halts next, and a halt does not wait for the log
-    # file's buffered lines: the last error before an exit is the one most
-    # worth having.
+    # A caller may halt immediately, losing the last buffered log lines.
     Logs.flush()
     result
   end
@@ -262,12 +260,9 @@ defmodule Lemieux.CLI do
   @spec program(opts :: keyword()) :: String.t()
   def program(opts) when is_list(opts), do: Keyword.get(opts, :program, "lmx")
 
-  # `-C DIR` / `--cwd DIR` / `--cwd=DIR`, anywhere on the line: run as if lmx
-  # had been started in DIR — its tools, the repository's instructions and
-  # `.mcp.json`, `--continue` — which is how `mix lmx -C ../project` points
-  # a source checkout's lmx at another repository. Taken out here, before
-  # any command parses, through the same `:cwd` seam every command already
-  # honours. Paths given to other flags are still read from where lmx was run.
+  # Before the first --, -C/--cwd sets the workspace for tools, repository
+  # instructions, .mcp.json and --continue. Other path flags still resolve
+  # from the directory where lmx started.
   defp working_directory(argv), do: working_directory(argv, [], nil)
 
   defp working_directory([], acc, dir), do: {:ok, Enum.reverse(acc), dir}
@@ -320,11 +315,8 @@ defmodule Lemieux.CLI do
   defp value_flag?("-" <> _ = word), do: word != "-" and not String.contains?(word, "=")
   defp value_flag?(_word), do: false
 
-  # Every command answers a help flag, not just the bare executable: `lmx tui
-  # --help` reached the option parser and came back "unrecognised option --help",
-  # which is the one thing a help flag must never do. Matched only where a person
-  # would type it, so a `--system -h` never has its value read as a request for the
-  # manual. A command with a topic of its own prints the topic.
+  # Route normalized help requests before command parsers can reject them
+  # as unknown options, as once happened with lmx tui --help.
   defp route([flag | _rest], _opts) when flag in ~w(--help -h), do: IO.puts(Help.usage())
 
   defp route([command, flag | _rest], _opts)
@@ -365,7 +357,6 @@ defmodule Lemieux.CLI do
 
   # Options with no command belong to the default TUI — `lmx --mcp-config f`
   # opens the full-screen session with those servers attached.
-  # A bare word that is not a command is still a mistake worth naming.
   defp route(["-" <> _rest | _tail] = argv, opts), do: tui(argv, opts)
 
   defp route([first | _rest] = argv, opts) do
@@ -417,8 +408,6 @@ defmodule Lemieux.CLI do
     {:error, 1}
   end
 
-  defp command(head, [], _shape), do: Enum.join(head, " ")
-
   defp command(head, args, shape) do
     line = Enum.map_join(args, " ", &shell_quoted/1)
 
@@ -441,21 +430,6 @@ defmodule Lemieux.CLI do
       {:ok, text} -> IO.puts(text)
       {:error, message} -> fail(message)
     end
-  end
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
-  end
-
-  # A bad -C/--cwd is a usage error whichever command follows it, and
-  # `lmx run`'s contract says usage errors exit 2 (docs/cli.md, "Exit
-  # status"); the router takes the flag off the line before `run` sees it,
-  # so it answers for `run` here. It exited 1, which a script reading the
-  # status took for a failed answer.
-  defp usage_fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 2}
   end
 
   defp tui(argv, opts) do

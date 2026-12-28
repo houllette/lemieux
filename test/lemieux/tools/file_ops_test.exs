@@ -3,6 +3,7 @@ defmodule Lemieux.Tools.FileOpsTest do
 
   alias Lemieux.Environment.Local
   alias Lemieux.Tools.FileOps
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -33,10 +34,8 @@ defmodule Lemieux.Tools.FileOpsTest do
   test "deletes a symlink in a custom environment without resolving its target", %{
     tmp_dir: tmp_dir
   } do
-    root = Path.join(tmp_dir, "workspace")
-    outside = Path.join(tmp_dir, "outside.txt")
-    File.mkdir_p!(root)
-    File.write!(outside, "keep me")
+    root = Paths.directory!(tmp_dir, "workspace")
+    outside = Paths.file!(tmp_dir, "outside.txt", "keep me")
     File.ln_s!(outside, Path.join(root, "away"))
 
     env = {ContainerEnv, %{root: root, owner: self()}}
@@ -65,8 +64,7 @@ defmodule Lemieux.Tools.FileOpsTest do
   end
 
   test "refuses escaping paths and workspace root before running rm", %{tmp_dir: tmp_dir} do
-    root = Path.join(tmp_dir, "workspace")
-    File.mkdir_p!(root)
+    root = Paths.directory!(tmp_dir, "workspace")
     env = {ContainerEnv, %{root: root, owner: self()}}
 
     assert {:error, :outside_worktree} = FileOps.delete(env, "/host-workspace", "../escape.txt")

@@ -72,8 +72,6 @@ defmodule Lemieux.Benchmark.Runtime.Fixture do
     end
   end
 
-  defp apply_writes(_task, writes) when map_size(writes) == 0, do: {:ok, []}
-
   defp apply_writes(%Task{} = task, writes) when is_map(writes) do
     writes
     |> Enum.sort_by(&elem(&1, 0))
@@ -87,10 +85,6 @@ defmodule Lemieux.Benchmark.Runtime.Fixture do
       {path, _contents}, _acc ->
         {:halt, {:error, {:invalid_fixture_write, path}}}
     end)
-    |> case do
-      {:ok, paths} -> {:ok, Enum.reverse(paths)}
-      error -> error
-    end
   end
 
   defp apply_writes(_task, _writes), do: {:error, :invalid_fixture_writes}

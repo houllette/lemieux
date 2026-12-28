@@ -62,6 +62,7 @@ defmodule Lemieux.Progress do
   alias Lemieux.Clock
   alias Lemieux.Entry
   alias Lemieux.Request
+  alias Lemieux.Subagent.Result
 
   defmodule Evidence do
     @moduledoc "What one check saw: the interval's new entries and the clocks around them."
@@ -232,11 +233,9 @@ defmodule Lemieux.Progress do
   `Lemieux.Session` applies the same rule to its own recent calls.
   """
   @spec repeating?(calls :: [Evidence.call() | map()]) :: boolean()
-  def repeating?(calls) when is_list(calls) do
-    {total, repeated} = repeats(calls)
+  def repeating?(calls) when is_list(calls), do: repeating_counts?(repeats(calls))
 
-    total >= @repeat_floor and repeated * 2 >= total
-  end
+  defp repeating_counts?({total, repeated}), do: total >= @repeat_floor and repeated * 2 >= total
 
   @doc false
   @spec repeated_indices(calls :: [map()]) :: [pos_integer()]
@@ -300,7 +299,7 @@ defmodule Lemieux.Progress do
   @doc false
   @spec cycle_verdict(text :: String.t()) :: {String.t(), String.t()}
   def cycle_verdict(text) do
-    with {:ok, %{"verdict" => verdict, "reason" => note}} <- JSON.decode(unfence(text)),
+    with {:ok, %{"verdict" => verdict, "reason" => note}} <- JSON.decode(Result.unfenced(text)),
          true <- verdict in ~w(progressing stalled inconclusive) and is_binary(note),
          note when note != "" <-
            note |> String.replace(~r/[\x00-\x1F\x7F]/u, " ") |> String.trim() do
@@ -330,10 +329,6 @@ defmodule Lemieux.Progress do
       me = self()
       reference = make_ref()
 
-      # The task is linked to this process, so a provider that raises would
-      # take the check down with it — and a check that dies is a child left
-      # without a clock. This is a boundary: the failure is returned as the
-      # answer, not swallowed.
       task = Task.async(fn -> run_judge(provider, request, me, reference, opts) end)
 
       # The timeout is a clock timer rather than `Task.yield/2`'s own wait, so
@@ -383,10 +378,8 @@ defmodule Lemieux.Progress do
     end
   end
 
-  # Runs inside the judge task, which is linked to the check: a provider that
-  # raised would take the check down with it, and a check that dies is a
-  # child left without a clock. This is a boundary, and the failure comes
-  # back as the answer rather than being swallowed.
+  # Return provider failures to the caller so a linked judge task cannot
+  # take down the progress check.
   defp run_judge(provider, request, me, reference, opts) do
     emit = &send(me, {reference, &1})
 
@@ -422,10 +415,10 @@ defmodule Lemieux.Progress do
   # -- the transcript rules ---------------------------------------------------
 
   defp activity(%Evidence{calls: calls} = evidence) do
-    {total, repeated} = repeats(calls)
+    {total, repeated} = counts = repeats(calls)
 
     cond do
-      repeating?(calls) ->
+      repeating_counts?(counts) ->
         %Verdict{
           outcome: :stalled,
           by: :activity,
@@ -587,8 +580,7 @@ defmodule Lemieux.Progress do
     end
   end
 
-  # The task is dead, but its events may still be in the mailbox; a later
-  # judge call must not read this one's answer.
+  # Discard events the failed judge left in the caller's mailbox.
   defp drain(reference, result) do
     receive do
       {^reference, _event} -> drain(reference, result)
@@ -618,7 +610,7 @@ defmodule Lemieux.Progress do
   # unwrapped, and a model that answered in words rather than JSON still
   # answered, as long as it used exactly one of the two words it was given.
   defp verdict(text) when is_binary(text) do
-    trimmed = unfence(text)
+    trimmed = Result.unfenced(text)
 
     case JSON.decode(trimmed) do
       {:ok, %{"verdict" => verdict} = object} when verdict in ~w(progressing stalled) ->
@@ -628,8 +620,6 @@ defmodule Lemieux.Progress do
         worded(String.downcase(trimmed))
     end
   end
-
-  defp verdict(_text), do: {:error, :unreadable_verdict}
 
   defp worded(text) do
     case {String.contains?(text, "stalled"), String.contains?(text, "progressing")} do
@@ -643,15 +633,6 @@ defmodule Lemieux.Progress do
     do: reason |> String.replace(~r/\s+/, " ") |> String.trim() |> String.slice(0, 400)
 
   defp reason(_reason, verdict), do: "the assessor said #{verdict}"
-
-  defp unfence(text) do
-    trimmed = String.trim(text)
-
-    case Regex.run(~r/\A```[a-zA-Z0-9_-]*\s*\n(.*?)\n?```\z/s, trimmed) do
-      [_whole, inner] -> String.trim(inner)
-      _unfenced -> trimmed
-    end
-  end
 
   defp fetch(opts, key) do
     case Keyword.fetch(opts, key) do
@@ -673,15 +654,14 @@ defmodule Lemieux.Progress do
 
   defp calls_heading([], _shown, _omitted), do: "Calls in this interval: none"
 
-  defp calls_heading(calls, shown, 0),
-    do: "Calls in this interval (oldest first), all #{length(calls)}:" |> singular(shown)
+  defp calls_heading([_one], _shown, 0), do: "Calls in this interval (oldest first), 1:"
+
+  defp calls_heading(calls, _shown, 0),
+    do: "Calls in this interval (oldest first), all #{length(calls)}:"
 
   defp calls_heading(calls, shown, omitted),
     do:
       "Calls in this interval, the last #{length(shown)} of #{length(calls)} (#{omitted} earlier omitted):"
-
-  defp singular(heading, [_one]), do: String.replace(heading, "all 1:", "1:")
-  defp singular(heading, _shown), do: heading
 
   defp numbered(calls) do
     calls
@@ -694,9 +674,6 @@ defmodule Lemieux.Progress do
     end)
   end
 
-  # The non-tool entries worth a line: a provider error, a compaction, and
-  # text the child wrote between calls. Requests, snapshots and results are
-  # already accounted for above.
   defp other_lines(entries) do
     entries
     |> Enum.flat_map(fn

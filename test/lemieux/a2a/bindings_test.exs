@@ -1,32 +1,20 @@
 defmodule Lemieux.A2A.BindingsTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.A2A.{Bindings, GRPC, Handler, JSONRPC, Message, ProtoJSON, REST, Server, SSE}
+  alias Lemieux.A2A.{Bindings, GRPC, Handler, JSONRPC, Message, ProtoJSON, REST, SSE}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.A2AFixture
 
   @moduletag :tmp_dir
   @headers %{"A2A-Version" => "1.0"}
   @error_type "type.googleapis.com/google.rpc.ErrorInfo"
 
   setup %{tmp_dir: dir} do
-    runtime = :"bindings_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    provider = Scripted.new(List.duplicate(Scripted.complete("hello"), 4))
 
     server =
-      start_supervised!(
-        {Server,
-         [
-           supervisor: runtime,
-           server_name: nil,
-           store: JSONL.new(dir),
-           cwd: dir,
-           provider: Scripted.new(List.duplicate(Scripted.complete("hello"), 4)),
-           model: "test:model",
-           interfaces: [{:http_json, "https://example.org/agent"}]
-         ]}
-      )
+      A2AFixture.mount(dir, provider, interfaces: [{:http_json, "https://example.org/agent"}])
 
     %{opts: [server: server, principal: "client"]}
   end

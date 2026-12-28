@@ -7,9 +7,8 @@ defmodule Lemieux.Extensions.Workspace do
   an extension rather than something the session does because it is host
   setup, not agent-loop policy. An embedder may assemble its prompt from a
   database, an API or a sandbox image; the CLI has a filesystem and follows
-  the portable conventions coding repositories already use. The TUI applies
-  this; `lmx run` and library hosts get exactly the prompt and
-  tools they supplied unless they apply it too.
+  the portable conventions coding repositories already use. Library hosts
+  opt in. See `Lemieux.Extensions.Workspace.Discovery` for CLI defaults.
 
   `Lemieux.Extensions.Workspace.Discovery` does the reading and holds the
   rules — which files, in which order, what wins. This module is what its

@@ -199,32 +199,8 @@ defmodule Lemieux.TUI.Theme do
   """
   @type map_form :: %{String.t() => term()}
 
-  # Every colour name `ExRatatui.Style` accepts, as atoms so a name read from
-  # a file is matched against this list rather than reaching
-  # `String.to_atom/1`. Listed here, rather than asked of the dependency,
-  # because this module compiles where the dependency does not.
-  @colour_names [
-    :black,
-    :red,
-    :green,
-    :yellow,
-    :blue,
-    :magenta,
-    :cyan,
-    :gray,
-    :dark_gray,
-    :light_red,
-    :light_green,
-    :light_yellow,
-    :light_blue,
-    :light_magenta,
-    :light_cyan,
-    :white,
-    :reset
-  ]
-
-  # The highlighter themes `ExRatatui.CodeBlock.highlight/3` resolves by atom,
-  # for the same reason. A raw string would pass through to the highlighter
+  # The highlighter themes `ExRatatui.CodeBlock.highlight/3` resolves by atom
+  # form a fixed list. A raw string would pass through to the highlighter
   # and fall back to the dark theme silently, which is the failure a checked
   # file exists to prevent.
   @code_themes [
@@ -385,7 +361,7 @@ defmodule Lemieux.TUI.Theme do
   """
   @spec to_map(theme :: t()) :: map_form()
   def to_map(%__MODULE__{} = theme) do
-    groups = Map.new(@groups, &{Atom.to_string(&1), rendered_group(&1, Map.fetch!(theme, &1))})
+    groups = Map.new(@groups, &{Atom.to_string(&1), rendered_group(Map.fetch!(theme, &1))})
 
     Map.merge(
       %{
@@ -397,15 +373,9 @@ defmodule Lemieux.TUI.Theme do
     )
   end
 
-  defp rendered_group(group, slots) do
-    Map.new(slots, fn {slot, value} ->
-      {Atom.to_string(slot), rendered_slot(group, slot, value)}
-    end)
+  defp rendered_group(slots) do
+    Map.new(slots, fn {slot, value} -> {Atom.to_string(slot), rendered_colour(value)} end)
   end
-
-  defp rendered_slot(:blocks, :code_theme, nil), do: nil
-  defp rendered_slot(:blocks, :code_theme, code_theme), do: Atom.to_string(code_theme)
-  defp rendered_slot(_group, _slot, colour), do: rendered_colour(colour)
 
   defp rendered_colour(nil), do: nil
 
@@ -524,24 +494,29 @@ defmodule Lemieux.TUI.Theme do
   defp parse_colour(index) when is_integer(index) and index in 0..255,
     do: {:ok, {:indexed, index}}
 
-  # Six hex digits and nothing else, as `/color` takes it: `#rrggbb` is the
-  # one spelling every terminal-facing tool already accepts.
-  defp parse_colour("#" <> digits) when byte_size(digits) == 6 do
+  defp parse_colour("#" <> _digits = value), do: parse_hex(value)
+
+  defp parse_colour(name) when is_binary(name) do
+    spelled = name |> String.trim() |> String.downcase() |> String.replace("-", "_")
+
+    # Match the fixed vocabulary without creating atoms from a theme file.
+    Enum.find_value([:reset | Colour.ansi_names()], :error, fn colour ->
+      if Atom.to_string(colour) == spelled, do: {:ok, colour}
+    end)
+  end
+
+  defp parse_colour(_other), do: :error
+
+  @doc false
+  @spec parse_hex(value :: String.t()) :: {:ok, {:rgb, byte(), byte(), byte()}} | :error
+  def parse_hex("#" <> digits) when byte_size(digits) == 6 do
     case Base.decode16(digits, case: :mixed) do
       {:ok, <<red, green, blue>>} -> {:ok, {:rgb, red, green, blue}}
       :error -> :error
     end
   end
 
-  defp parse_colour(name) when is_binary(name) do
-    spelled = name |> String.trim() |> String.downcase() |> String.replace("-", "_")
-
-    Enum.find_value(@colour_names, :error, fn colour ->
-      if Atom.to_string(colour) == spelled, do: {:ok, colour}
-    end)
-  end
-
-  defp parse_colour(_other), do: :error
+  def parse_hex(_value), do: :error
 
   defp parse_code_theme(nil), do: {:ok, nil}
 

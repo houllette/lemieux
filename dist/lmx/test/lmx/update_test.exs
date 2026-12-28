@@ -1,5 +1,6 @@
 defmodule Lmx.UpdateTest do
   use ExUnit.Case, async: true
+  import Lmx.UpdateFixture, only: [manifest: 1]
   alias Lmx.Update
   alias Lmx.Update.Archive
   alias Lmx.Update.Signature
@@ -7,20 +8,7 @@ defmodule Lmx.UpdateTest do
   @digest String.duplicate("a", 64)
   # Far above any real version, so a check against the running release always
   # sees this manifest as newer.
-  @info %{
-    "version" => "10.2.0",
-    "target" => "macos_silicon",
-    "sha256" => @digest,
-    "build_id" => @digest,
-    "native_id" => @digest,
-    "dependency_id" => @digest,
-    "config_id" => @digest,
-    "erts" => "17.0.2",
-    "elixir" => "1.20.2",
-    "dependencies" => %{},
-    "hot_modules" => [],
-    "upgrade_from" => []
-  }
+  @info Lmx.UpdateFixture.entry("10.2.0", "macos_silicon", @digest, @digest)
   @latest "https://github.com/houllette/lemieux/releases/latest/download/update.json"
   @signature "https://github.com/houllette/lemieux/releases/download/v10.2.0/update.json.sig"
 
@@ -30,14 +18,6 @@ defmodule Lmx.UpdateTest do
     {_other_public, other} = :crypto.generate_key(:eddsa, :ed25519)
     %{key: Base.encode64(public), private: private, other: other}
   end
-
-  defp manifest(info),
-    do:
-      JSON.encode!(%{
-        "schema_version" => 1,
-        "version" => info["version"],
-        "targets" => %{info["target"] => info}
-      })
 
   # What check/1 returns for `info`: the entry plus the manifest it was signed in.
   defp offer(info, private) do
@@ -76,26 +56,7 @@ defmodule Lmx.UpdateTest do
     end
   end
 
-  @tag :tmp_dir
-  test "rejects a corrupt archive before extraction", %{tmp_dir: tmp} = keys do
-    info = %{@info | "target" => Lmx.Release.target()}
-
-    get = fn _url, opts ->
-      {:cont, {_, response}} =
-        opts[:into].({:data, "corrupt"}, {%Req.Request{}, %Req.Response{status: 200}})
-
-      {:ok, response}
-    end
-
-    assert {:error, :release_integrity} =
-             Update.stage(offer(info, keys.private), home: tmp, get: get, public_key: keys.key)
-
-    assert Path.wildcard(Path.join(tmp, "versions/*")) == []
-    refute File.exists?(Path.join(tmp, ".update-lock"))
-  end
-
-  @tag :tmp_dir
-  test "verified staging cannot reuse a modified payload", %{tmp_dir: tmp} = keys do
+  defp archive_fixture(tmp) do
     info = %{@info | "target" => Lmx.Release.target()}
     archive = Path.join(tmp, "fixture.tar.gz")
 
@@ -111,13 +72,33 @@ defmodule Lmx.UpdateTest do
 
     bytes = File.read!(archive)
     info = %{info | "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
+    {info, bytes}
+  end
 
-    get = fn _url, opts ->
-      {:cont, {_, response}} =
-        opts[:into].({:data, bytes}, {%Req.Request{}, %Req.Response{status: 200}})
+  defp serve_archive(info, bytes) do
+    url =
+      "https://github.com/houllette/lemieux/releases/download/v#{info["version"]}/lmx_#{info["target"]}.tar.gz"
 
-      {:ok, response}
-    end
+    serve(%{url => bytes})
+  end
+
+  @tag :tmp_dir
+  test "rejects a corrupt archive before extraction", %{tmp_dir: tmp} = keys do
+    info = %{@info | "target" => Lmx.Release.target()}
+
+    get = serve_archive(info, "corrupt")
+
+    assert {:error, :release_integrity} =
+             Update.stage(offer(info, keys.private), home: tmp, get: get, public_key: keys.key)
+
+    assert Path.wildcard(Path.join(tmp, "versions/*")) == []
+    refute File.exists?(Path.join(tmp, ".update-lock"))
+  end
+
+  @tag :tmp_dir
+  test "verified staging cannot reuse a modified payload", %{tmp_dir: tmp} = keys do
+    {info, bytes} = archive_fixture(tmp)
+    get = serve_archive(info, bytes)
 
     opts = [home: tmp, get: get, public_key: keys.key]
     offer = offer(info, keys.private)
@@ -128,7 +109,9 @@ defmodule Lmx.UpdateTest do
     File.write!(Path.join(staged.directory, ".unexpected"), "extra")
     assert {:error, :version_directory_conflict} = Update.stage(offer, opts)
     File.rm!(Path.join(staged.directory, ".unexpected"))
-    File.write!(Path.join(staged.directory, "bin/lmx"), "modified")
+    # A size comparison alone must not miss a one-byte change.
+    launcher = Path.join(staged.directory, "bin/lmx")
+    File.write!(launcher, String.replace_suffix(File.read!(launcher), "e", "E"))
     assert {:error, :version_directory_conflict} = Update.stage(offer, opts)
   end
 
@@ -166,12 +149,7 @@ defmodule Lmx.UpdateTest do
     bytes = File.read!(archive)
     info = %{info | "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
 
-    get = fn _url, opts ->
-      {:cont, {_, response}} =
-        opts[:into].({:data, bytes}, {%Req.Request{}, %Req.Response{status: 200}})
-
-      {:ok, response}
-    end
+    get = serve_archive(info, bytes)
 
     # The directory install.py makes: the same files, with the filter's modes.
     home = Path.join(tmp, "home")
@@ -245,8 +223,7 @@ defmodule Lmx.UpdateTest do
   test "staging refuses an offer without a verified manifest before locking or downloading",
        %{tmp_dir: tmp} = keys do
     info = %{@info | "target" => Lmx.Release.target()}
-    get = fn _, _ -> flunk("must not download") end
-    opts = [home: tmp, get: get, public_key: keys.key]
+    opts = [home: tmp, get: serve(%{}), public_key: keys.key]
     offer = offer(info, keys.private)
 
     assert {:error, :unsigned_update} = Update.stage(info, opts)
@@ -272,7 +249,7 @@ defmodule Lmx.UpdateTest do
     assert {:error, :signature_invalid} =
              Update.stage(put_in(offer, ["signed_manifest", "signature"], "AAAA\n"), opts)
 
-    refute File.exists?(Path.join(tmp, ".update-lock"))
+    assert requested() == []
     assert File.ls!(tmp) == []
   end
 
@@ -333,14 +310,14 @@ defmodule Lmx.UpdateTest do
   test "does not disturb a live updater's lock", %{tmp_dir: tmp} = keys do
     File.write!(Path.join(tmp, ".update-lock"), System.pid())
 
-    assert {:error, :update_in_progress} =
-             Update.stage(offer(%{@info | "target" => Lmx.Release.target()}, keys.private),
-               home: tmp,
-               get: fn _, _ -> flunk("must not download") end,
-               public_key: keys.key
-             )
+    info = %{@info | "target" => Lmx.Release.target()}
+    opts = [home: tmp, get: serve(%{}), public_key: keys.key]
 
+    assert {:error, :unsigned_update} = Update.stage(info, opts)
     assert File.read!(Path.join(tmp, ".update-lock")) == System.pid()
+    assert {:error, :update_in_progress} = Update.stage(offer(info, keys.private), opts)
+    assert File.read!(Path.join(tmp, ".update-lock")) == System.pid()
+    assert requested() == []
   end
 
   @tag :tmp_dir
@@ -413,8 +390,15 @@ defmodule Lmx.UpdateTest do
     assert {:ok, @info} = Update.select(manifest, "macos_silicon")
     assert {:error, :invalid_manifest} = Update.select(manifest, "linux")
 
-    assert {:error, :invalid_manifest} =
-             Update.select(%{manifest | "version" => "10.2.0-rc1"}, "macos_silicon")
+    wrong_target = put_in(manifest, ["targets", "macos_silicon", "target"], "linux")
+    assert {:error, :invalid_manifest} = Update.select(wrong_target, "macos_silicon")
+
+    mismatch = %{manifest | "version" => "10.2.1"}
+    assert {:error, :invalid_manifest} = Update.select(mismatch, "macos_silicon")
+
+    prerelease = %{manifest | "version" => "10.2.0-rc1"}
+    prerelease = put_in(prerelease, ["targets", "macos_silicon", "version"], "10.2.0-rc1")
+    assert {:error, :invalid_manifest} = Update.select(prerelease, "macos_silicon")
 
     assert {:error, :invalid_manifest} =
              Update.select(
@@ -559,21 +543,7 @@ defmodule Lmx.UpdateTest do
   @tag :tmp_dir
   test "discards 302 redirect bodies during download and enforces the byte cap across hops",
        %{tmp_dir: tmp} = keys do
-    info = %{@info | "target" => Lmx.Release.target()}
-    archive = Path.join(tmp, "redirect-fixture.tar.gz")
-
-    :ok =
-      :erl_tar.create(
-        to_charlist(archive),
-        [
-          {~c"releases/10.2.0/release.json", JSON.encode!(Map.drop(info, ["sha256"]))},
-          {~c"bin/lmx", "fixture code: never execute"}
-        ],
-        [:compressed]
-      )
-
-    bytes = File.read!(archive)
-    info = %{info | "sha256" => :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
+    {info, bytes} = archive_fixture(tmp)
     signed_offer = offer(info, keys.private)
     redirect_html = "<html><body>You are being redirected to the release asset.</body></html>"
     archive_path = "/houllette/lemieux/releases/download/v10.2.0/lmx_#{info["target"]}.tar.gz"
@@ -603,16 +573,20 @@ defmodule Lmx.UpdateTest do
     # The combined 302 HTML + 200 tarball exceeds max_download even though each
     # response alone fits: redirect hops must not reset the download cap.
     capped_home = Path.join(tmp, "capped")
+    limit = byte_size(bytes) + 10
     assert byte_size(redirect_html) > 20
+    assert byte_size(redirect_html) <= limit
 
     assert {:error, :download_failed} =
              Update.stage(signed_offer,
                home: capped_home,
                get: get,
                public_key: keys.key,
-               max_download: byte_size(bytes) + 10
+               max_download: limit
              )
 
+    assert_receive {:http_path, ^archive_path}
+    assert_receive {:http_path, "/cdn/archive.tar.gz"}
     assert Path.wildcard(Path.join(capped_home, "versions/*")) == []
   end
 
@@ -674,7 +648,7 @@ defmodule Lmx.UpdateTest do
     lease = Update.lease(home: tmp, lease_file: nil, wait_ms: 2_000, poll_ms: 20)
     Task.await(releaser)
 
-    assert is_binary(lease)
+    assert [^lease] = Path.wildcard(Path.join(tmp, "running/*"))
     assert File.read!(lease) == System.pid()
     assert :ok = Update.release_lease(lease)
     refute File.exists?(lease)
@@ -695,12 +669,18 @@ defmodule Lmx.UpdateTest do
 
     File.write!(lock, System.pid())
 
-    assert_raise RuntimeError,
-                 ~r/cannot register CLI launch: \{:error, :update_in_progress\}/,
-                 fn ->
-                   Update.lease(home: tmp, lease_file: nil, wait_ms: 40, poll_ms: 10)
-                 end
+    File.write!(transferred, "1")
 
+    for file <- [nil, transferred] do
+      assert_raise RuntimeError,
+                   ~r/cannot register CLI launch: \{:error, :update_in_progress\}/,
+                   fn ->
+                     Update.lease(home: tmp, lease_file: file, wait_ms: 40, poll_ms: 10)
+                   end
+    end
+
+    assert File.read!(transferred) == "1"
+    assert File.read!(lock) == System.pid()
     File.rm!(lock)
   end
 

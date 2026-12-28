@@ -87,43 +87,16 @@ and start a session with `model: "openai:gpt-6.3-astra", reasoning_effort: "pers
 
 ### Which model lmx starts on
 
-When nothing above names a model, `lmx` tries these in order:
+If no explicit model, Ixway route or provider default applies, `lmx` checks
+your last choice, configured provider keys, then [Ollama](#use-a-local-model)
+and [MTPLX](configuration.md#mtplx). If none works, the terminal UI offers
+the provider panel and `lmx run` exits 3.
 
-1. **The model you last chose**, if it can still be reached. That is the
-   model a terminal UI session last started on because you named it, in one
-   of the places above or with `/model` or `/provider` after a start that
-   failed. A model you switch to in a running session is not remembered,
-   and `lmx run` remembers nothing. "Reached" means its provider has a key,
-   or, for an `ollama:` model, the local Ollama daemon serves it. Names are
-   compared the way Ollama compares them: `ollama:llama3.2` is
-   `llama3.2:latest`.
-2. **The recommended model of the first provider whose key is set**, in the
-   order `lmx help models` lists: Anthropic, OpenAI, Google Gemini, xAI,
-   OpenRouter, DeepSeek, Z.AI Coding Plan. A key counts whether it comes
-   from the environment, ReqLLM's configuration or `"providers"` in the
-   config file.
-3. **A model the local Ollama daemon serves that can call tools.** `lmx`
-   prefers the local model it used most recently, then the most recently
-   pulled or updated one, and says which it chose in a startup notice. See
-   [Use a local model](#use-a-local-model).
-4. **A local MTPLX model.** If Ollama has no candidate, `lmx` checks its
-   default loopback endpoint for models advertised by MTPLX. See
-   [MTPLX configuration](configuration.md#mtplx).
-5. **The placeholder `anthropic:claude-sonnet-5`.** The terminal UI opens
-   its provider panel so you can paste a key; `lmx run` exits with status 3
-   and a sentence listing your choices.
-
-A model `lmx` picked in steps 2 to 5 is recorded as used, never as your
-choice, so a key you set later still wins. If a remembered local model is no
-longer served, or Ollama does not answer, that start moves to the next step
-and a notice says so; your choice stays remembered for when Ollama is back.
-
-`--config none` (or `LMX_CONFIG=none`) without `LMX_HOME` skips all of
-this: it starts on `anthropic:claude-sonnet-5` unless `--model`, `LMX_MODEL`
-or an Ixway route names another, and never picks a model from your keys or a
-local Ollama. If the default config file cannot be created, as on a
-read-only home directory in CI, steps 2 to 5 still apply. Set `LMX_HOME` to
-give `lmx` a writable state directory.
+[Startup selection](configuration.md#which-model-lmx-starts-on) lists the
+provider order, how local models are checked and what `lmx` remembers.
+Automatic selection still works on a read-only home directory. To store a
+choice there, point `LMX_HOME` at a writable directory. With `--config none`
+and no `LMX_HOME`, choose the model explicitly.
 
 ### Starting without a key
 

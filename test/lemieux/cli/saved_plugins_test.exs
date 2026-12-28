@@ -7,9 +7,9 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   """
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import LemieuxTest.CLI, only: [assert_error: 3]
+  import LemieuxTest.Paths, only: [write: 3]
 
-  alias Lemieux.CLI
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -19,19 +19,23 @@ defmodule Lemieux.CLI.SavedPluginsTest do
   setup %{tmp_dir: tmp_dir} do
     plugin = Path.join(tmp_dir, "plugins/review-kit")
 
-    write(
-      plugin,
-      "skills/review/SKILL.md",
-      "---\nname: review\ndescription: Review a change when asked.\n---\nLook closely."
+    LemieuxTest.SkillFixtures.write_skill(
+      Path.join(plugin, "skills"),
+      "review",
+      "Review a change when asked.",
+      "Look closely."
     )
 
-    project = Path.join(tmp_dir, "project")
-    File.mkdir_p!(Path.join(project, ".git"))
+    project = LemieuxTest.Paths.git_root!(tmp_dir, "project")
     File.write!(Path.join(project, "AGENTS.md"), "Project rule.")
 
-    config = Path.join(tmp_dir, "lmx/config.json")
-    File.mkdir_p!(Path.dirname(config))
-    File.write!(config, JSON.encode!(%{"version" => 1, "plugin_dirs" => [plugin]}))
+    config =
+      write(
+        tmp_dir,
+        "lmx/config.json",
+        JSON.encode!(%{"version" => 1, "plugin_dirs" => [plugin]})
+      )
+
     File.chmod!(config, 0o600)
 
     personal = Path.join(tmp_dir, "personal")
@@ -50,32 +54,8 @@ defmodule Lemieux.CLI.SavedPluginsTest do
     }
   end
 
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
-
   defp lmx(argv, ctx, provider) do
-    opts =
-      [
-        provider: provider,
-        store: ctx.store,
-        supervisor: ctx.supervisor,
-        cwd: ctx.project,
-        stdin_terminal?: true
-      ] ++ ctx.personal
-
-    stdout =
-      capture_io(fn ->
-        capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        |> then(&send(self(), {:stderr, &1}))
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
+    LemieuxTest.CLI.lmx(argv, ctx, [provider: provider, cwd: ctx.project] ++ ctx.personal)
   end
 
   test "explain starts from the workspace a run would, saved plugins included", ctx do
@@ -167,7 +147,6 @@ defmodule Lemieux.CLI.SavedPluginsTest do
         Scripted.new([])
       )
 
-    assert result.status == {:error, 2}
-    assert result.stderr =~ "full TUI workspace experience"
+    assert_error(result, 2, "full TUI workspace experience")
   end
 end

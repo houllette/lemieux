@@ -8,8 +8,8 @@ defmodule Lemieux.TUI.VerificationTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -44,34 +44,24 @@ defmodule Lemieux.TUI.VerificationTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, dir: dir}
+    SessionFixtures.runtime(Path.join(dir, "sessions")) |> Map.put(:dir, dir)
   end
 
   defp start(ctx, command) do
     {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, command: command}])
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("write", "write", %{"path" => "file", "content" => "edited"}),
-        Scripted.complete("Answer already received."),
-        Scripted.complete("Next answer.")
-      ])
+    script = [
+      Scripted.tool_call("write", "write", %{"path" => "file", "content" => "edited"}),
+      Scripted.complete("Answer already received."),
+      Scripted.complete("Next answer."),
+      Scripted.complete("Answered queued question.")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        provider: provider,
-        model: "test:model",
-        cwd: ctx.dir,
-        store: JSONL.new(Path.join(ctx.dir, "sessions")),
-        harness: harness,
-        environment: {Environment, self()},
-        subscriber: self()
-      )
-
-    {session, provider}
+    SessionFixtures.start_session(ctx, script,
+      cwd: ctx.dir,
+      harness: harness,
+      environment: {Environment, self()}
+    )
   end
 
   defp held(ctx, command \\ "held-check") do
@@ -174,15 +164,12 @@ defmodule Lemieux.TUI.VerificationTest do
     assert {:ok, %{enabled: false}} = Verify.status(session)
     assert length(Scripted.requests(provider)) == 2
     assert :ok = Session.prompt(session, "continue")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
   end
 
   test "turn cancellation stops verification and records its specific lifecycle", ctx do
     {session, _provider, _row, pump, _state} = held(ctx)
-    monitor = Process.monitor(pump)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^pump, _}
+    SessionFixtures.cancel_and_await_down(session, pump)
     id = Session.id(session)
 
     assert_receive {:lemieux, ^id,
@@ -206,12 +193,14 @@ defmodule Lemieux.TUI.VerificationTest do
     send(pump, {:finish, {:exit_status, 1}})
 
     state = fold_to_finish(id, state)
-    assert length(Scripted.requests(provider)) == 3
+    assert [_, _, repair] = Scripted.requests(provider)
 
-    assert Enum.any?(Session.snapshot(session).entries, fn entry ->
-             entry.type == :user && entry.payload["stop_hook"] &&
-               entry.payload["text"] =~ "assertion failure 120"
-           end)
+    for entries <- [repair.entries, Session.snapshot(session).entries] do
+      assert Enum.any?(entries, fn entry ->
+               entry.type == :user && entry.payload["stop_hook"] &&
+                 entry.payload["text"] =~ "assertion failure 120"
+             end)
+    end
 
     [{work, _}] =
       Registry.lookup(
@@ -256,25 +245,16 @@ defmodule Lemieux.TUI.VerificationTest do
     {:ok, harness} = Harness.assemble(Harness.new(), [Verify])
     write = fn path -> Scripted.tool_call(path, "write", %{"path" => path, "content" => path}) end
 
-    provider =
-      Scripted.new([
-        write.("one.txt"),
-        Scripted.complete("One."),
-        write.("two.txt"),
-        Scripted.complete("Two."),
-        Scripted.complete("Text only.")
-      ])
+    script = [
+      write.("one.txt"),
+      Scripted.complete("One."),
+      write.("two.txt"),
+      Scripted.complete("Two."),
+      Scripted.complete("Text only.")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        provider: provider,
-        model: "test:model",
-        cwd: ctx.dir,
-        store: JSONL.new(Path.join(ctx.dir, "sessions")),
-        harness: harness,
-        subscriber: self()
-      )
+    {session, _provider} =
+      SessionFixtures.start_session(ctx, script, cwd: ctx.dir, harness: harness)
 
     mount = fn ->
       {:ok, state} =
@@ -371,16 +351,15 @@ defmodule Lemieux.TUI.VerificationTest do
         renderers: %{}
       })
 
-    assert Enum.find_index(rows, &(&1 == {:lmx, "Follow-up · new results"})) <
-             Enum.find_index(rows, &(&1 == {:lmx, "Result ready"}))
+    assert [{:lmx, "Follow-up · new results"}, {:lmx, "Result ready"}] = rows
   end
 
-  for {event, status, requests} <- [
-        {{:exit_status, 0}, "passed", 2},
-        {{:exit_status, 1}, "failed", 3},
-        {{:timeout, 300_000}, "timed_out", 3}
+  for {event, status} <- [
+        {{:exit_status, 0}, "passed"},
+        {{:exit_status, 1}, "failed"},
+        {{:timeout, 300_000}, "timed_out"}
       ] do
-    test "#{status} verification settles coherently and preserves queued follow-ups", ctx do
+    test "#{status} verification settles with the original task status", ctx do
       {session, provider, row, pump, state} = held(ctx)
       id = Session.id(session)
 
@@ -397,7 +376,6 @@ defmodule Lemieux.TUI.VerificationTest do
                Tasks.snapshot(session, row.id)
 
       assert task_id == row.id
-      expected = if unquote(status) == "passed", do: 3, else: unquote(requests)
 
       if unquote(status) == "passed" do
         assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -409,7 +387,22 @@ defmodule Lemieux.TUI.VerificationTest do
         assert {:ok, %{last: %{"status" => unquote(status)}}} = Verify.status(session)
       end
 
-      assert length(Scripted.requests(provider)) == expected
+      assert length(Scripted.requests(provider)) == 3
+      assert Session.info(session).status == :idle
+    end
+  end
+
+  for event <- [{:exit_status, 1}, {:timeout, 300_000}] do
+    test "a repair after #{inspect(event)} preserves a queued follow-up", ctx do
+      {session, provider, _row, pump, state} = held(ctx)
+      id = Session.id(session)
+      assert :ok = Session.follow_up(session, "queued question")
+      send(pump, {:finish, unquote(Macro.escape(event))})
+      fold_to_finish(id, state)
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      assert [_, _, repair, queued] = Scripted.requests(provider)
+      assert Enum.any?(repair.entries, &(&1.type == :user && &1.payload["stop_hook"]))
+      assert %{"text" => "queued question"} = List.last(queued.entries).payload
       assert Session.info(session).status == :idle
     end
   end

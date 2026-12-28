@@ -26,8 +26,6 @@ defmodule Lemieux.Conversation.Command.Resume do
   end
 
   @impl Lemieux.Conversation.Command
-  def parse("", _conversation), do: [:resume_status]
-
   def parse(arguments, conversation) do
     case {String.trim(arguments), conversation} do
       {"", _conversation} ->

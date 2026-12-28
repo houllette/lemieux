@@ -262,16 +262,14 @@ defmodule Lemieux.MCP.Auth do
   defp authorize(_auth, binding, :deferred),
     do: {:error, {:needs_auth, %{resource: binding.resource, issuer: binding.issuer}}}
 
-  defp authorize(auth, binding, :now), do: authorize(auth, binding)
-
-  defp authorize(%{redirect: nil} = auth, binding) do
+  defp authorize(%{redirect: nil} = auth, binding, :now) do
     {:error,
      "#{binding.resource} needs authorization, and this host cannot open a browser. Authorize " <>
        "it once elsewhere — `lmx` will — against the same credential store " <>
        "(#{describe_store(auth.store)}), and this session will use the token it leaves."}
   end
 
-  defp authorize(auth, binding) do
+  defp authorize(auth, binding, :now) do
     {url, pending} =
       Flow.start(binding.metadata, binding.client,
         resource: binding.resource,

@@ -98,23 +98,12 @@ defmodule CaptureExtension.Config do
   """
   @spec new(opts :: keyword()) :: {:ok, t()} | {:error, String.t()}
   def new(opts) when is_list(opts) do
-    sessions_dir = Keyword.get(opts, :sessions_dir) || Options.default_sessions_dir()
-
-    config = %__MODULE__{
-      verification_patterns:
-        Keyword.get(opts, :verification_patterns, @default_verification_patterns),
-      correction_patterns: Keyword.get(opts, :correction_patterns, @default_correction_patterns),
-      drafts_dir: Keyword.get(opts, :drafts_dir, ".lmx/drafts"),
-      sessions_dir: sessions_dir,
-      feedback_dir:
-        Keyword.get(opts, :feedback_dir) || Path.join(Path.dirname(sessions_dir), "feedback"),
-      max_file_bytes: Keyword.get(opts, :max_file_bytes, @mebibyte),
-      max_total_bytes: Keyword.get(opts, :max_total_bytes, 16 * @mebibyte),
-      skip_dirs: Keyword.get(opts, :skip_dirs, @default_skip_dirs),
-      tenant_id: Keyword.get(opts, :tenant_id, "local"),
-      store: Keyword.get(opts, :store),
-      feedback_store: Keyword.get(opts, :feedback_store)
-    }
+    # Preserve Keyword.get's first match when a caller repeats an option.
+    options = opts |> Keyword.take(@option_names) |> Enum.uniq_by(&elem(&1, 0))
+    config = struct!(__MODULE__, options)
+    sessions_dir = config.sessions_dir || Options.default_sessions_dir()
+    feedback_dir = config.feedback_dir || Path.join(Path.dirname(sessions_dir), "feedback")
+    config = %{config | sessions_dir: sessions_dir, feedback_dir: feedback_dir}
 
     with :ok <- patterns(config.verification_patterns, :verification_patterns),
          :ok <- patterns(config.correction_patterns, :correction_patterns),

@@ -27,13 +27,7 @@ def select(text, question, cap=6000):
         score = sum((2 if any(c.isdigit() for c in key) else 1) for key in keys if key in lower)
         windows.append((score, start, window))
     ranked = sorted(windows, key=lambda row: (-row[0], row[1]))
-    chosen = []
-    for score, start, window in ranked:
-        if any(abs(start - old_start) < 800 for _, old_start, _ in chosen):
-            continue
-        chosen.append((score, start, window))
-        if len(chosen) == 6:
-            break
+    chosen = ranked[:6]
     return "\n[passage break]\n".join(window for _, _, window in sorted(chosen, key=lambda row: row[1]))[:cap]
 
 

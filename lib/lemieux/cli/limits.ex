@@ -7,30 +7,16 @@ defmodule Lemieux.CLI.Limits do
   @fields [:max_turns, :max_requests, :max_cost_usd]
   @job_fields [:max_total_requests, :max_total_cost_usd]
 
-  # The flag, then `LMX_MAX_TURNS`/`LMX_MAX_REQUESTS`/`LMX_MAX_COST_USD`, then
-  # the config file. A blank variable counts as unset and falls through to the
-  # file (`Lemieux.CLI.Options.env/1`), as every other variable `lmx` reads
-  # does: `export LMX_MAX_TURNS=` or a template's unfilled line used to be
-  # refused as "requires a positive integer", so every command stopped
-  # before it started over a limit nobody had set.
+  # Limits prefer the flag, then the environment, then the config file.
+  # Treat blank limit variables as unset so an unfilled template line like
+  # LMX_MAX_TURNS= cannot stop every command before it starts.
   @doc "Resolves session and job limits from command flags and configuration."
   @spec parse(parsed :: keyword(), config :: Config.t()) ::
           {:ok, keyword()} | {:error, String.t()}
   def parse(parsed, config) do
     with {:ok, limits} <- parse_fields(@fields, parsed, config),
          {:ok, job} <- parse_fields(@job_fields, parsed, config) do
-      case job do
-        [] ->
-          {:ok, limits}
-
-        _ ->
-          {:ok,
-           Keyword.put(
-             limits,
-             :job_limits,
-             Enum.map(job, fn {field, value} -> {job_field(field), value} end)
-           )}
-      end
+      if job == [], do: {:ok, limits}, else: {:ok, Keyword.put(limits, :job_limits, job)}
     end
   end
 
@@ -49,7 +35,7 @@ defmodule Lemieux.CLI.Limits do
 
       case decode(decoded, value) do
         {:ok, nil} -> {:cont, {:ok, limits}}
-        {:ok, number} -> {:cont, {:ok, limits ++ [{field, number}]}}
+        {:ok, number} -> {:cont, {:ok, limits ++ [{decoded, number}]}}
         :error -> {:halt, {:error, "#{flag} / #{env} requires #{requirement(decoded)}"}}
       end
     end)

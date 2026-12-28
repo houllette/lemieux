@@ -24,9 +24,7 @@ defmodule Lemieux.SessionDiscoveryTest do
     :ok = :sys.suspend(partition)
 
     try do
-      monitor = Process.monitor(session)
-      Process.exit(session, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^session, :killed}
+      LemieuxTest.Sync.kill_and_wait(session)
       # Deterministically hold the stale entry; no scheduler race or polling.
       assert Registry.lookup(registry, id) == [{session, nil}]
       assert Lemieux.session(runtime, id) == :error

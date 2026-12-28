@@ -11,8 +11,8 @@ defmodule Lemieux.Benchmark.WorkspaceTest do
        %{tmp_dir: root} do
     git = System.find_executable("git")
     enclosing = Path.join(root, "enclosing")
-    fixture = Path.join(enclosing, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(enclosing, "fixture")
+
     File.write!(Path.join(fixture, "state"), "original")
     {_output, 0} = System.cmd(git, ["init", "-q"], cd: enclosing)
 
@@ -58,8 +58,8 @@ defmodule Lemieux.Benchmark.WorkspaceTest do
   end
 
   test "independent VMs cannot overwrite or clean up each other's attempt", %{tmp_dir: root} do
-    source = Path.join(root, "source")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(root, "source")
+
     File.write!(Path.join(source, "state"), "original")
 
     code = """

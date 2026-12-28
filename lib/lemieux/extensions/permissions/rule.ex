@@ -67,16 +67,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
   @doc "Parses a list of rule strings, failing on the first invalid one."
   @spec parse_all(sources :: [String.t()]) :: {:ok, [t()]} | {:error, String.t()}
   def parse_all(sources) when is_list(sources) do
-    Enum.reduce_while(sources, {:ok, []}, fn source, {:ok, rules} ->
-      case parse(source) do
-        {:ok, rule} -> {:cont, {:ok, [rule | rules]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, rules} -> {:ok, Enum.reverse(rules)}
-      error -> error
-    end
+    Lemieux.Result.traverse(sources, &parse/1)
   end
 
   def parse_all(other), do: {:error, "permission rules must be a list, got: #{inspect(other)}"}
@@ -134,7 +125,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
         {:command, :prefix, text |> String.trim_trailing(":*") |> String.trim()}
 
       String.contains?(text, "*") ->
-        {:command, :pattern, glob(text)}
+        {:command, :pattern, Lemieux.Wildcard.compile(text)}
 
       true ->
         {:command, :exact, text}
@@ -145,12 +136,6 @@ defmodule Lemieux.Extensions.Permissions.Rule do
 
   defp domain(other),
     do: {:error, "fetch rules name a domain, like domain:example.com; got #{inspect(other)}"}
-
-  # `*` matches anything in a command, including spaces.
-  defp glob(text) do
-    source = text |> String.split("*") |> Enum.map_join(".*", &Regex.escape/1)
-    Regex.compile!("\\A" <> source <> "\\z")
-  end
 
   @doc """
   Whether `rules`, taken together, approve every part of `call`.
@@ -199,19 +184,12 @@ defmodule Lemieux.Extensions.Permissions.Rule do
     end)
   end
 
-  # For a command, every piece `Shell.pieces/1` finds and the whole line;
-  # for everything else, the same parts an allow rule sees.
   defp deny_parts(%{name: "bash", arguments: %{"command" => command}}, _context)
        when is_binary(command) do
     Enum.map([Shell.normalize(command) | Shell.pieces(command)], &{:command, &1})
   end
 
-  defp deny_parts(call, context) do
-    case parts(call, context, :deny) do
-      {:complex, command} -> [{:command, command}]
-      other -> other
-    end
-  end
+  defp deny_parts(call, context), do: parts(call, context, :deny)
 
   # Check the spelling a rule names and the actual destination. Resolve
   # the original argument before expansion can erase a symlink followed
@@ -326,14 +304,13 @@ defmodule Lemieux.Extensions.Permissions.Rule do
          {:command, part},
          _context
        ),
-       do: Shell.normalize(part) == text
+       do: part == text
 
   defp part_matches?(
          %__MODULE__{specifier: {:command, :prefix, prefix}},
          {:command, part},
          _context
        ) do
-    part = Shell.normalize(part)
     part == prefix or String.starts_with?(part, prefix <> " ")
   end
 
@@ -342,7 +319,7 @@ defmodule Lemieux.Extensions.Permissions.Rule do
          {:command, part},
          _context
        ),
-       do: Regex.match?(regex, Shell.normalize(part))
+       do: Regex.match?(regex, part)
 
   defp part_matches?(%__MODULE__{specifier: {:path, pattern}}, {:path, path}, context),
     do: Regex.match?(path_regex(pattern, Map.get(context, :cwd, File.cwd!())), path)

@@ -9,42 +9,26 @@ defmodule Lemieux.SessionDedupTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   @system String.duplicate("Be careful, and say what you checked. ", 100)
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_dedup_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir), dir: tmp_dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start(context, prompts, opts \\ []) do
-    provider = Scripted.new(Enum.map(prompts, &Scripted.complete("answer to #{&1}")))
+    script = Enum.map(prompts, &Scripted.complete("answer to #{&1}"))
 
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: provider,
-            store: context.store,
-            model: "test:model",
-            system: @system,
-            subscriber: self()
-          ],
-          opts
-        )
-      )
+    {session, _provider} =
+      SessionFixtures.start_session(context, script, Keyword.put_new(opts, :system, @system))
 
     for prompt <- prompts, do: {:ok, _result} = Session.await(session, prompt, timeout: 10_000)
     session
   end
 
   defp written(context, session) do
-    context.dir
+    context.tmp_dir
     |> Path.join(Session.info(session).id <> ".jsonl")
     |> File.read!()
     |> String.split("\n", trim: true)
@@ -81,14 +65,8 @@ defmodule Lemieux.SessionDedupTest do
     id = Session.info(session).id
     :ok = GenServer.stop(session)
 
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: context.runtime,
-        provider: Scripted.new([Scripted.complete("again")]),
-        store: context.store,
-        resume: id,
-        subscriber: self()
-      )
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id, script: [Scripted.complete("again")])
 
     {:ok, _result} = Session.await(resumed, "again", timeout: 10_000)
 
@@ -102,32 +80,19 @@ defmodule Lemieux.SessionDedupTest do
   end
 
   defp tool_loop(context, opts \\ []) do
-    for name <- ~w(a b c), do: File.write!(Path.join(context.dir, "#{name}.txt"), name)
+    for name <- ~w(a b c), do: File.write!(Path.join(context.tmp_dir, "#{name}.txt"), name)
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("c1", "read", %{"path" => "a.txt"}),
-        Scripted.tool_call("c2", "read", %{"path" => "b.txt"}),
-        Scripted.tool_call("c3", "read", %{"path" => "c.txt"}),
-        Scripted.complete("read them all")
-      ])
+    script = [
+      Scripted.tool_call("c1", "read", %{"path" => "a.txt"}),
+      Scripted.tool_call("c2", "read", %{"path" => "b.txt"}),
+      Scripted.tool_call("c3", "read", %{"path" => "c.txt"}),
+      Scripted.complete("read them all")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: context.runtime,
-            provider: provider,
-            store: context.store,
-            model: "test:model",
-            system: @system,
-            subscriber: self(),
-            cwd: context.dir,
-            tools: [Lemieux.Tools.Read]
-          ],
-          opts
-        )
-      )
+    defaults = [system: @system, cwd: context.tmp_dir, tools: [Lemieux.Tools.Read]]
+
+    {session, _provider} =
+      SessionFixtures.start_session(context, script, Keyword.merge(defaults, opts))
 
     {:ok, _result} = Session.await(session, "read the files", timeout: 10_000)
     Session.snapshot(session).entries
@@ -181,7 +146,7 @@ defmodule Lemieux.SessionDedupTest do
 
   defp transcript_bytes(context, session),
     do:
-      context.dir
+      context.tmp_dir
       |> Path.join(Session.info(session).id <> ".jsonl")
       |> File.stat!()
       |> Map.get(:size)

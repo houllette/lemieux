@@ -6,18 +6,14 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   alias Lemieux.Conversation
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
   alias Lemieux.Transcript
   alias Lemieux.TUI.QuestionFlow
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp entries(session), do: Session.snapshot(session).entries
 
@@ -33,25 +29,23 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   end
 
   defp start(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    {session, provider} =
+      SessionFixtures.start_session(context, script, Keyword.put_new(opts, :tools, [AskUser]))
 
-    opts =
-      Keyword.merge(
-        [
-          supervisor: context.runtime,
-          store: context.store,
-          model: "test:model",
-          tools: [AskUser],
-          subscriber: self(),
-          provider: provider
-        ],
-        opts
-      )
-
-    {:ok, session} = Lemieux.start_session(opts)
     :ok = Session.prompt(session, "Work independently")
     {session, provider, Session.id(session)}
   end
+
+  defp idle_question(ctx, replies \\ ["Done"], opts \\ []) do
+    script = [Scripted.tool_calls([question()]) | Enum.map(replies, &Scripted.complete/1)]
+    {session, provider, id} = start(ctx, script, opts)
+    assert_receive {:lemieux, ^id, {:question, payload}}
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    {session, provider, id, payload}
+  end
+
+  defp resume(ctx, id, script),
+    do: SessionFixtures.resume(ctx, id, script: script, tools: [AskUser])
 
   test "continues before an answer, pairs the tool result, delivers a busy answer exactly once",
        ctx do
@@ -78,8 +72,7 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
     assert :ok = Session.answer(session, question_id, %{"answers" => [%{"text" => "Widget"}]})
     assert {:error, :unknown_call} = Session.answer(session, question_id, "duplicate")
     send(task, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
 
     answers =
       Enum.filter(
@@ -95,31 +88,17 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
 
   test "idle answer waits for an explicit prompt and survives resume without another delivery",
        ctx do
-    {session, provider, id} =
-      start(ctx, [
-        [{:tool_call, question()}, {:done, :tool_calls}],
-        Scripted.complete("Independent work finished"),
-        Scripted.complete("Continued")
-      ])
+    {session, provider, id, %{call_id: qid}} =
+      idle_question(ctx, ["Independent work finished", "Continued"])
 
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert :ok = Session.answer(session, qid, "Widget")
     assert length(Scripted.requests(provider)) == 2
     assert :ok = Session.prompt(session, "Continue with the answer")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert Enum.count(entries(session), &(&1.payload["source"] == "question_answer")) == 1
-    :ok = GenServer.stop(session)
+    ^id = SessionFixtures.stop(ctx, session)
 
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        resume: id,
-        provider: Scripted.new([Scripted.complete("Resumed")]),
-        subscriber: self(),
-        tools: [AskUser]
-      )
+    {resumed, _} = resume(ctx, id, [Scripted.complete("Resumed")])
 
     assert Session.snapshot(resumed).pending == []
     assert :ok = Session.prompt(resumed, "Again")
@@ -130,15 +109,8 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   test "lmx submits an answer after independent work without another prompt", ctx do
     import Lemieux.TUI.TestSupport
 
-    {session, provider, id} =
-      start(ctx, [
-        [{:tool_call, question()}, {:done, :tool_calls}],
-        Scripted.complete("Independent work finished"),
-        Scripted.complete("Updated result")
-      ])
-
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid} = payload}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    {session, provider, id, %{call_id: qid} = payload} =
+      idle_question(ctx, ["Independent work finished", "Updated result"])
 
     state =
       tui(session: session, id: id)
@@ -208,37 +180,15 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   end
 
   test "an accepted late answer cannot exceed the original turn budget", ctx do
-    {session, provider, id} =
-      start(
-        ctx,
-        [[{:tool_call, question()}, {:done, :tool_calls}], Scripted.complete("Done")],
-        max_turns: 2
-      )
-
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    {session, provider, _id, %{call_id: qid}} = idle_question(ctx, ["Done"], max_turns: 2)
     assert {:ok, :saved} = Session.answer(session, qid, "Widget", :continue)
     assert length(Scripted.requests(provider)) == 2
   end
 
   test "a restored pending question can continue only on a new authorized answer", ctx do
-    {session, _provider, id} =
-      start(ctx, [[{:tool_call, question()}, {:done, :tool_calls}], Scripted.complete("Done")])
-
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    :ok = GenServer.stop(session)
-    provider = Scripted.new([Scripted.complete("Continued after resume")])
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        resume: id,
-        provider: provider,
-        subscriber: self(),
-        tools: [AskUser]
-      )
+    {session, _provider, id, %{call_id: qid}} = idle_question(ctx)
+    ^id = SessionFixtures.stop(ctx, session)
+    {resumed, provider} = resume(ctx, id, [Scripted.complete("Continued after resume")])
 
     assert Scripted.requests(provider) == []
     assert {:ok, :continuing} = Session.answer(resumed, qid, "New answer", :continue)
@@ -250,26 +200,11 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
 
   test "restores a pending question, bounds new batches and rejects answers after cancellation",
        ctx do
-    {session, _provider, id} =
-      start(ctx, [[{:tool_call, question()}, {:done, :tool_calls}], Scripted.complete("Done")])
+    {session, _provider, id, %{call_id: qid}} = idle_question(ctx)
+    ^id = SessionFixtures.stop(ctx, session)
 
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    :ok = GenServer.stop(session)
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        resume: id,
-        provider:
-          Scripted.new([
-            [{:tool_call, question("ask-again")}, {:done, :tool_calls}],
-            Scripted.complete("Done")
-          ]),
-        subscriber: self(),
-        tools: [AskUser]
-      )
+    {resumed, _} =
+      resume(ctx, id, [Scripted.tool_calls([question("ask-again")]), Scripted.complete("Done")])
 
     assert [%{call_id: ^qid, payload: %{deferred: true}}] = Session.snapshot(resumed).pending
     :ok = Session.prompt(resumed, "More independent work")
@@ -287,14 +222,9 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   test "expiration closes optional attention without polling the provider", ctx do
     clock = start_supervised!({Manual, []})
 
-    {session, provider, id} =
-      start(ctx, [[{:tool_call, question()}, {:done, :tool_calls}], Scripted.complete("Done")],
-        approval_timeout: 60_000,
-        clock: clock
-      )
+    {session, provider, id, %{call_id: qid}} =
+      idle_question(ctx, ["Done"], approval_timeout: 60_000, clock: clock)
 
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
     Manual.advance(clock, 60_000, settle: session)
 
     assert_receive {:lemieux, ^id,
@@ -307,15 +237,7 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
 
   test "a reply after the durable deadline is refused even before its timeout message runs",
        ctx do
-    {session, _provider, id} =
-      start(ctx, [
-        [{:tool_call, question()}, {:done, :tool_calls}],
-        Scripted.complete("Done"),
-        Scripted.complete("Continued")
-      ])
-
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    {session, _provider, id, %{call_id: qid}} = idle_question(ctx, ["Done", "Continued"])
 
     :sys.replace_state(session, fn state ->
       put_in(state.deferred_question.deadline, Clock.now_ms(state.clock) - 1)
@@ -331,38 +253,16 @@ defmodule Lemieux.Tools.DeferredQuestionTest do
   end
 
   test "a queued idle answer is restored, while a fork inherits no pending attention", ctx do
-    {session, _provider, id} =
-      start(ctx, [[{:tool_call, question()}, {:done, :tool_calls}], Scripted.complete("Done")])
-
-    assert_receive {:lemieux, ^id, {:question, %{call_id: qid}}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    {session, _provider, id, %{call_id: qid}} = idle_question(ctx)
     {:ok, fork_id} = Transcript.fork(ctx.store, id)
 
-    {:ok, forked} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        resume: fork_id,
-        provider: Scripted.new([]),
-        subscriber: self(),
-        tools: [AskUser]
-      )
+    {forked, _} = resume(ctx, fork_id, [])
 
     assert Session.snapshot(forked).pending == []
     assert {:error, :invalid_answer} = Session.answer(session, qid, String.duplicate("x", 33_000))
     assert :ok = Session.answer(session, qid, "Persisted answer")
-    :ok = GenServer.stop(session)
-    provider = Scripted.new([Scripted.complete("Resumed")])
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        resume: id,
-        provider: provider,
-        subscriber: self(),
-        tools: [AskUser]
-      )
+    ^id = SessionFixtures.stop(ctx, session)
+    {resumed, provider} = resume(ctx, id, [Scripted.complete("Resumed")])
 
     assert Scripted.requests(provider) == []
     :ok = Session.prompt(resumed, "Continue")

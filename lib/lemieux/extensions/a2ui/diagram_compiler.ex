@@ -1,10 +1,6 @@
 if Code.ensure_loaded?(Ascii.Diagram) do
   defmodule Lemieux.Extensions.A2UI.Diagram.Compiler do
     @moduledoc false
-    @keys Map.new(
-            ~w(id label shape from to style arrow kind technology description external boundary parent participant participants position events branches group direction name type keys comment attributes from_cardinality to_cardinality identifying)a,
-            &{Atom.to_string(&1), &1}
-          )
     @choices %{
       shape: %{"rectangle" => :rectangle, "rounded" => :rounded, "diamond" => :diamond},
       style: %{"solid" => :solid, "dashed" => :dashed},
@@ -34,6 +30,7 @@ if Code.ensure_loaded?(Ascii.Diagram) do
     alias Ascii.Diagram, as: Native
     alias Ascii.Diagram.Layout
     alias Ascii.Mermaid
+    alias Lemieux.Extensions.A2UI.Diagram
 
     @doc false
     @spec prepare(node :: map()) :: {:ok, map()} | {:error, String.t()}
@@ -97,17 +94,14 @@ if Code.ensure_loaded?(Ascii.Diagram) do
            do: Native.er(entities, edges, direction: direction(Map.get(node, "direction", "LR")))
     end
 
-    defp direction("LR"), do: :lr
-    defp direction("RL"), do: :rl
-    defp direction("BT"), do: :bt
-    defp direction("TB"), do: :tb
+    defp direction(value), do: Map.fetch!(@choices.direction, value)
     defp level("context"), do: :context
     defp level("container"), do: :container
     defp level("component"), do: :component
 
     defp convert(value) when is_map(value) do
       Enum.reduce_while(value, {:ok, %{}}, fn {key, item}, {:ok, acc} ->
-        with {:ok, key} <- Map.fetch(@keys, key), {:ok, item} <- convert_field(key, item) do
+        with {:ok, key} <- Diagram.record_key(key), {:ok, item} <- convert_field(key, item) do
           {:cont, {:ok, Map.put(acc, key, item)}}
         else
           _invalid -> {:halt, {:error, :invalid_record}}
@@ -116,16 +110,7 @@ if Code.ensure_loaded?(Ascii.Diagram) do
     end
 
     defp convert(value) when is_list(value) do
-      Enum.reduce_while(value, {:ok, []}, fn item, {:ok, acc} ->
-        case convert(item) do
-          {:ok, converted} -> {:cont, {:ok, [converted | acc]}}
-          error -> {:halt, error}
-        end
-      end)
-      |> then(fn
-        {:ok, values} -> {:ok, Enum.reverse(values)}
-        error -> error
-      end)
+      Lemieux.Result.traverse(value, &convert/1)
     end
 
     defp convert(value), do: {:ok, value}
@@ -148,30 +133,17 @@ if Code.ensure_loaded?(Ascii.Diagram) do
     defp convert_field(_key, value), do: convert(value)
 
     defp model_text(value) when is_map(value) do
-      Enum.reduce_while(value, :ok, fn {key, item}, :ok ->
+      each_valid(value, fn {key, item} ->
         limit =
           if key in [:id, :from, :to, :boundary, :parent, :participant, :group, :name],
             do: 64,
             else: 256
 
-        result = text_limit(item, limit)
-
-        case result do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
+        text_limit(item, limit)
       end)
     end
 
-    defp model_text(values) when is_list(values) do
-      Enum.reduce_while(values, :ok, fn value, :ok ->
-        case model_text(value) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      end)
-    end
-
+    defp model_text(values) when is_list(values), do: each_valid(values, &model_text/1)
     defp model_text(_value), do: :ok
 
     defp text_limit(value, limit) when is_binary(value),
@@ -254,16 +226,17 @@ if Code.ensure_loaded?(Ascii.Diagram) do
         else: styles(Map.values(value))
     end
 
-    defp styles(values) when is_list(values) do
+    defp styles(values) when is_list(values), do: each_valid(values, &styles/1)
+    defp styles(_value), do: :ok
+
+    defp each_valid(values, check) do
       Enum.reduce_while(values, :ok, fn value, :ok ->
-        case styles(value) do
+        case check.(value) do
           :ok -> {:cont, :ok}
           error -> {:halt, error}
         end
       end)
     end
-
-    defp styles(_value), do: :ok
 
     defp variants(model, node) do
       widths = if node["labelWidth"], do: [node["labelWidth"]], else: [12, 8, 4]

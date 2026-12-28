@@ -1,11 +1,11 @@
 defmodule Lemieux.Learning.DiscoveryTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.DiscoveryExampleFixtures
+
   alias Lemieux.Asset.Registry
   alias Lemieux.Contract
-  alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Learning.Discovery.Candidate
-  alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Frontier
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Shadow
@@ -39,6 +39,17 @@ defmodule Lemieux.Learning.DiscoveryTest do
              plan_attrs() |> Map.put("holdout_case_ids", ["secret"]) |> Plan.new()
   end
 
+  test "plans reject invalid creation times and preserve UTC precision" do
+    for invalid <- [nil, 42, "invalid", "2026-09-01T00:00:00+01:00"] do
+      assert {:error, :invalid_created_at} =
+               Plan.new(Map.put(plan_attrs(), "created_at", invalid))
+    end
+
+    timestamp = "2026-09-01T00:00:00.012Z"
+    assert {:ok, plan} = Plan.new(Map.put(plan_attrs(), "created_at", timestamp))
+    assert Plan.to_map(plan)["created_at"] == timestamp
+  end
+
   test "candidate lineage resolves immutable parent content and rejects cycles and mismatches" do
     plan = plan()
     first = candidate(plan, "first", "first bytes", parents: [seed_parent(plan)])
@@ -57,8 +68,8 @@ defmodule Lemieux.Learning.DiscoveryTest do
 
     a_bytes = "cycle a"
     b_bytes = "cycle b"
-    a_digest = sha(a_bytes)
-    b_digest = sha(b_bytes)
+    a_digest = Contract.sha256(a_bytes)
+    b_digest = Contract.sha256(b_bytes)
     a = candidate(plan, "a", a_bytes, parents: [%{"id" => "b", "content_sha256" => b_digest}])
     b = candidate(plan, "b", b_bytes, parents: [%{"id" => "a", "content_sha256" => a_digest}])
 
@@ -110,6 +121,20 @@ defmodule Lemieux.Learning.DiscoveryTest do
     assert excluded["over-budget"] == "evidence_incomplete"
     assert excluded["dominated"] == nil
     assert {:ok, ^frontier} = frontier |> Frontier.encode!() |> then(&Frontier.decode(plan, &1))
+  end
+
+  test "frontiers check the schema, then the source plan, then the digest" do
+    plan = plan()
+    assert {:ok, frontier} = Frontier.compute(plan, [], [])
+    wrong_plan = frontier |> Frontier.to_map() |> Map.put("plan_id", "other")
+
+    assert {:error, {:unsupported_version, 99}} =
+             Frontier.decode(plan, JSON.encode!(Map.put(wrong_plan, "schema_version", 99)))
+
+    assert {:error, :frontier_plan_mismatch} = Frontier.decode(plan, JSON.encode!(wrong_plan))
+
+    assert {:error, :missing_digest} =
+             Frontier.decode(plan, JSON.encode!(Map.delete(Frontier.to_map(frontier), "sha256")))
   end
 
   test "encoded state resumes without accepting a repeated evaluation" do
@@ -234,106 +259,4 @@ defmodule Lemieux.Learning.DiscoveryTest do
     assert {:ok, plan} = Plan.new(plan_attrs())
     plan
   end
-
-  defp plan_attrs do
-    scope = %{"id" => "tenant-a/project-a"}
-    seed_digest = sha("seed")
-
-    %{
-      "id" => "plan-1",
-      "scope" => scope,
-      "target_interface" => %{"id" => "environment-context/v1"},
-      "mutation_surface" => [%{"asset_type" => "project_instruction", "path" => "context.json"}],
-      "seeds" => [%{"id" => "seed-1", "content_sha256" => seed_digest, "scope" => scope}],
-      "proposer" => %{"id" => "proposer-v1", "sha256" => String.duplicate("a", 64)},
-      "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("b", 64)},
-      "development_case_ids" => ["dev-1"],
-      "validation_case_ids" => ["val-1"],
-      "objectives" => [
-        %{"name" => "quality", "direction" => "maximize"},
-        %{"name" => "cost", "direction" => "minimize"}
-      ],
-      "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-      "interface_validator" => %{"id" => "validator-v1", "sha256" => String.duplicate("c", 64)},
-      "budget" => %{
-        "maximum_candidates" => 20,
-        "maximum_tokens" => 10_000,
-        "maximum_cost_usd" => 100.0,
-        "maximum_time_ms" => 60_000
-      }
-    }
-  end
-
-  defp candidate(plan, id, bytes, opts) do
-    scope = plan.scope
-    content = reference("candidate_content", id <> "-content", bytes, scope)
-    rationale = reference("proposer_trace", id <> "-rationale", "why #{id}", scope)
-
-    attrs = %{
-      "id" => id,
-      "scope" => scope,
-      "parents" => Keyword.get(opts, :parents, []),
-      "content" => ArtifactReference.to_map(content),
-      "proposer" => plan.proposer,
-      "rationale" => ArtifactReference.to_map(rationale),
-      "interface_validation" => %{
-        "status" => Keyword.get(opts, :interface, "passed"),
-        "validator_sha256" => plan.interface_validator["sha256"]
-      },
-      "exposures" => [%{"source_case_ids" => ["dev-1"]}],
-      "mutation_kind" => "asset"
-    }
-
-    assert {:ok, candidate} = Candidate.new(plan, attrs)
-    candidate
-  end
-
-  defp evaluation(plan, candidate, id, quality, cost, opts \\ []) do
-    complete = Keyword.get(opts, :complete, true)
-    safe = Keyword.get(opts, :safety, true)
-
-    attrs = %{
-      "id" => id,
-      "scope" => plan.scope,
-      "case_id" => "dev-1",
-      "split" => "development",
-      "objectives" => %{"quality" => quality, "cost" => cost},
-      "safety" => %{"passed" => safe, "failures" => if(safe, do: [], else: ["unsafe"])},
-      "completeness" => %{
-        "usage" => if(complete, do: "complete", else: "unknown"),
-        "cost" => "complete",
-        "sandbox" => "complete",
-        "artifacts" => "complete"
-      },
-      "usage" => %{"total_tokens" => 10},
-      "cost" => %{"usd" => cost},
-      "latency" => %{"milliseconds" => 5},
-      "artifacts" => [],
-      "within_budget" => Keyword.get(opts, :within_budget, true),
-      "terminal" => true,
-      "observations" => Keyword.get(opts, :observations, %{})
-    }
-
-    assert {:ok, evaluation} = Evaluation.new(plan, candidate, attrs)
-    evaluation
-  end
-
-  defp seed_parent(plan) do
-    seed = hd(plan.seeds)
-    %{"id" => seed["id"], "content_sha256" => seed["content_sha256"]}
-  end
-
-  defp parent(candidate),
-    do: %{"id" => candidate.id, "content_sha256" => Candidate.content_sha256(candidate)}
-
-  defp reference(kind, id, bytes, scope) do
-    ArtifactReference.from_bytes(kind, bytes,
-      id: id,
-      media_type: "application/json",
-      content_schema: "fixture/v1",
-      scope: scope
-    )
-  end
-
-  defp sha(bytes), do: Contract.sha256(bytes)
 end

@@ -4,7 +4,7 @@ defmodule Lemieux.ScopedApprovalTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   defmodule Attestor do
@@ -51,48 +51,36 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   setup %{tmp_dir: root} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(root), token: make_ref()}
+    Map.put(SessionFixtures.runtime(root), :token, make_ref())
   end
 
   defp start(ctx, opts \\ []) do
     {pending_id, opts} = Keyword.pop(opts, :pending_call_id, "t")
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("t", "echo", %{"say" => "SECRET ARGUMENT"}),
-        Scripted.complete("done")
-      ])
+    script = [
+      Scripted.tool_call("t", "echo", %{"say" => "SECRET ARGUMENT"}),
+      Scripted.complete("done")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: ctx.runtime,
-            provider: provider,
-            store: ctx.store,
-            model: "test:approval",
-            subscriber: self(),
-            tools: [Echo],
-            ingress: {Attestor, {self(), ctx.token}},
-            approval_mode: :scoped,
-            hooks: [before_tool_call: fn _, _ -> :pending end]
-          ],
-          opts
-        )
-      )
+    defaults = [
+      model: "test:approval",
+      tools: [Echo],
+      ingress: {Attestor, {self(), ctx.token}},
+      approval_mode: :scoped,
+      hooks: [before_tool_call: fn _, _ -> :pending end]
+    ]
 
-    assert :ok = Session.prompt(session, "run")
-    id = Session.id(session)
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script, Keyword.merge(defaults, opts))
+
+    id = SessionFixtures.begin_turn(session, "run")
     assert_receive {:lemieux, ^id, {:tool_approval, %{id: ^pending_id}}}
     assert {:ok, request} = Session.approval_request(session, pending_id)
     {session, provider, request}
   end
 
   defp finish(session, provider) do
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.await_stop(session)
     [_first, last] = Scripted.requests(provider)
     Enum.find(Enum.reverse(last.entries), &(&1.type == :tool_result)).payload
   end
@@ -209,17 +197,24 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   test "loaded implementation changes invalidate approval before execution", ctx do
+    module = dynamic_echo()
+    assert_fresh_approval(ctx, module, start(ctx, tools: [module]))
+  end
+
+  defp dynamic_echo do
     module = Module.concat(__MODULE__, "Dynamic#{System.unique_integer([:positive])}")
     compile_echo(module, "old implementation")
+    on_exit(fn -> unload(module) end)
+    module
+  end
 
-    on_exit(fn ->
-      :code.purge(module)
-      :code.delete(module)
-    end)
-
-    {session, provider, request} = start(ctx, tools: [module])
+  defp unload(module) do
     :code.purge(module)
     :code.delete(module)
+  end
+
+  defp assert_fresh_approval(ctx, module, {session, provider, request}) do
+    unload(module)
     compile_echo(module, "new implementation")
     assert :ok = Session.resolve_approval(session, request, :allow_once, attestation: ctx.token)
     result = finish(session, provider)
@@ -294,15 +289,9 @@ defmodule Lemieux.ScopedApprovalTest do
   end
 
   test "nested calls bind the inner executor rather than inheriting an outer approval", ctx do
-    module = Module.concat(__MODULE__, "Nested#{System.unique_integer([:positive])}")
-    compile_echo(module, "old child")
+    module = dynamic_echo()
 
-    on_exit(fn ->
-      :code.purge(module)
-      :code.delete(module)
-    end)
-
-    {session, provider, request} =
+    pending =
       start(ctx,
         tools: [%Wrapper{child: module}],
         pending_call_id: "inner",
@@ -315,13 +304,6 @@ defmodule Lemieux.ScopedApprovalTest do
         ]
       )
 
-    :code.purge(module)
-    :code.delete(module)
-    compile_echo(module, "new child")
-    assert :ok = Session.resolve_approval(session, request, :allow_once, attestation: ctx.token)
-    result = finish(session, provider)
-    assert result["error"]
-    assert result["output"] =~ "fresh approval"
-    refute result["output"] =~ "new child"
+    assert_fresh_approval(ctx, module, pending)
   end
 end

@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 
-from release import ReleaseError, TARGETS, require, sha256, verify_inventory
+from release import CANDIDATE_FILES, ReleaseError, TARGETS, require, sha256, verify_inventory
 
 
 WORKFLOW = ".github/workflows/release.yml"
@@ -28,12 +28,8 @@ def candidate_identity(directory, previous):
     require(bool(previous), "Promotion requires an exact previous stable release")
     checksums = verify_inventory(directory)
     version = Path("VERSION").read_text().strip()
-    required = {*(f"lmx_{target}.tar.gz" for target in TARGETS),
-                *(f"upgrade-report-{target}.json" for target in TARGETS),
-                "LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh",
-                "upgrade-plan.exs", "update.json"}
-    require(set(checksums) == required, "Unexpected promotion inventory")
-    require({entry.name for entry in directory.iterdir()} == required | {"SHA256SUMS"},
+    require(set(checksums) == CANDIDATE_FILES, "Unexpected promotion inventory")
+    require({entry.name for entry in directory.iterdir()} == CANDIDATE_FILES | {"SHA256SUMS"},
             "Promotion requires the original unsigned candidate")
     manifest = json.loads((directory / "update.json").read_text())
     require(manifest["version"] == version and set(manifest["targets"]) == set(TARGETS),

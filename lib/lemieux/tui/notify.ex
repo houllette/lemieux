@@ -1,13 +1,9 @@
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Notify do
     @moduledoc """
-    Telling a person who looked away that the screen wants them.
-
-    Two moments earn it: a turn that ran long enough for somebody to switch
-    windows has finished, and a turn is waiting on them — an approval or a
-    question. `Lemieux.Terminal.notify/2` does the telling (OSC 9 and the
-    bell); this decides when, so a quick answer does not buzz the desktop
-    and a notification never fires for a turn somebody watched finish.
+    Desktop notifications for turns that end after at least 15 seconds,
+    approvals or questions awaiting input, and incoming external results.
+    The default transport is `Lemieux.Terminal.notify/2` (OSC 9 and the bell).
 
     On by default; the host's `:notifications` turns it off for good, and
     `alt-n` for the sitting.

@@ -4,6 +4,7 @@ defmodule Lemieux.A2A.CapabilitiesTest do
   alias Lemieux.A2A.{Card, GRPC, Handler, JSONRPC, Message, Push, REST, Server}
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.A2AFixture
 
   @moduletag :tmp_dir
   @target "https://hooks.example.org/v1"
@@ -20,20 +21,12 @@ defmodule Lemieux.A2A.CapabilitiesTest do
   }
 
   defp mount(dir, extra, script \\ [Scripted.complete("answer")]) do
-    name = :"a2a_cap_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: name})
-
     opts = [
-      supervisor: name,
-      server_name: nil,
-      provider: Scripted.new(script),
-      model: "test:model",
       store: JSONL.new(Path.join(dir, "private")),
-      cwd: dir,
       task_directory: Path.join(dir, "journal")
     ]
 
-    pid = start_supervised!({Server, Keyword.merge(opts, extra)})
+    pid = A2AFixture.mount(dir, Scripted.new(script), Keyword.merge(opts, extra))
     [server: pid, principal: "alice", version: "1.0"]
   end
 
@@ -220,7 +213,11 @@ defmodule Lemieux.A2A.CapabilitiesTest do
     assert public["authentication"] == %{"scheme" => "Bearer"}
     refute Map.has_key?(public, "token")
     assert call(opts, @get, params)["result"] == public
-    assert call(opts, @create, Map.delete(config, "id"))["result"]["id"] != "notify"
+
+    assert %{"result" => %{"id" => generated_id} = generated} =
+             call(opts, @create, Map.delete(config, "id"))
+
+    assert is_binary(generated_id) and generated_id not in ["", "notify"]
 
     for op <- [@get, @list, @delete, @create] do
       assert call(Keyword.put(opts, :principal, "bob"), op, config)["error"]["code"] == -32_001
@@ -233,10 +230,11 @@ defmodule Lemieux.A2A.CapabilitiesTest do
     assert %{"configs" => [two], "nextPageToken" => ""} =
              call(opts, @list, Map.put(list, "pageToken", token))["result"]
 
-    assert one["id"] != two["id"]
+    assert Enum.sort([one["id"], two["id"]]) == Enum.sort(["notify", generated_id])
     assert call(opts, @delete, params)["result"] == %{}
     assert call(opts, @delete, params)["result"] == %{}
     assert call(opts, @get, params)["error"]["code"] == -32_001
+    assert call(opts, @get, %{params | "id" => generated_id})["result"] == generated
     refute File.read!(Path.join(dir, "journal/tasks.json")) =~ "test-only"
   end
 
@@ -256,6 +254,7 @@ defmodule Lemieux.A2A.CapabilitiesTest do
                     %{"task" => %{"id" => ^id, "status" => %{"state" => "TASK_STATE_WORKING"}}}}
 
     assert headers["authorization"] == "Bearer test-only-credential"
+    assert headers["x-a2a-notification-token"] == "test-only-token"
     assert headers["content-type"] == "application/a2a+json"
 
     assert_receive {:delivered, ^headers,
@@ -265,6 +264,14 @@ defmodule Lemieux.A2A.CapabilitiesTest do
     config = Map.put(@config, "taskId", id)
     assert {:ok, ^payload} = Push.verify(config, headers, payload)
     assert {:error, _} = Push.verify(config, %{}, payload)
+
+    for bad_headers <- [
+          Map.delete(headers, "x-a2a-notification-token"),
+          Map.put(headers, "x-a2a-notification-token", "wrong-only-token"),
+          Map.delete(headers, "authorization")
+        ] do
+      assert {:error, _} = Push.verify(config, bad_headers, payload)
+    end
 
     assert {:error, _} =
              Push.verify(config, headers, Map.put(payload, "message", Message.agent("bad")))
@@ -290,6 +297,7 @@ defmodule Lemieux.A2A.CapabilitiesTest do
 
     assert %{"result" => %{"task" => %{"id" => id} = task}} = call(opts, :send_message, params)
     assert_receive {:delivered, headers, %{"task" => ^task} = event}
+    assert headers["x-a2a-notification-token"] == config["token"]
     assert {:ok, ^event} = Push.verify(Map.put(config, "taskId", id), headers, event)
     assert %{"result" => %{"task" => ^task}} = call(opts, :send_message, params)
 
@@ -305,8 +313,15 @@ defmodule Lemieux.A2A.CapabilitiesTest do
     assert %{"result" => %{"task" => %{"id" => id} = task}} =
              call(opts, :send_message, %{"message" => Message.new("go")})
 
-    assert %{"result" => %{"taskId" => ^id}} = call(opts, @create, Map.put(@config, "taskId", id))
-    assert_receive {:delivered, _, %{"task" => ^task}}
+    config = @config |> Map.delete("authentication") |> Map.put("taskId", id)
+    assert %{"result" => %{"taskId" => ^id}} = call(opts, @create, config)
+    assert_receive {:delivered, headers, %{"task" => ^task} = payload}
+    assert headers["x-a2a-notification-token"] == "test-only-token"
+    refute Map.has_key?(headers, "authorization")
+    assert {:ok, ^payload} = Push.verify(config, headers, payload)
+
+    assert {:error, _} =
+             Push.verify(config, Map.delete(headers, "x-a2a-notification-token"), payload)
   end
 
   test "a blocked delivery stops on config deletion and on owner exit", %{tmp_dir: dir} do

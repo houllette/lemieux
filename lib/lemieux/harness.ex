@@ -178,10 +178,8 @@ defmodule Lemieux.Harness do
           applied: [applied()]
         }
 
-  # The session's options, in the order `Lemieux.Session.start_link/1`
-  # documents them. `session_options/1` walks this list, so a field added here
-  # without a session option of the same name would be passed to a session
-  # that ignores it; keep the two in step.
+  # Session options are forwarded by name. A field without a matching option
+  # would be silently ignored by the session.
   @session_fields ~w(system tools host_tools disabled_tools tool_profile hooks compaction messages
                      guard environment contributions mcp_servers mcp_transports mcp_auth
                      mcp_stdio_launcher mcp_grace_ms provider_retry max_turns max_cost_usd
@@ -230,7 +228,7 @@ defmodule Lemieux.Harness do
   @spec new(fields :: keyword()) :: t()
   def new(fields \\ []) when is_list(fields), do: struct!(__MODULE__, fields)
 
-  @doc "The fields that are session options, in the session's own order."
+  @doc "The fields forwarded to a session, in the order used by `session_options/1`."
   @spec session_fields() :: [atom()]
   def session_fields, do: @session_fields
 
@@ -420,7 +418,8 @@ defmodule Lemieux.Harness do
 
     entry = %{
       "module" => inspect(module),
-      "digest" => module |> module_digest() |> Base.encode16(case: :lower),
+      # The compiler digest tracks code changes across builds of the extension.
+      "digest" => Base.encode16(module.module_info(:md5), case: :lower),
       "options" => described,
       "changes" => changes,
       "tool_ownership" => ownership,
@@ -449,11 +448,6 @@ defmodule Lemieux.Harness do
       if original[name] != digest, do: [%{"name" => name, "digest" => digest}], else: []
     end)
   end
-
-  # The md5 the compiler writes into the beam: two builds of the same source
-  # share it, and any change to the module's code changes it, which is the
-  # property a provenance record wants from a code digest.
-  defp module_digest(module), do: module.module_info(:md5)
 
   defp describe(module, state) do
     if function_exported?(module, :describe, 1) do

@@ -280,7 +280,7 @@ defmodule Lemieux.Learning.Proposer do
     started = System.monotonic_time(:millisecond)
 
     with {:ok, parent_ref, parent_bytes} <- parent(plan, context),
-         {:ok, parent_map} <- decode_profile(parent_bytes) do
+         {:ok, parent_map} <- Contract.decode(parent_bytes, :parent_not_json) do
       operator = Map.get(context, :operator, "clonal")
 
       if operator == "seed" do
@@ -571,11 +571,8 @@ defmodule Lemieux.Learning.Proposer do
   end
 
   defp profile_validation(plan, parent_map, profile, bytes, operator) do
-    with :ok <- Profile.validate(profile),
-         {:ok, detail} <- Surface.validate(plan, parent_map, profile, bytes, operator) do
-      {:ok, detail}
-    else
-      {:error, reason} -> {:error, reason}
+    with :ok <- Profile.validate(profile) do
+      Surface.validate(plan, parent_map, profile, bytes, operator)
     end
   end
 
@@ -737,9 +734,8 @@ defmodule Lemieux.Learning.Proposer do
       input = %{prompt: prompt, cwd: cwd, timeout_ms: Keyword.get(options, :timeout_ms)}
 
       case AgentSession.run(input, agent_options) do
-        {:ok, observation} -> {:ok, observation}
         {:error, _reason, observation} when is_map(observation) -> {:ok, observation}
-        {:error, reason} -> {:error, reason}
+        result -> result
       end
     end
   end
@@ -782,13 +778,6 @@ defmodule Lemieux.Learning.Proposer do
     case Map.fetch(artifacts, digest) do
       {:ok, bytes} -> {:ok, ref, bytes}
       :error -> {:error, {:parent_content_missing, digest}}
-    end
-  end
-
-  defp decode_profile(bytes) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _invalid -> {:error, :parent_not_json}
     end
   end
 

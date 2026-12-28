@@ -10,6 +10,7 @@ defmodule Lemieux.Conversation.Command.Attach do
 
   @behaviour Lemieux.Conversation.Command
 
+  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Eval
   alias Lemieux.Eval.Attach
@@ -25,12 +26,7 @@ defmodule Lemieux.Conversation.Command.Attach do
   end
 
   @impl Lemieux.Conversation.Command
-  def parse(target, _conversation) do
-    case String.trim(target) do
-      "" -> [{:attach, nil}]
-      target -> [{:attach, target}]
-    end
-  end
+  def parse(target, _conversation), do: Command.argued(target, {:attach, nil}, :attach)
 
   @impl Lemieux.Conversation.Command
   def perform(acc, host, {:attach, nil}), do: Dispatch.say(acc, host, Attach.offer())

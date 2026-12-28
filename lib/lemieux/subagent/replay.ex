@@ -68,40 +68,42 @@ defmodule Lemieux.Subagent.Replay do
     children =
       Enum.map(spawns, fn spawn ->
         child_id = spawn.payload["child_id"]
+        {status, result} = replay_child(store, child_id, child_results[child_id])
 
         %{
           id: child_id,
           definition_id: spawn.payload["definition_id"],
           definition_digest: spawn.payload["definition_digest"],
-          status: replay_status(store, child_id, child_results[child_id]),
-          result: decode_child(child_results[child_id]),
+          status: status,
+          result: result,
           transcript_id: child_id,
           spawn_entry_id: spawn.id
         }
       end)
 
+    {status, result} = replay_aggregate(group_result, children)
+
     %{
       id: group_id,
       first_seq: spawns |> List.first() |> Map.fetch!(:seq),
-      status: replay_group_status(group_result, children),
-      result: decode_group(group_result),
+      status: status,
+      result: result,
       children: children
     }
   end
 
-  defp replay_status(_store, _child_id, payload) when is_map(payload) do
-    case Result.from_map(payload) do
-      {:ok, result} -> result.status
-      {:error, _reason} -> :invalid_result
-    end
-  end
+  defp replay_child(_store, _child_id, payload) when is_map(payload),
+    do: decoded(Result.from_map(payload))
 
-  defp replay_status(store, child_id, nil) do
-    case Store.read(store, child_id) do
-      {:ok, entries} -> if(terminal_child?(entries), do: :unreconciled, else: :incomplete)
-      {:error, :not_found} -> :incomplete
-      {:error, _reason} -> :unavailable
-    end
+  defp replay_child(store, child_id, nil) do
+    status =
+      case Store.read(store, child_id) do
+        {:ok, entries} -> if(terminal_child?(entries), do: :unreconciled, else: :incomplete)
+        {:error, :not_found} -> :incomplete
+        {:error, _reason} -> :unavailable
+      end
+
+    {status, nil}
   end
 
   defp terminal_child?(entries) do
@@ -123,38 +125,14 @@ defmodule Lemieux.Subagent.Replay do
 
   defp terminal_entry?(_entry), do: false
 
-  defp replay_group_status(%{} = entry, _children) do
-    case GroupResult.from_map(entry.payload) do
-      {:ok, result} -> result.status
-      {:error, _reason} -> :invalid_result
-    end
-  end
+  defp replay_aggregate(%{} = entry, _children), do: decoded(GroupResult.from_map(entry.payload))
 
-  defp replay_group_status(nil, children) do
+  defp replay_aggregate(nil, children) do
     if Enum.all?(children, &(&1.status not in [:incomplete, :unreconciled])),
-      do: :unreconciled,
-      else: :incomplete
+      do: {:unreconciled, nil},
+      else: {:incomplete, nil}
   end
 
-  defp decode_child(nil), do: nil
-
-  defp decode_child(payload),
-    do:
-      case(Result.from_map(payload),
-        do: (
-          {:ok, result} -> result
-          _ -> nil
-        )
-      )
-
-  defp decode_group(nil), do: nil
-
-  defp decode_group(entry),
-    do:
-      case(GroupResult.from_map(entry.payload),
-        do: (
-          {:ok, result} -> result
-          _ -> nil
-        )
-      )
+  defp decoded({:ok, result}), do: {result.status, result}
+  defp decoded({:error, _reason}), do: {:invalid_result, nil}
 end

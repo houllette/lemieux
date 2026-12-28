@@ -91,6 +91,8 @@ defmodule Lemieux.Ixway.Receipt do
     :exit, _reason -> {:error, :unavailable}
   end
 
+  # HTTP exceptions can include the request. Keep their credentials out of
+  # logs and of any error returned to callers.
   defp safe_lookup(connection, id, url, token) do
     lookup(connection, id, url, token)
   rescue
@@ -143,18 +145,7 @@ defmodule Lemieux.Ixway.Receipt do
       receive_timeout: @timeout_ms
     ]
 
-    # HTTP failures can include the request in their exception data. Translate
-    # them here without logging or forwarding either credential.
-    response =
-      try do
-        Req.get(options)
-      rescue
-        _error -> {:error, :unavailable}
-      catch
-        :exit, _reason -> {:error, :unavailable}
-      end
-
-    handle_response(response, connection, path, token, remaining)
+    handle_response(Req.get(options), connection, path, token, remaining)
   end
 
   defp handle_response(
@@ -298,10 +289,8 @@ defmodule Lemieux.Ixway.Receipt do
 
   defp safe_source?(_value), do: false
 
-  defp optional_label(nil), do: nil
   defp optional_label(value), do: if(safe_label?(value), do: value)
 
-  defp optional_source(nil), do: nil
   defp optional_source(value), do: if(safe_source?(value), do: value)
 
   defp unknown(reason) do

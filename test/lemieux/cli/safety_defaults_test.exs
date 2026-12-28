@@ -19,8 +19,7 @@ defmodule Lemieux.CLI.SafetyDefaultsTest do
   end
 
   test "without a sandbox unattended commands are refused", %{tmp_dir: dir} do
-    runtime = :"safe_cli_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     assert {:ok, options} = Options.parse(["--config", "none", "--no-sandbox", "--no-delegate"])
 
     provider =

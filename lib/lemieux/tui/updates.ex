@@ -335,7 +335,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
           )
         )
 
-      state = put_in(state.status.update.phase, :restart)
       state = schedule(state)
       if restart_automatically?(state), do: restart(state), else: state
     end
@@ -501,7 +500,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       put_in(state.status.update, %{
         update
         | phase: if(update.installed, do: :restart, else: :idle),
-          task: nil,
           pending: nil,
           requested?: false
       })

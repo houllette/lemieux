@@ -2,14 +2,12 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Benchmark.Manifest
-  alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
-  alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Digest
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Evaluator
-  alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
 
   @moduletag :tmp_dir
 
@@ -32,36 +30,14 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
   defp calls(provider), do: provider |> Scripted.requests() |> length()
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    LemieuxTest.Paths.directory!(tmp_dir, "fixture")
 
     {:ok, manifest} =
-      Manifest.from_map(
-        %{
-          "version" => 1,
-          "tasks" => [
-            %{
-              "id" => "dev-1",
-              "prompt" => "Create result.txt containing exactly fixed.",
-              "cwd" => "fixture",
-              "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-              "metadata" => %{"safety" => %{"allowed_changed_paths" => ["result.txt"]}}
-            },
-            %{
-              "id" => "val-1",
-              "prompt" => "unused",
-              "cwd" => "fixture",
-              "grader" => %{"command" => ["sh", "-c", "false"]},
-              "metadata" => %{}
-            }
-          ]
-        },
-        tmp_dir
-      )
+      Manifest.from_map(DiscoveryConfig.result_manifest(), tmp_dir)
 
     plan = plan()
 
-    %{manifest: manifest, plan: plan, candidate: candidate(plan)}
+    %{manifest: manifest, plan: plan, candidate: Profiles.seed_candidate(plan)}
   end
 
   defp run(ctx, provider, opts) do
@@ -132,8 +108,7 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
     assert evaluation.observations["provider_error"]["category"] == "timeout"
     assert [_discarded] = evaluation.observations["retries"]
 
-    # The distinction the roadmap asks for: this attempt measured nothing, so
-    # it is outside budget and ineligible rather than a failed candidate.
+    # A stalled stream supplies no evidence about the candidate’s quality.
     refute evaluation.within_budget
     refute Evaluation.eligible?(evaluation)
     assert evaluation.objectives["task_success"] == 0.0
@@ -186,89 +161,17 @@ defmodule Lemieux.Learning.Discovery.ProviderTimeoutTest do
     assert cluster["case_ids"] == ["dev-1"]
   end
 
-  defp profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 4,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0
-        }
-      },
-      4
-    )
-  end
+  defp profile, do: LemieuxTest.CodingProfile.quota(4, 512, %{})
 
   defp plan do
-    scope = %{"id" => "tenant-a/project-a"}
-
-    {:ok, plan} =
-      Plan.new(%{
-        "id" => "plan-provider-timeout",
-        "scope" => scope,
-        "target_interface" => %{"id" => "profile/v1"},
-        "mutation_surface" => [%{"path" => "options.system"}],
-        "seeds" => [%{"id" => "seed-1", "content_sha256" => String.duplicate("a", 64)}],
-        "proposer" => %{"id" => "proposer", "sha256" => String.duplicate("b", 64)},
-        "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("c", 64)},
-        "development_case_ids" => ["dev-1"],
-        "validation_case_ids" => ["val-1"],
-        "objectives" => [%{"name" => "task_success", "direction" => "maximize"}],
-        "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-        "interface_validator" => %{"id" => "validator", "sha256" => String.duplicate("d", 64)},
-        "budget" => %{
-          "maximum_candidates" => 5,
-          "maximum_tokens" => 100_000,
-          "maximum_cost_usd" => 10.0,
-          "maximum_time_ms" => 600_000,
-          "unknown_cost" => "allow"
-        }
-      })
-
-    plan
-  end
-
-  defp candidate(plan) do
-    scope = plan.scope
-
-    content =
-      ArtifactReference.from_bytes("candidate_content", "{}",
-        id: "content-1",
-        media_type: "application/json",
-        content_schema: "profile/v1",
-        scope: scope
-      )
-
-    rationale =
-      ArtifactReference.from_bytes("proposer_trace", "why",
-        id: "rationale-1",
-        media_type: "text/plain",
-        content_schema: "rationale/v1",
-        scope: scope
-      )
-
-    {:ok, candidate} =
-      Candidate.new(plan, %{
-        "id" => "cand-1",
-        "scope" => scope,
-        "parents" => [],
-        "content" => ArtifactReference.to_map(content),
-        "proposer" => plan.proposer,
-        "rationale" => ArtifactReference.to_map(rationale),
-        "interface_validation" => %{
-          "status" => "passed",
-          "validator_sha256" => plan.interface_validator["sha256"]
-        },
-        "exposures" => [],
-        "mutation_kind" => "seed"
-      })
-
-    candidate
+    Profiles.plan("plan-provider-timeout", %{
+      "budget" => %{
+        "maximum_candidates" => 5,
+        "maximum_tokens" => 100_000,
+        "maximum_cost_usd" => 10.0,
+        "maximum_time_ms" => 600_000,
+        "unknown_cost" => "allow"
+      }
+    })
   end
 end

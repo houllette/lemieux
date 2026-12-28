@@ -62,12 +62,11 @@ defmodule Lemieux.Extensions.Knowledge do
         opts[:timeout_ms] in 1..10_000
 
   @impl true
-  def describe(config),
-    do:
-      Map.new([:retrieval, :max_results, :max_bytes, :timeout_ms], fn key ->
-        value = Map.fetch!(config, key)
-        {Atom.to_string(key), if(is_atom(value), do: Atom.to_string(value), else: value)}
-      end)
+  def describe(config) do
+    ~w(retrieval max_results max_bytes timeout_ms)a
+    |> Map.new(&{&1, Map.fetch!(config, &1)})
+    |> Contract.json()
+  end
 
   @impl true
   def apply(harness, config) do
@@ -94,12 +93,7 @@ defmodule Lemieux.Extensions.Knowledge do
   """
   @spec call(tool :: struct(), args :: map(), context :: map()) :: {:ok, map()} | {:error, atom()}
   def call(%Tool{} = tool, args, ctx) do
-    case Worker.run(fn -> Reader.perform(tool, args, ctx) end, tool.config.timeout_ms) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
-      {:ok, outcome} -> outcome
-      {:error, :timeout} -> {:error, :timeout}
-      _ -> {:error, :unavailable}
-    end
+    Worker.bounded(fn -> Reader.perform(tool, args, ctx) end, tool.config.timeout_ms)
   end
 
   defp prepare(request, ctx, config) do

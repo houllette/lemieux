@@ -2,16 +2,21 @@ defmodule Lemieux.CLI.MCPAddTest do
   use ExUnit.Case, async: true
   import ExUnit.CaptureIO
   alias Lemieux.CLI
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
     root = Path.join(dir, "repo with spaces")
-    cwd = Path.join(root, "nested")
     File.mkdir_p!(Path.join(root, ".git"))
-    File.mkdir_p!(cwd)
-    config = Path.join(dir, "personal.json")
-    File.write!(config, JSON.encode!(%{"version" => 1, "model" => "test:model"}))
-    File.chmod!(config, 0o600)
+    cwd = Paths.directory!(root, "nested")
+
+    config =
+      Paths.private_file!(
+        dir,
+        "personal.json",
+        JSON.encode!(%{"version" => 1, "model" => "test:model"})
+      )
+
     %{root: root, cwd: cwd, config: config}
   end
 
@@ -86,8 +91,7 @@ defmodule Lemieux.CLI.MCPAddTest do
   end
 
   test "server arguments after -- cannot redirect a local save", ctx do
-    server = Path.join(ctx.tmp_dir, "server")
-    File.mkdir_p!(Path.join(server, ".git"))
+    server = Paths.git_root!(ctx.tmp_dir, "server")
 
     for {name, args} <- [
           {"long", ["--cwd", server, "--stdio"]},

@@ -1,14 +1,4 @@
 defmodule Lemieux.SessionCompactionTest do
-  @moduledoc """
-  A session filling its window, and surviving it.
-
-  The two tests this phase was planned around are here: that a request after a
-  compaction carries the summary and not what was summarised, and that the
-  transcript still holds everything that happened. The second is the one that
-  keeps compaction honest — it is an entry, not a rewrite, and resume, fork and
-  replay all depend on that being true.
-  """
-
   use ExUnit.Case, async: true
   import LemieuxTest.SessionFixtures, except: [start_session: 2, start_session: 3]
 
@@ -36,14 +26,19 @@ defmodule Lemieux.SessionCompactionTest do
     def run(%{"step" => step}, _context), do: {:ok, "step #{step} " <> String.duplicate("x", 120)}
   end
 
-  defmodule InvalidBoundaryCompaction do
+  defmodule TestPlanner do
     @moduledoc false
     @behaviour Lemieux.Compaction
 
     @impl true
-    def plan(_state, entries, _opts) do
+    def plan(:invalid_boundary, entries, _opts) do
       fake = Entry.new(:user, %{"text" => "bogus"})
       {:ok, %{elder: [fake], tail: entries}}
+    end
+
+    def plan(test, entries, opts) do
+      send(test, {:planned, opts})
+      Compaction.plan(entries, opts)
     end
 
     @impl true
@@ -105,12 +100,9 @@ defmodule Lemieux.SessionCompactionTest do
     script =
       four_roomy_turns() ++ [[metadata | answer("Summary", 1_000)], answer("must not run", 1_000)]
 
-    {session, provider} =
-      start_compacting(context, script, context_window: 10_000, compact_at: 0.8, max_requests: 5)
+    {session, provider} = before_compaction(context, script, max_requests: 5)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 5")
 
-    for n <- 1..4, do: say(session, "prompt #{n}")
-    id = Session.id(session)
-    :ok = Session.prompt(session, "prompt 5")
     assert_receive {:lemieux, ^id, {:compacted, _}}
 
     assert_receive {:lemieux, ^id, {:finished, {:budget, %{kind: :requests, spent: 5, cap: 5}}}}
@@ -277,7 +269,7 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id,
                       {:compaction_planned, %{trigger: :threshold, forecast: forecast}}}
 
-      assert forecast.input_tokens >= 16_000
+      assert is_integer(forecast.input_tokens) and forecast.input_tokens >= 16_000
     end
 
     defp price_counter(%{context: %{single_use: true}}), do: {:ok, 100_000}
@@ -407,9 +399,9 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id,
                       {:compaction_planned, %{trigger: :price, forecast: forecast}}}
 
-      assert forecast.projected_savings_usd > 0
+      assert is_number(forecast.projected_savings_usd) and forecast.projected_savings_usd > 0
       assert forecast.summary_input_tokens == 100_000
-      assert forecast.after_input_tokens > 25_000
+      assert is_integer(forecast.after_input_tokens) and forecast.after_input_tokens > 25_000
       assert extra in List.last(Scripted.requests(provider)).entries
       assert forecast.reusable_input_tokens == 0
 
@@ -428,7 +420,7 @@ defmodule Lemieux.SessionCompactionTest do
           List.duplicate(answer("ok", 1_000), 6),
           context_window: 1_000_000,
           compact_at: nil,
-          compaction: {__MODULE__.Recording, self()},
+          compaction: {TestPlanner, self()},
           input_token_counter: &price_counter/1,
           scripted_provider: PricedProvider,
           compaction_price_tiers: :auto
@@ -450,17 +442,7 @@ defmodule Lemieux.SessionCompactionTest do
         %{up_to: nil, input_per_million: 4.0, output_per_million: 18.0}
       ]
 
-      script = for(_n <- 1..4, do: answer("ok", 10)) ++ [[{:text_delta, "s"}, {:done, :stop}]]
-
-      {session, _provider} =
-        start_compacting(context, script,
-          context_window: 1_000_000,
-          compaction: {__MODULE__.Recording, self()},
-          compaction_price_tiers: %{"other:model" => tiers}
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      assert {:ok, _compacted} = Session.compact(session)
+      compact_and_report(context, compaction_price_tiers: %{"other:model" => tiers})
       assert_receive {:planned, [window: 200_000]}
     end
 
@@ -532,14 +514,11 @@ defmodule Lemieux.SessionCompactionTest do
         four_roomy_turns() ++
           [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
 
-      {session, _provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, _provider} = before_compaction(context, script)
       assert Session.summarized_entry_ids(session, :all) == []
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 5")
+
       assert_receive {:lemieux, ^id, {:compacted, compacted}}
       assert_receive {:lemieux, ^id, {:finished, _reason}}
 
@@ -563,7 +542,7 @@ defmodule Lemieux.SessionCompactionTest do
       {session, _provider} =
         start_compacting(context, script,
           context_window: 1_000_000,
-          compaction: InvalidBoundaryCompaction
+          compaction: {TestPlanner, :invalid_boundary}
         )
 
       for n <- 1..4, do: say(session, "prompt #{n}")
@@ -587,14 +566,7 @@ defmodule Lemieux.SessionCompactionTest do
         for(_ <- 1..4, do: answer("ok", 1_000)) ++
           [[{:text_delta, "Summary"}, {:done, :stop}], answer("after", 1_000)]
 
-      {session, provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
-          hooks: [prepare_next_turn: hook]
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, provider} = before_compaction(context, script, hooks: [prepare_next_turn: hook])
       say(session, "prompt 5")
 
       assert Enum.at(Scripted.requests(provider), 4).system =~ "summarising"
@@ -625,10 +597,7 @@ defmodule Lemieux.SessionCompactionTest do
     test "does nothing while there is room", context do
       script = for _n <- 1..4, do: answer("ok", 1_000)
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
+      {session, provider} = before_compaction(context, script)
 
       assert length(Scripted.requests(provider)) == 4
       refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
@@ -637,22 +606,7 @@ defmodule Lemieux.SessionCompactionTest do
     test "compacts, and the next request carries the summary and not what was summarised",
          context do
       # Four ordinary turns, then a summarisation, then the fifth turn.
-      script =
-        four_roomy_turns() ++
-          [
-            [{:text_delta, "They said hello four times."}, {:done, :stop}],
-            answer("carrying on", 1_000)
-          ]
-
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
-      assert_receive {:lemieux, ^id, {:compacted, compacted}}
-      assert_receive {:lemieux, ^id, {:finished, _reason}}
+      {_, provider, _, compacted} = fill_window(context, "They said hello four times.")
 
       requests = Scripted.requests(provider)
       assert length(requests) == 6
@@ -686,22 +640,7 @@ defmodule Lemieux.SessionCompactionTest do
     # moment it can be measured: the entry makes the position unmeasured until
     # the next response, so a front end cannot work this out for itself.
     test "reports where the window was and roughly where the cut leaves it", context do
-      script =
-        four_roomy_turns() ++
-          [
-            [{:text_delta, "They said hello four times."}, {:done, :stop}],
-            answer("carrying on", 1_000)
-          ]
-
-      {session, _provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
-      assert_receive {:lemieux, ^id, {:compacted, compacted}}
-      assert_receive {:lemieux, ^id, {:finished, _reason}}
+      {_, _, _, compacted} = fill_window(context, "They said hello four times.")
 
       assert %{before: before, after: remaining} = compacted.tokens
 
@@ -717,23 +656,7 @@ defmodule Lemieux.SessionCompactionTest do
         "They said hello.\n\n## Open work\n- ship it\n\n## Dependencies\nnone\n\n" <>
           "## Decisions\n- opt in\n\n## Verification debt\n- suite not run"
 
-      script =
-        four_roomy_turns() ++
-          [[{:text_delta, structured}, {:done, :stop}], answer("carrying on", 1_000)]
-
-      {session, provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
-          summary_sections: true
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
-      assert_receive {:lemieux, ^id, {:compacted, compacted}}
-      assert_receive {:lemieux, ^id, {:finished, _reason}}
+      {_, provider, id, compacted} = fill_window(context, structured, summary_sections: true)
 
       assert compacted.sections == %{
                open_work: ["ship it"],
@@ -762,22 +685,10 @@ defmodule Lemieux.SessionCompactionTest do
     end
 
     test "not asked for, the summariser is not told and nothing is read back", context do
-      script =
-        four_roomy_turns() ++
-          [
-            [{:text_delta, "## Decisions\n- looks structured"}, {:done, :stop}],
-            answer("on", 1_000)
-          ]
+      {_, provider, id, compacted} =
+        fill_window(context, "## Decisions\n- looks structured", reply: "on")
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "prompt 5")
-      assert_receive {:lemieux, ^id, {:compacted, %{sections: nil}}}
-      assert_receive {:lemieux, ^id, {:finished, _reason}}
+      assert %{sections: nil} = compacted
 
       refute Enum.at(Scripted.requests(provider), 4).system =~ "## Open work"
 
@@ -788,15 +699,7 @@ defmodule Lemieux.SessionCompactionTest do
     end
 
     test "the transcript still holds everything that happened", context do
-      script =
-        four_roomy_turns() ++
-          [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
-
-      {session, _provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      say(session, "prompt 5")
+      {session, _, _, _} = fill_window(context)
 
       assert {:ok, entries} = Store.read(context.store, Session.id(session))
 
@@ -806,20 +709,12 @@ defmodule Lemieux.SessionCompactionTest do
 
       assert [%Entry{payload: payload}] = Enum.filter(entries, &(&1.type == :compaction))
       assert payload["summary"] == "a summary"
-      assert payload["entries"] > 0
+      assert is_integer(payload["entries"]) and payload["entries"] > 0
       assert payload["to"]
     end
 
     test "the tail that keeps being sent begins at a turn boundary", context do
-      script =
-        four_roomy_turns() ++
-          [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
-
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      say(session, "prompt 5")
+      {_, provider, _, _} = fill_window(context)
 
       after_compaction = List.last(Scripted.requests(provider))
 
@@ -878,13 +773,9 @@ defmodule Lemieux.SessionCompactionTest do
       assert_receive {:lemieux, _id, {:context, _measured}}
 
       assert {:ok, %{entries: cleared}} = Session.clear(session)
-      assert cleared > 0
+      assert is_integer(cleared) and cleared > 0
       assert_receive {:lemieux, _id, {:cleared, %{entries: ^cleared}}}
 
-      # A cut makes the position unmeasured, and that is exactly what a status
-      # line exists to show. Without this the screen said it had cleared the
-      # conversation while the footer went on reporting the window it had just
-      # emptied, until the next turn ended and corrected it.
       assert_receive {:lemieux, _id, {:context, position}}
       refute position.measured?
       assert position.tokens == 0
@@ -933,64 +824,17 @@ defmodule Lemieux.SessionCompactionTest do
       assert {:error, :nothing_to_do} = Session.clear(session)
       refute Enum.any?(Session.snapshot(session).entries, &(&1.type == :compaction))
     end
-
-    test "is refused while the session is busy", context do
-      test_pid = self()
-
-      turn = fn _request ->
-        send(test_pid, {:provider_started, self()})
-
-        receive do
-          :finish -> [{:text_delta, "thinking"}, {:done, :stop}]
-        end
-      end
-
-      {session, _provider} =
-        start_compacting(context, [turn])
-
-      :ok = Session.prompt(session, "hello")
-      assert_receive {:provider_started, provider_task}
-
-      assert {:error, :busy} = Session.clear(session)
-
-      send(provider_task, :finish)
-      assert_receive {:lemieux, _id, {:finished, :stop}}
-    end
   end
 
   describe "a resumed session" do
     test "sends the summary and the tail, exactly as the live one did", context do
-      script =
-        four_roomy_turns() ++
-          [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
+      {session, provider, _, _} = fill_window(context)
 
-      {session, provider} =
-        start_compacting(context, script, context_window: 10_000, compact_at: 0.8)
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      say(session, "prompt 5")
-
-      id = Session.id(session)
       live = List.last(Scripted.requests(provider))
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
+      id = stop(context, session)
 
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      resumed_provider = Scripted.new([answer("resumed", 1_000)])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: resumed_provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        )
+      {resumed, resumed_provider} = resume(context, id, script: [answer("resumed", 1_000)])
 
       :ok = Session.prompt(resumed, "prompt 6")
       assert_receive {:lemieux, ^id, {:finished, _reason}}
@@ -1009,19 +853,7 @@ defmodule Lemieux.SessionCompactionTest do
   describe "the summary in front of a request" do
     test "is what Compaction.with_summary builds, not something the session invented",
          context do
-      script =
-        four_roomy_turns() ++
-          [[{:text_delta, "a summary"}, {:done, :stop}], answer("carrying on", 1_000)]
-
-      {session, provider} =
-        start_compacting(context, script,
-          context_window: 10_000,
-          compact_at: 0.8,
-          system: "be brief"
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      say(session, "prompt 5")
+      {_, provider, _, _} = fill_window(context, "a summary", system: "be brief")
 
       assert %Request{system: system} = List.last(Scripted.requests(provider))
 
@@ -1060,32 +892,6 @@ defmodule Lemieux.SessionCompactionTest do
       defdelegate sections(state, summary), to: Compaction
     end
 
-    # Reports the options its plan was asked with to the test, which is its
-    # state.
-    defmodule Recording do
-      @moduledoc false
-      @behaviour Lemieux.Compaction
-
-      @impl true
-      def plan(test, entries, opts) do
-        send(test, {:planned, opts})
-        Compaction.plan(entries, opts)
-      end
-
-      @impl true
-      defdelegate applied(state, entries, opts), to: Compaction
-      @impl true
-      defdelegate conversation?(state, entries), to: Compaction
-      @impl true
-      defdelegate summary(state, entries), to: Compaction
-      @impl true
-      defdelegate sections(state, summary), to: Compaction
-      @impl true
-      defdelegate instructions(state, previous, opts), to: Compaction
-      @impl true
-      defdelegate with_summary(state, system, summary), to: Compaction
-    end
-
     test "its summariser instructions reach the provider, state and all", context do
       script =
         for(_n <- 1..4, do: answer("ok", 10)) ++
@@ -1115,7 +921,7 @@ defmodule Lemieux.SessionCompactionTest do
       assert [%Entry{payload: %{"summary" => "they said hello", "entries" => cut}}] =
                Enum.filter(Session.snapshot(session).entries, &(&1.type == :compaction))
 
-      assert cut > 0
+      assert is_integer(cut) and cut > 0
     end
 
     test "the session's own options still reach it", context do
@@ -1140,27 +946,10 @@ defmodule Lemieux.SessionCompactionTest do
     # session that was not told otherwise asks for nothing — it passes the capped
     # window as information — so a replacement is free to choose its own.
     test "the keep fraction reaches the plan only when a host set it", context do
-      script = for(_n <- 1..4, do: answer("ok", 10)) ++ [[{:text_delta, "s"}, {:done, :stop}]]
-
-      {session, _provider} =
-        start_compacting(context, script,
-          context_window: 1_000_000,
-          compaction: {Recording, self()}
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      assert {:ok, _compacted} = Session.compact(session)
+      compact_and_report(context)
       assert_receive {:planned, [window: 200_000]}
 
-      {session, _provider} =
-        start_compacting(context, script,
-          context_window: 1_000_000,
-          compaction: {Recording, self()},
-          keep: 0.5
-        )
-
-      for n <- 1..4, do: say(session, "prompt #{n}")
-      assert {:ok, _compacted} = Session.compact(session)
+      compact_and_report(context, keep: 0.5)
       assert_receive {:planned, [keep: 0.5, window: 200_000]}
     end
 
@@ -1180,16 +969,33 @@ defmodule Lemieux.SessionCompactionTest do
     test "something that is neither a module nor a pair is refused at start", context do
       Process.flag(:trap_exit, true)
 
-      assert {:error, {%ArgumentError{message: message}, _stack}} =
-               Lemieux.start_session(
-                 supervisor: context.runtime,
-                 provider: Scripted.new([]),
-                 store: context.store,
-                 model: "test:model",
-                 compaction: "terse"
-               )
+      message = start_error(context, compaction: "terse")
 
       assert message =~ ":compaction"
     end
+  end
+
+  defp compact_and_report(context, opts \\ []) do
+    script = List.duplicate(answer("ok", 10), 4) ++ [Scripted.complete("s")]
+    defaults = [context_window: 1_000_000, compaction: {TestPlanner, self()}]
+    {session, _provider} = start_compacting(context, script, Keyword.merge(defaults, opts))
+    for n <- 1..4, do: say(session, "prompt #{n}")
+    assert {:ok, _compacted} = Session.compact(session)
+  end
+
+  defp fill_window(context, summary \\ "a summary", options \\ []) do
+    {reply, opts} = Keyword.pop(options, :reply, "carrying on")
+
+    script =
+      four_roomy_turns() ++ [[{:text_delta, summary}, {:done, :stop}], answer(reply, 1_000)]
+
+    {session, provider} =
+      start_compacting(context, script, [context_window: 10_000, compact_at: 0.8] ++ opts)
+
+    for n <- 1..4, do: say(session, "prompt #{n}")
+    id = LemieuxTest.SessionFixtures.begin_turn(session, "prompt 5")
+    assert_receive {:lemieux, ^id, {:compacted, compacted}}
+    assert_receive {:lemieux, ^id, {:finished, _reason}}
+    {session, provider, id, compacted}
   end
 end

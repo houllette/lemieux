@@ -44,9 +44,6 @@ defmodule Lemieux.TUI.Processing do
   into the second of them on a narrow terminal.
   """
 
-  # Thirteen columns at the longest, which is where `@max_length` comes from
-  # rather than the other way round: the shipped list has to pass the check a
-  # configured one does.
   @words [
     "Processing",
     "Working",

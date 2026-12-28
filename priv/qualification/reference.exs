@@ -8,6 +8,14 @@ defmodule LemieuxQualificationReference do
   @usage %{"input_tokens" => 2, "output_tokens" => 2}
   @helper "from pathlib import Path\nprint('workspace files:', len(list(Path('.').rglob('*.py'))))\n"
 
+  @spec provider(
+          role :: atom(),
+          fixture :: map(),
+          model :: String.t(),
+          effort :: String.t(),
+          requests :: pos_integer()
+        ) ::
+          Lemieux.Provider.t()
   def provider(:asset_proposer, _fixture, _model, _effort, _requests) do
     Scripted.new([
       fn request ->
@@ -96,8 +104,35 @@ defmodule LemieuxQualificationReference do
   def provider(_role, %{offline_oracle: _} = fixture, _model, _effort, _requests),
     do: Scripted.new(List.duplicate(fn request -> next(request, fixture) end, 16))
 
-  def provider(_role, _fixture, _model, _effort, _requests),
-    do: Scripted.new([Scripted.complete("offline mechanics", usage: @usage)])
+  def provider(_role, _fixture, _model, _effort, _requests), do: mechanics()
+
+  # The ordinary offline study always takes the same steps. Research episodes
+  # can reorder them and skip completed calls based on the transcript.
+  @spec fixed_provider(fixture :: map()) :: Lemieux.Provider.t()
+  def fixed_provider(fixture) do
+    if fixture[:offline_oracle] do
+      turns = for {id, name, arguments} <- repair_steps(fixture), do: call(id, name, arguments)
+      Scripted.new(turns ++ [completion()])
+    else
+      mechanics()
+    end
+  end
+
+  defp mechanics, do: Scripted.new([Scripted.complete("offline mechanics", usage: @usage)])
+  defp completion, do: Scripted.complete("offline reference repair", usage: @usage)
+
+  defp repair_steps(fixture) do
+    [
+      {"reproduce", "bash", %{"command" => "python checks.py"}},
+      {"read-source", "read", %{"path" => "src/project/core.py"}},
+      {"read-built", "read", %{"path" => ".build/project/core.py"}},
+      {"source", "write",
+       %{"path" => "src/project/core.py", "content" => fixture.offline_oracle}},
+      {"built", "write",
+       %{"path" => ".build/project/core.py", "content" => fixture.offline_oracle}},
+      {"verify", "bash", %{"command" => "python checks.py"}}
+    ]
+  end
 
   defp assets do
     [
@@ -126,31 +161,22 @@ defmodule LemieuxQualificationReference do
     skill? = Enum.any?(request.tools, &(Tool.name(&1) == "skill"))
     steps = if skill?, do: helper_steps(request), else: []
 
-    steps =
-      steps ++
-        [
-          {"reproduce", "bash", %{"command" => "python checks.py"}},
-          {"read-source", "read", %{"path" => "src/project/core.py"}},
-          {"read-built", "read", %{"path" => ".build/project/core.py"}},
-          {"source", "write",
-           %{"path" => "src/project/core.py", "content" => fixture.offline_oracle}},
-          {"built", "write",
-           %{"path" => ".build/project/core.py", "content" => fixture.offline_oracle}},
-          {"verify", "bash", %{"command" => "python checks.py"}}
-        ]
+    steps = steps ++ repair_steps(fixture)
 
     # A scripted intervention makes the workflow change observable without
     # pretending that this deterministic reference establishes hosted efficacy.
     steps =
-      if String.contains?(request.system, "Trace active source and regenerate runtime"),
-        do:
-          Enum.sort_by(steps, fn {id, _, _} ->
-            if id in ~w(read-source read-built), do: 0, else: 1
-          end),
-        else: steps
+      if String.contains?(request.system, "Trace active source and regenerate runtime") do
+        {reads, rest} =
+          Enum.split_with(steps, fn {id, _, _} -> id in ~w(read-source read-built) end)
+
+        reads ++ rest
+      else
+        steps
+      end
 
     case Enum.find(steps, fn {id, _, _} -> not called?(request, id) end) do
-      nil -> Scripted.complete("offline reference repair", usage: @usage)
+      nil -> completion()
       {id, name, arguments} -> call(id, name, arguments)
     end
   end

@@ -21,6 +21,7 @@ defmodule Lemieux.CLI.TUITest do
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Harness
+  alias Lemieux.TUI.TestSupport
   alias Lemieux.TUI.Theme
 
   describe "update_notice/2" do
@@ -152,15 +153,9 @@ defmodule Lemieux.CLI.TUITest do
           title: fn _text -> :ok end
         )
 
-      {:ok, screen} = Lemieux.TUI.start_link(app ++ [test_mode: {80, 24}, name: nil])
-
-      try do
-        state = :sys.get_state(screen).user_state
-        assert state.status.line == HostStatus
-        assert state.status.words == ["Deking"]
-      after
-        GenServer.stop(screen)
-      end
+      state = TestSupport.initial_screen(app)
+      assert state.status.line == HostStatus
+      assert state.status.words == ["Deking"]
     end
 
     test "the ledger follows the sessions directory the flag chose" do

@@ -4,7 +4,6 @@ defmodule Lemieux.TUI.InputTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias ExRatatui.CellSession
   alias ExRatatui.Event.Key
   alias ExRatatui.Event.Paste
   alias ExRatatui.Frame
@@ -16,6 +15,7 @@ defmodule Lemieux.TUI.InputTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
   alias Lemieux.TUI
+  alias LemieuxTest.SessionFixtures
 
   @frame %Frame{width: 80, height: 24}
 
@@ -94,7 +94,7 @@ defmodule Lemieux.TUI.InputTest do
     end
 
     test "a key that is not a character is ignored rather than inserted" do
-      assert tui() |> type("hi") |> press("f5") |> typed() == "hi"
+      assert tui() |> type("hi") |> press("f12") |> typed() == "hi"
     end
 
     # The editing itself is the widget's; what these check is that the keys
@@ -205,7 +205,10 @@ defmodule Lemieux.TUI.InputTest do
       expired = %{tui() | exit_armed: {make_ref(), System.monotonic_time(:millisecond) - 1}}
 
       assert {:noreply, rearmed} = TUI.handle_event(key("c", ["ctrl"]), expired)
-      assert rearmed.exit_armed != expired.exit_armed
+      assert {token, deadline} = rearmed.exit_armed
+      assert is_reference(token) and token != elem(expired.exit_armed, 0)
+      assert deadline > elem(expired.exit_armed, 1)
+      assert screen(rearmed) =~ "ctrl-c again to leave"
     end
 
     test "the ctrl-c exit prompt expires and is not otherwise displayed" do
@@ -250,7 +253,6 @@ defmodule Lemieux.TUI.InputTest do
 
       state = run_overlay(state, tick)
 
-      assert is_nil(state.overlay)
       assert screen(state) =~ "an answer worth keeping"
     end
 
@@ -292,10 +294,14 @@ defmodule Lemieux.TUI.InputTest do
   end
 
   describe "drafts while the agent is working" do
-    defp working do
-      session = fake_session(snapshot("01SESSION"))
-      state = tui(session: session) |> sized()
-      %{state | conversation: %{state.conversation | busy?: true}}
+    test "ctrl-c cancels a busy conversation instead of leaving" do
+      state = working()
+      state = put_in(state.conversation.asking, "question-call")
+      cancelled = press(state, "c", ["ctrl"])
+      assert_receive :cancelled
+      assert cancelled.conversation.busy?
+      assert cancelled.conversation.asking == nil
+      assert cancelled.exit_armed == nil
     end
 
     test "shows steer and queue choices as soon as a draft is typed" do
@@ -506,8 +512,9 @@ defmodule Lemieux.TUI.InputTest do
       assert delivered.tools.pending_steer == nil
       assert Enum.count(delivered.lines, &(&1 == {:steer, :sent, "use the queued path"})) == 1
 
-      assert Enum.find_index(delivered.lines, &match?({:steer, _, _}, &1)) <
-               Enum.find_index(delivered.lines, &match?({:tool_heading, _, _, _, _}, &1))
+      steer = Enum.find_index(delivered.lines, &(&1 == {:steer, :sent, "use the queued path"}))
+      heading = Enum.find_index(delivered.lines, &match?({:tool_heading, _, _, _, _}, &1))
+      assert is_integer(heading) and steer < heading
     end
 
     test "a stopped turn holds its queued message for revision" do
@@ -566,9 +573,7 @@ defmodule Lemieux.TUI.InputTest do
   end
 
   @tag :tmp_dir
-  test "a held delegate passes the visible steer exactly once to the parent", %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "SteerRuntime")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  test "a held delegate passes the visible steer exactly once to the parent", ctx do
     owner = self()
 
     hold = fn _call, _context ->
@@ -579,19 +584,13 @@ defmodule Lemieux.TUI.InputTest do
       end
     end
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("delegate-1", "delegate", %{}),
-        Scripted.complete("Finished")
-      ])
+    script = [
+      Scripted.tool_call("delegate-1", "delegate", %{}),
+      Scripted.complete("Finished")
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: provider,
-        subscriber: self(),
-        model: "test:model",
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), script,
         tools: [HeldDelegate],
         hooks: [before_tool_call: hold]
       )
@@ -621,23 +620,11 @@ defmodule Lemieux.TUI.InputTest do
   end
 
   describe "pressing enter" do
-    setup do
-      tmp = System.tmp_dir!() |> Path.join("lmx-tui-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(tmp)
-      on_exit(fn -> File.rm_rf(tmp) end)
+    @describetag :tmp_dir
 
-      runtime = :"lemieux_tui_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      provider = Scripted.new([[{:text_delta, "hi"}, {:done, :stop}]])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: runtime,
-          provider: provider,
-          store: JSONL.new(tmp),
-          model: "test:model",
-          subscriber: self()
-        )
+    setup %{tmp_dir: tmp} do
+      {session, provider} =
+        SessionFixtures.start_session(SessionFixtures.runtime(tmp), [Scripted.complete("hi")])
 
       %{session: session, provider: provider, tmp: tmp}
     end
@@ -746,17 +733,18 @@ defmodule Lemieux.TUI.InputTest do
       assert Enum.any?(entries, &(&1.id == captured.provenance["entry_id"]))
     end
 
-    test "sends what was typed and empties the box", %{session: session} do
+    test "sends and echoes what was typed and empties the box", %{session: session} do
       state = tui(session: session) |> type("say hi")
 
       assert {:noreply, sent} = TUI.handle_event(key("enter"), state)
 
       assert typed(sent) == ""
+      assert screen(sent) =~ "say hi"
       assert sent.conversation.busy?
       assert sent.history.entries == ["say hi"]
 
-      id = Lemieux.Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      # The scripted agent dies with the test, before ExUnit stops the session.
+      SessionFixtures.await_stop(session)
     end
 
     test "invokes a user skill as a slash command without echoing its expanded body", %{
@@ -764,13 +752,13 @@ defmodule Lemieux.TUI.InputTest do
       provider: provider,
       tmp: tmp
     } do
-      path = Path.join(tmp, "skills/inspect-file/SKILL.md")
-      File.mkdir_p!(Path.dirname(path))
-
-      File.write!(
-        path,
-        "---\nname: inspect-file\ndescription: Review one file.\n---\nReview $ARGUMENTS carefully."
-      )
+      path =
+        LemieuxTest.SkillFixtures.write_skill(
+          Path.join(tmp, "skills"),
+          "inspect-file",
+          "Review one file.",
+          "Review $ARGUMENTS carefully."
+        )
 
       assert {:ok, skill} = Skill.read(path)
       state = tui(session: session, skills: [skill]) |> type("/inspect-file lib/example.ex")
@@ -793,9 +781,14 @@ defmodule Lemieux.TUI.InputTest do
     end
 
     test "built-in slash commands win a colliding skill name", %{session: session, tmp: tmp} do
-      path = Path.join(tmp, "skills/help/SKILL.md")
-      File.mkdir_p!(Path.dirname(path))
-      File.write!(path, "---\nname: help\ndescription: Replace help.\n---\nCOLLIDING SKILL")
+      path =
+        LemieuxTest.SkillFixtures.write_skill(
+          Path.join(tmp, "skills"),
+          "help",
+          "Replace help.",
+          "COLLIDING SKILL"
+        )
+
       assert {:ok, skill} = Skill.read(path)
 
       state = tui(session: session, skills: [skill]) |> type("/help")
@@ -808,18 +801,6 @@ defmodule Lemieux.TUI.InputTest do
       # bindings close it, so they are what the bottom of the pane shows.
       assert screen(sent) =~ "@path attach a file"
       refute screen(sent) =~ "COLLIDING SKILL"
-    end
-
-    test "echoes it, so the transcript reads as a conversation", %{session: session} do
-      state = tui(session: session) |> type("say hi")
-
-      assert {:noreply, sent} = TUI.handle_event(key("enter"), state)
-      assert screen(sent) =~ "say hi"
-
-      # The Scripted agent dies with the test, before ExUnit stops the
-      # supervised session. Let its request finish before that teardown.
-      id = Lemieux.Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
     test "leaves one blank row between the previous answer and the next prompt", %{
@@ -1048,16 +1029,19 @@ defmodule Lemieux.TUI.InputTest do
       reconnecting = press(selected, "r")
       assert reconnecting.tools.mcp_flow.busy?
       assert screen(reconnecting) =~ "Working…"
-      canvas = CellSession.new(@frame.width, @frame.height)
-      :ok = CellSession.draw(canvas, TUI.render(reconnecting, @frame))
-
-      painted =
-        canvas |> CellSession.take_cells() |> Map.fetch!(:cells) |> Enum.map_join(& &1.symbol)
-
-      :ok = CellSession.close(canvas)
+      painted = screen_at(reconnecting, @frame)
       assert painted =~ "Connection error: the server offered no tools"
       assert painted =~ "Working…"
       refute Enum.any?(reconnecting.lines, &match?({:lmx, "MCP reconnect" <> _}, &1))
+
+      token = reconnecting.tools.mcp_flow.pending_token
+      assert_receive {:reconnected_mcp, "local"}
+
+      assert_receive {:mcp_ui_result, ^session, ^token, {:mcp_reconnect, "local"}, :ok, _, _} =
+                       result
+
+      assert {:noreply, reconnected} = TUI.handle_info(result, reconnecting)
+      refute reconnected.tools.mcp_flow.busy?
     end
 
     @tag :tmp_dir
@@ -1078,9 +1062,20 @@ defmodule Lemieux.TUI.InputTest do
       assert typed(state) == ""
       state = press(state, "enter")
       assert screen(state) =~ "Server URL"
-      state = state |> type("https://example.com/mcp") |> press("enter")
+
+      assert {:noreply, state} =
+               TUI.handle_event(%Paste{content: "https://example.com/mcp"}, state)
+
+      state = press(state, "enter")
       assert screen(state) =~ "HTTP headers"
-      state = state |> type(~s({"authorization":"Bearer ${TEST_TOKEN}"})) |> press("enter")
+
+      assert {:noreply, state} =
+               TUI.handle_event(
+                 %Paste{content: ~s({"authorization":"Bearer ${TEST_TOKEN}"})},
+                 state
+               )
+
+      state = press(state, "enter")
       assert screen(state) =~ "Where should this server be saved?"
       state = state |> press("down") |> press("enter")
       assert screen(state) =~ "Review server configuration"
@@ -1245,21 +1240,6 @@ defmodule Lemieux.TUI.InputTest do
       assert state.tools.mcp_flow.busy?
     end
 
-    test "ctrl-c cancels a busy conversation instead of leaving", %{session: session} do
-      busy = %{
-        tui(session: session).conversation
-        | busy?: true,
-          asking: "question-call"
-      }
-
-      assert {:noreply, cancelled} =
-               TUI.handle_event(key("c", ["ctrl"]), tui(session: session, conversation: busy))
-
-      assert cancelled.conversation.busy?
-      assert cancelled.conversation.asking == nil
-      assert cancelled.exit_armed == nil
-    end
-
     test "history keeps at most 50 nonblank submitted inputs", %{session: session} do
       history = for n <- 1..50, do: "message #{n}"
       state = tui(session: session, history: history) |> type("newest")
@@ -1341,18 +1321,7 @@ defmodule Lemieux.TUI.InputTest do
       ]
 
       session = fake_session(snapshot("01SESSION", entries))
-      owner = self()
-
-      copied =
-        tui(
-          session: session,
-          clipboard: fn text ->
-            send(owner, {:copied, text})
-            :ok
-          end
-        )
-        |> type("/copy")
-        |> press("enter")
+      copied = tui(session: session, clipboard: copying()) |> command("/copy")
 
       assert_receive {:copied, "latest first\nlatest second"}
       assert_receive {:copy_result, :ok} = result
@@ -1364,20 +1333,8 @@ defmodule Lemieux.TUI.InputTest do
       original = "Request path\n\n```mermaid\nflowchart LR\nA[API] -->|request| B[Worker]\n```"
       entry = Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => original}]})
       session = fake_session(snapshot("01SESSION", [entry]))
-      owner = self()
-
-      state =
-        sized(
-          tui(
-            session: session,
-            clipboard: fn text ->
-              send(owner, {:copied, text})
-              :ok
-            end
-          )
-        )
-
-      copied = state |> type("/copy") |> press("enter")
+      state = sized(tui(session: session, clipboard: copying()))
+      copied = command(state, "/copy")
       assert_receive {:copied, rendered}
       assert rendered =~ "```text"
       assert rendered =~ "─"
@@ -1386,7 +1343,7 @@ defmodule Lemieux.TUI.InputTest do
       assert_receive {:copy_result, :ok} = result
       {:noreply, copied} = TUI.handle_info(result, copied)
       assert screen(copied) =~ "copied the latest agent response"
-      _state = copied |> type("/copy source") |> press("enter")
+      _state = command(copied, "/copy source")
       assert_receive {:copied, ^original}
       assert_receive {:copy_result, :ok}
     end

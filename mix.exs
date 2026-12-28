@@ -221,17 +221,9 @@ defmodule Lemieux.MixProject do
       {:telemetry, "~> 1.3"},
       # Only the CLI install command talks to Hex. Embedded hosts use Mix.
       {:hex_core, "~> 0.22.0", optional: true},
-      # The terminal UI, and `optional: true` is the whole of the argument.
-      # This is a Rust NIF: it forces a native artifact, a supported triple
-      # and a build-time download onto whoever depends on it, which is the
-      # same category of imposition as a web or database dependency and is
-      # ruled out for the same reason. Optional means this project resolves
-      # it — the standalone `lmx` host and these tests get the real thing — while a host that
-      # adds `{:lemieux, "~> 1.0"}` gets no NIF unless it asks by name.
-      #
-      # `Lemieux.TUI` is the only module that references it, nothing in the
-      # core references `Lemieux.TUI`. The standalone host under `dist/lmx`
-      # packages its NIF in a real release `priv` directory.
+      # Keep the terminal NIF optional so embedders need no native artifact
+      # or build-time download. The standalone host in `dist/lmx` packages it
+      # in the release's `priv` directory.
       {:ex_ratatui, "~> 0.21", optional: true},
       {:ascii, "~> 0.4.1", optional: true},
       {:plumbline, "== 0.9.0", only: plumbline_envs, runtime: false},
@@ -368,34 +360,33 @@ defmodule Lemieux.MixProject do
   defp remote_types(_term, acc), do: acc
 
   defp docs do
-    [
-      main: "guides",
-      filter_modules: &documented_module?/2,
-      skip_code_autolink_to: &internal_reference?/1,
-      assets: %{"docs/assets" => "docs/assets"},
-      extra_section: "Guides",
-      extras: [
-        {"docs/index.md", filename: "guides", title: "Overview"},
+    groups = [
+      "Start here": [
+        "docs/index.md",
         "docs/why-lemieux.md",
         "docs/getting-started.md",
         "docs/everyday.md",
         "docs/first-embedded-agent.md",
         "docs/reusable-agents.md",
         "docs/customization.md",
-        "docs/first-extension.md",
+        "docs/first-extension.md"
+      ],
+      "Using lmx": [
         "docs/releases.md",
         "docs/desktop.md",
         "docs/cli.md",
-        "docs/acp.md",
         "docs/jobs.md",
         "docs/watches.md",
-        "docs/writers.md",
-        "docs/repository-context.md",
         "docs/configuration.md",
-        "docs/troubleshooting.md",
+        "docs/troubleshooting.md"
+      ],
+      "Embedding Lemieux": [
+        "docs/writers.md",
         "docs/embedding.md",
         "docs/transcript-compatibility.md",
-        "docs/telemetry.md",
+        "docs/telemetry.md"
+      ],
+      "Customizing Lemieux": [
         "docs/extensions.md",
         "docs/extension-packages.md",
         "docs/extension-boundaries.md",
@@ -407,14 +398,22 @@ defmodule Lemieux.MixProject do
         "docs/compaction.md",
         "docs/workflows.md",
         "docs/subagents.md",
-        {"docs/terminal-ui.md", title: "Customizing the terminal UI"},
+        "docs/terminal-ui.md"
+      ],
+      Integrations: [
         "docs/providers.md",
         "docs/ixway.md",
         "docs/mcp.md",
         "docs/web-tools.md",
-        "docs/a2a.md",
+        "docs/a2a.md"
+      ],
+      "Support and roadmap": [
         "docs/support.md",
-        "docs/roadmap.md",
+        "docs/roadmap.md"
+      ],
+      # Last before the project files: these are outside the stable public API, and a
+      # newcomer browsing the sidebar should meet the supported surface first.
+      "Experimental: learning and evaluation": [
         "docs/agent-extensions.md",
         "docs/reflection.md",
         "docs/harness-learning.md",
@@ -422,13 +421,27 @@ defmodule Lemieux.MixProject do
         "docs/benchmarking.md",
         "docs/evaluations.md",
         "docs/host-integration.md",
-        "docs/acceptance.md",
+        "docs/acceptance.md"
+      ],
+      Project: [
         "README.md",
         "CONTRIBUTING.md",
         "SECURITY.md",
         "CHANGELOG.md",
         "LICENSE"
-      ],
+      ]
+    ]
+
+    paths = ["docs/acp.md", "docs/repository-context.md"] ++ List.flatten(Keyword.values(groups))
+
+    [
+      main: "guides",
+      filter_modules: &documented_module?/2,
+      skip_code_autolink_to: &internal_reference?/1,
+      assets: %{"docs/assets" => "docs/assets"},
+      extra_section: "Guides",
+      extras: Enum.map(paths, &guide/1),
+      groups_for_extras: groups,
       groups_for_modules: [
         "Start here": [
           ~r/^Lemieux$/,
@@ -464,83 +477,16 @@ defmodule Lemieux.MixProject do
         ],
         "Mix tasks": [~r/^Mix\.Tasks\./]
       ],
-      groups_for_extras: [
-        "Start here": [
-          "docs/index.md",
-          "docs/why-lemieux.md",
-          "docs/getting-started.md",
-          "docs/everyday.md",
-          "docs/first-embedded-agent.md",
-          "docs/reusable-agents.md",
-          "docs/customization.md",
-          "docs/first-extension.md"
-        ],
-        "Using lmx": [
-          "docs/jobs.md",
-          "docs/watches.md",
-          "docs/releases.md",
-          "docs/desktop.md",
-          "docs/cli.md",
-          "docs/configuration.md",
-          "docs/troubleshooting.md"
-        ],
-        "Embedding Lemieux": [
-          "docs/writers.md",
-          "docs/embedding.md",
-          "docs/transcript-compatibility.md",
-          "docs/telemetry.md"
-        ],
-        "Customizing Lemieux": [
-          "docs/extensions.md",
-          "docs/extension-packages.md",
-          "docs/extension-boundaries.md",
-          "docs/agent-memory.md",
-          "docs/memory-adoption.md",
-          "docs/session-continuity.md",
-          "docs/tool-contracts.md",
-          "docs/hooks.md",
-          "docs/compaction.md",
-          "docs/workflows.md",
-          "docs/subagents.md",
-          "docs/terminal-ui.md"
-        ],
-        Integrations: [
-          "docs/providers.md",
-          "docs/ixway.md",
-          "docs/mcp.md",
-          "docs/web-tools.md",
-          "docs/a2a.md"
-        ],
-        "Support and roadmap": [
-          "docs/support.md",
-          "docs/roadmap.md"
-        ],
-        # Last before the project files: these are outside the stable public API, and a
-        # newcomer browsing the sidebar should meet the supported surface first.
-        "Experimental: learning and evaluation": [
-          "docs/agent-extensions.md",
-          "docs/reflection.md",
-          "docs/harness-learning.md",
-          "docs/learning-qualification.md",
-          "docs/benchmarking.md",
-          "docs/evaluations.md",
-          "docs/host-integration.md",
-          "docs/acceptance.md"
-        ],
-        Project: [
-          "README.md",
-          "CONTRIBUTING.md",
-          "SECURITY.md",
-          "CHANGELOG.md",
-          "LICENSE"
-        ]
-      ],
       source_url: @source_url,
       # HexDocs' "view source" links point at the tag the package was built
       # from, not at a main branch that moves on after publishing.
       source_ref: System.get_env("LEMIEUX_DOCS_REF", "v#{@version}")
     ]
   end
+
+  defp guide("docs/index.md" = path), do: {path, filename: "guides", title: "Overview"}
+  defp guide("docs/terminal-ui.md" = path), do: {path, title: "Customizing the terminal UI"}
+  defp guide(path), do: path
 
   defp package do
     [

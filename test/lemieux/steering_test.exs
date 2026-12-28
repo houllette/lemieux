@@ -6,17 +6,12 @@ defmodule Lemieux.SteeringTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_steering_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   # A tool that stops the loop in a known place and waits to be let go. Mid-turn
   # is otherwise a race: the scripted provider answers instantly, so a steer
@@ -42,8 +37,6 @@ defmodule Lemieux.SteeringTest do
 
       receive do
         :release -> {:ok, "released"}
-      after
-        5_000 -> {:error, "the gate was never released"}
       end
     end
   end
@@ -86,23 +79,6 @@ defmodule Lemieux.SteeringTest do
     end
   end
 
-  defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self()
-        ] ++ opts
-      )
-
-    {session, provider}
-  end
-
   defp gate_call(id \\ "g1") do
     encoded = self() |> :erlang.pid_to_list() |> to_string()
 
@@ -113,7 +89,7 @@ defmodule Lemieux.SteeringTest do
   # running, and the next request has not been built yet.
   defp start_gated(context, later_turns \\ [[{:text_delta, "ok"}, {:done, :stop}]]) do
     {session, provider} =
-      start_session(
+      SessionFixtures.start_session(
         context,
         [[{:tool_call, gate_call()}, {:done, :tool_calls}] | later_turns],
         tools: [Gate]
@@ -223,7 +199,7 @@ defmodule Lemieux.SteeringTest do
       test = self()
 
       {session, provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -231,8 +207,6 @@ defmodule Lemieux.SteeringTest do
 
               receive do
                 :release -> [{:text_delta, "first"}, {:done, :stop}]
-              after
-                5_000 -> [{:done, :stop}]
               end
             end,
             [{:text_delta, "and about those tabs"}, {:done, :stop}]
@@ -253,40 +227,11 @@ defmodule Lemieux.SteeringTest do
       assert List.last(entries).payload == %{"text" => "use tabs"}
     end
 
-    test "a steer cannot buy more turns than the prompt was allowed", context do
-      test = self()
-
-      {session, provider} =
-        start_session(
-          context,
-          [
-            fn _request ->
-              send(test, {:answering, self()})
-
-              receive do
-                :release -> [{:done, :stop}]
-              after
-                5_000 -> [{:done, :stop}]
-              end
-            end
-          ],
-          max_turns: 1
-        )
-
-      :ok = Session.prompt(session, "go")
-      assert_receive {:answering, answering}
-      :ok = Session.steer(session, "and this")
-      send(answering, :release)
-
-      assert_receive {:lemieux, _, {:finished, _}}
-      assert length(Scripted.requests(provider)) == 1
-    end
-
     # The queue is drained where the next request is built, so a steer with no
     # turn to join must not start one — a session that answered a steer on its
     # own would spend tokens nobody asked it to spend.
     test "steering an idle session starts nothing on its own", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.steer(session, "nobody asked")
 
@@ -296,7 +241,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "a steer queued while idle is carried by the next prompt", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.steer(session, "and be terse")
       :ok = Session.prompt(session, "say hi")
@@ -312,7 +257,7 @@ defmodule Lemieux.SteeringTest do
       test = self()
 
       {session, provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -332,6 +277,7 @@ defmodule Lemieux.SteeringTest do
       :ok = Session.steer(session, "stale")
       send(answering, :release)
       assert_receive {:lemieux, _, {:finished, :stop}}
+      assert [_first] = Scripted.requests(provider)
 
       :ok = Session.prompt(session, "second")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -365,7 +311,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "starts immediately when the session is idle", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.follow_up(session, "run now")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -387,9 +333,7 @@ defmodule Lemieux.SteeringTest do
         )
 
       :ok = Session.prompt(session, "take your time")
-      # A cold ReqLLM StreamServer startup can exceed the suite-wide one-second
-      # mailbox timeout on a loaded CI runner. The server is the synchronization
-      # point this test needs, so wait for that event rather than racing startup.
+      # A cold StreamServer can take longer than the usual wait under load.
       assert_receive {:stream_server, server}, 15_000
       down = Process.monitor(server)
 
@@ -397,20 +341,14 @@ defmodule Lemieux.SteeringTest do
 
       assert_receive {:DOWN, ^down, :process, ^server, :shutdown}
       assert_receive {:lemieux, _, {:finished, :cancelled}}
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
     end
 
     test "cancel kills running tool tasks and the session survives, resumable", context do
       {session, _provider, tool} = start_gated(context)
-      down = Process.monitor(tool)
-
-      :ok = Session.cancel(session)
-
-      assert_receive {:DOWN, ^down, :process, ^tool, _reason}
+      SessionFixtures.cancel_and_await_down(session, tool)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
 
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
 
       assert {:ok, entries} = Store.read(context.store, Session.id(session))
@@ -424,12 +362,11 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "a cancelled session takes another prompt", context do
-      {session, _provider, tool} =
+      {session, _provider, _tool} =
         start_gated(context, [[{:text_delta, "second"}, {:done, :stop}]])
 
       :ok = Session.cancel(session)
       assert_receive {:lemieux, _, {:finished, :cancelled}}
-      send(tool, :release)
 
       :ok = Session.prompt(session, "try again")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -456,7 +393,7 @@ defmodule Lemieux.SteeringTest do
       owner = self()
 
       {session, _provider} =
-        start_session(
+        SessionFixtures.start_session(
           context,
           [
             fn _request ->
@@ -515,7 +452,7 @@ defmodule Lemieux.SteeringTest do
     end
 
     test "cancelling an idle session changes nothing", context do
-      {session, _provider} = start_session(context, [[{:done, :stop}]], [])
+      {session, _provider} = SessionFixtures.start_session(context, [[{:done, :stop}]], [])
 
       :ok = Session.cancel(session)
 

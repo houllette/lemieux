@@ -89,6 +89,7 @@ defmodule Lemieux.CLI.Desktop do
   """
 
   import Bitwise
+  import Lemieux.CLI.Errors, only: [fail: 1, usage_fail: 1]
 
   alias Lemieux.CLI
 
@@ -124,8 +125,6 @@ defmodule Lemieux.CLI.Desktop do
     end
   end
 
-  # Desktop entries, XDG data directories and Omarchy are Linux's. Elsewhere
-  # the command says so and writes nothing — not even a directory.
   defp linux(opts) do
     case Keyword.get_lazy(opts, :os_type, &:os.type/0) do
       {:unix, :linux} ->
@@ -208,9 +207,6 @@ defmodule Lemieux.CLI.Desktop do
     end
   end
 
-  # The installer's rule, kept consistent: an installation, and a desktop
-  # entry, belong to one user, and made as root they belong to root. The
-  # escape is an explicit say-so, as the installer's is an explicit prefix.
   defp not_root(true = _force?, _opts), do: :ok
 
   defp not_root(false, opts) do
@@ -532,8 +528,7 @@ defmodule Lemieux.CLI.Desktop do
   defp directory_argument([_other | rest]), do: directory_argument(rest)
   defp directory_argument([]), do: nil
 
-  # The `[Desktop Entry]` group's keys, the first of each; localised keys
-  # (`Name[fr]`) are left out, since nothing here reads them.
+  # Keep the first value for each key in the [Desktop Entry] group.
   defp fields(contents) do
     contents
     |> String.split("\n")
@@ -678,15 +673,5 @@ defmodule Lemieux.CLI.Desktop do
         _ = File.rm(temporary)
         {:error, "could not write #{path}: #{:file.format_error(reason)}"}
     end
-  end
-
-  defp usage_fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 2}
-  end
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
   end
 end

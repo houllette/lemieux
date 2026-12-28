@@ -11,8 +11,8 @@ defmodule Lemieux.CLI.Learning.ReplayTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    source = Path.join(dir, "source")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(dir, "source")
+
     File.write!(Path.join(source, "value"), "broken")
     File.write!(Path.join(source, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
     entry = Entry.new(:user, %{"text" => "Repair the failing test"})
@@ -80,8 +80,7 @@ defmodule Lemieux.CLI.Learning.ReplayTest do
   end
 
   test "an excluded name alone cannot turn a regular file or a symlink into metadata", ctx do
-    git = Path.join(ctx.source, ".git")
-    File.write!(git, "gitdir: elsewhere")
+    git = LemieuxTest.Paths.file!(ctx.source, ".git", "gitdir: elsewhere")
     assert_refused(ctx, record(ctx))
     File.rm!(git)
     File.ln_s!("value", git)

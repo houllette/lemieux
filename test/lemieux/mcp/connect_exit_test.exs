@@ -44,8 +44,7 @@ defmodule Lemieux.MCP.ConnectExitTest do
   end
 
   setup do
-    runtime = :"connect_exit_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{runtime: runtime}
   end
 
@@ -58,22 +57,14 @@ defmodule Lemieux.MCP.ConnectExitTest do
     assert {:ok, [_]} = Client.list_tools(client)
     guard = :sys.get_state(client).startup_guard
     :erlang.suspend_process(guard)
-    parent = self()
-
-    task =
-      Task.async(fn ->
-        result = Client.finish_startup(client)
-        send(parent, {:startup_finished, result})
-        result
-      end)
+    task = Task.async(fn -> Client.finish_startup(client) end)
 
     try do
-      refute_receive {:startup_finished, _}, 100
+      assert Task.yield(task, 100) == nil
     after
       :erlang.resume_process(guard)
     end
 
-    assert_receive {:startup_finished, :ok}
     assert Task.await(task) == :ok
     assert Client.info(client).ready?
   end
@@ -109,7 +100,10 @@ defmodule Lemieux.MCP.ConnectExitTest do
 
         assert [%{error: error}] = Session.mcp_status(session, :infinity)
         assert error =~ "client stopped"
+        assert :ok = Session.subscribe(session, self())
         assert :ok = Session.reconnect_mcp(session, "linear")
+        assert_receive {:lemieux, _, {:mcp_server, %{name: "linear", status: :connecting}}}
+        assert_receive {:lemieux, _, {:mcp_server, %{name: "linear", status: :failed}}}
         assert Process.alive?(session)
         assert [%{name: "linear", error: error}] = Session.mcp_status(session)
         assert error =~ "client stopped"

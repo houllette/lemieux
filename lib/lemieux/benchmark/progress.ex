@@ -12,6 +12,8 @@ defmodule Lemieux.Benchmark.Progress do
 
   use GenServer
 
+  alias Lemieux.Options
+
   @default_interval_ms 20_000
 
   @type option ::
@@ -29,12 +31,7 @@ defmodule Lemieux.Benchmark.Progress do
 
   @doc "Returns a non-blocking observer suitable for `Benchmark.run/3`."
   @spec callback(GenServer.server()) :: (map() -> :ok)
-  def callback(reporter) do
-    fn event ->
-      GenServer.cast(reporter, {:progress, event})
-      :ok
-    end
-  end
+  def callback(reporter), do: &GenServer.cast(reporter, {:progress, &1})
 
   @doc "Stops heartbeat reporting, persists final status, and prints a summary."
   @spec finish(GenServer.server(), atom()) :: :ok
@@ -46,8 +43,8 @@ defmodule Lemieux.Benchmark.Progress do
 
   @impl GenServer
   def init(opts) do
-    interval = positive_option(opts, :interval_ms, @default_interval_ms)
-    total = optional_positive_option(opts, :total)
+    interval = Options.positive!(opts, :interval_ms, @default_interval_ms)
+    total = Options.optional_positive!(opts, :total)
     now = System.monotonic_time(:millisecond)
 
     state = %{
@@ -225,7 +222,6 @@ defmodule Lemieux.Benchmark.Progress do
     File.mkdir_p!(Path.dirname(state.artifact))
     File.write!(temporary, JSON.encode!(public_snapshot(state)))
     File.rename!(temporary, state.artifact)
-    :ok
   rescue
     _error -> :ok
   end
@@ -303,27 +299,4 @@ defmodule Lemieux.Benchmark.Progress do
 
   defp cancel_timer(nil), do: :ok
   defp cancel_timer(timer), do: Process.cancel_timer(timer)
-
-  defp positive_option(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
-    end
-  end
-
-  defp optional_positive_option(opts, key) do
-    case Keyword.get(opts, key) do
-      nil ->
-        nil
-
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
-    end
-  end
 end

@@ -309,8 +309,7 @@ defmodule Lmx.Release do
   def compatible?(old, new) do
     keys = ~w(target erts elixir dependencies native_id dependency_id config_id)
 
-    Enum.all?(keys, &(Map.has_key?(old, &1) and Map.has_key?(new, &1))) and
-      Map.take(old, keys) == Map.take(new, keys)
+    Enum.all?(keys, &Map.has_key?(old, &1)) and Map.take(old, keys) == Map.take(new, keys)
   end
 
   @doc "Hashes assembled code and static config, including same-version dependency changes."

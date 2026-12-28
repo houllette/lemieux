@@ -26,12 +26,6 @@ defmodule Lemieux.Session.Compacting do
 
   @summary_retry_delay_ms 2_000
 
-  # The prepared request, including host hook changes, is the only truthful
-  # input to an admission decision. Compaction still runs between turns.
-  @doc "Continues the current turn through request preparation."
-  @spec continue(state :: State.t()) :: State.t()
-  def continue(state), do: Requests.start_turn(state)
-
   @doc "Chooses the automatic compaction trigger, respecting backoff and preflight state."
   @spec due?(
           state :: State.t(),
@@ -120,21 +114,17 @@ defmodule Lemieux.Session.Compacting do
   @spec describe(reason :: term()) :: String.t()
   def describe(reason), do: Summary.describe(reason)
 
-  # Returns the state with a summarising task running, or `nil` when there is
-  # nothing worth cutting — which lets `continue/1` fall through to the turn
-  # rather than having two ways to say "carry on".
-  @doc "Starts a summary, returning nil when an automatic attempt has nothing to summarize."
-  @spec start_compacting(state :: State.t(), from :: GenServer.from() | nil) ::
-          State.t() | {:noreply, State.t()} | nil
-  def start_compacting(state, from), do: start_compacting(state, from, nil)
-
-  @doc "Starts a summary while retaining any provider error that triggered recovery."
+  # Admission uses the prepared request, including host hook changes.
+  @doc """
+  Starts a summary, retaining any provider error that triggered recovery.
+  Returns nil when an automatic attempt has nothing to summarize.
+  """
   @spec start_compacting(
           state :: State.t(),
           from :: GenServer.from() | nil,
           recovery_reason :: term()
         ) :: State.t() | {:noreply, State.t()} | nil
-  def start_compacting(state, from, recovery_reason) do
+  def start_compacting(state, from, recovery_reason \\ nil) do
     case take_planned(state, from, recovery_reason) do
       {plan, state} when is_map(plan) ->
         start_compaction(state, plan, from, recovery_reason)
@@ -585,10 +575,8 @@ defmodule Lemieux.Session.Compacting do
 
   defp with_provenance(payload, _plan), do: payload
 
-  # The conversation is untouched, which is the whole point: a summariser that
-  # failed must not cost anybody their history. The turn goes ahead with the
-  # full conversation, and will usually work — the threshold fires well before
-  # the window is actually full.
+  # Failure leaves the history intact. Whether the turn can continue
+  # depends on what triggered compaction (see after_compaction/1).
   defp compaction_failed(state, reason, result, compacting) do
     Logger.warning("lemieux: could not summarise session #{state.id}: #{reason}")
 

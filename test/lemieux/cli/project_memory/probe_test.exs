@@ -16,8 +16,7 @@ defmodule Lemieux.CLI.ProjectMemory.ProbeTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = :"lmx_probe_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     c = Fixture.offline_workspace(dir, runtime)
     {:ok, _} = Storage.set({:project, c.dir}, "paper", "Use letter paper.", nil, 3600)
 

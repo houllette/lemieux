@@ -74,7 +74,8 @@ defmodule Lemieux.RequestTest do
     end
 
     test "is never zero, so admission always asks for something" do
-      assert Request.estimated_tokens(request([])) > 0
+      tokens = Request.estimated_tokens(request([]))
+      assert is_integer(tokens) and tokens > 0
     end
 
     test "adds the output the request has asked room for" do

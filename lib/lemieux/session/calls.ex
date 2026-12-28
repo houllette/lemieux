@@ -27,6 +27,7 @@ defmodule Lemieux.Session.Calls do
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
+  alias Lemieux.Session.Requests
   alias Lemieux.Session.Setup
   alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
@@ -155,9 +156,6 @@ defmodule Lemieux.Session.Calls do
   def call(:reasoning_efforts, _from, state),
     do: {:reply, Provider.reasoning_efforts(state.provider, state.model), state}
 
-  def call({:set_model, _model}, _from, state) when not is_nil(state.turn),
-    do: {:reply, {:error, :busy}, state}
-
   def call({:set_model, model}, _from, state) do
     cond do
       Core.busy?(state) ->
@@ -216,9 +214,6 @@ defmodule Lemieux.Session.Calls do
         {:reply, {:error, {:reasoning_effort_unsupported, state.model, effort, supported}}, state}
     end
   end
-
-  def call({:set_tools, _tools}, _from, state) when not is_nil(state.turn),
-    do: {:reply, {:error, :busy}, state}
 
   def call({:set_tools, configured_tools}, _from, state) do
     if Core.busy?(state) do
@@ -308,76 +303,35 @@ defmodule Lemieux.Session.Calls do
   end
 
   def call(:snapshot, _from, state) do
-    {context, delegated_usages} = Compacting.context_with_delegated(state)
-    usage = Accounting.usage_summary(state, context, delegated_usages)
+    status = session_status(state)
 
-    snapshot = %{
-      id: state.id,
-      status: Core.status(state),
-      model: state.model,
-      provider: ModelSpec.provider(state.model),
-      reasoning_effort: Catalog.reasoning_effort(state) || "default",
-      fast_mode: Priority.fast_mode(state.params),
-      priority: Priority.requested(state.params),
-      tools: Catalog.local_tool_names(state),
-      cwd: state.cwd,
-      pending: Core.pending(state),
-      queued_steers: Recovery.queued_steers(state),
-      queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
-      request_id: state.current_request_id,
-      spent_usd: Accounting.spent(state),
-      inclusive_spent_usd: usage.total["cost_usd"],
-      usage: usage,
-      max_cost_usd: state.max_cost_usd,
-      harness_snapshot: state.evidence.current_harness_snapshot,
-      run_evidence: state.evidence.last_run_evidence,
-      entries: Core.entries(state),
-      context: context,
-      # What a caller composing a request on this session's behalf needs to
-      # know and cannot read off the transcript: the generation parameters in
-      # force, the host's own harness context, and the runtime the session is
-      # mounted in. `Lemieux.Reflection.reflect/2` sizes its evidence from the
-      # first two; `Lemieux.Eval` finds the session's evaluation node with
-      # the third.
-      params: state.params,
-      harness_context: state.evidence.harness_context,
-      supervisor: state.supervisor
-    }
+    snapshot =
+      Map.merge(status, %{
+        inclusive_spent_usd: status.usage.total["cost_usd"],
+        harness_snapshot: state.evidence.current_harness_snapshot,
+        run_evidence: state.evidence.last_run_evidence,
+        entries: Core.entries(state),
+        # Reflection sizes its evidence using the current parameters and host
+        # context, which the transcript alone cannot supply.
+        params: state.params,
+        harness_context: state.evidence.harness_context
+      })
 
     {:reply, Map.merge(snapshot, Catalog.model_options(state)), state}
   end
 
   def call(:info, _from, state) do
-    {context, delegated_usages} = Compacting.context_with_delegated(state)
-
-    info = %{
-      id: state.id,
-      status: Core.status(state),
-      model: state.model,
-      provider: ModelSpec.provider(state.model),
-      reasoning_effort: Catalog.reasoning_effort(state) || "default",
-      fast_mode: Priority.fast_mode(state.params),
-      priority: Priority.requested(state.params),
-      tools: Catalog.local_tool_names(state),
-      cwd: state.cwd,
-      pending: Core.pending(state),
-      queued_steers: Recovery.queued_steers(state),
-      queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
-      request_id: state.current_request_id,
-      turns_taken: state.turns_taken,
-      max_turns: state.max_turns,
-      requests: state.request_count,
-      max_requests: state.max_requests,
-      job: Lemieux.JobBudget.snapshot(state.job_budget),
-      spent_usd: Accounting.spent(state),
-      max_cost_usd: state.max_cost_usd,
-      usage: Accounting.usage_summary(state, context, delegated_usages),
-      context: context,
-      context_window_known?: is_integer(state.context_window),
-      ready?: state.mcp_ready?,
-      supervisor: state.supervisor,
-      mcp: MCPServers.mcp_server_statuses(state)
-    }
+    info =
+      Map.merge(session_status(state), %{
+        turns_taken: state.turns_taken,
+        max_turns: state.max_turns,
+        requests: state.request_count,
+        max_requests: state.max_requests,
+        job: Lemieux.JobBudget.snapshot(state.job_budget),
+        context_window_known?: is_integer(state.context_window),
+        ready?: state.mcp_ready?,
+        mcp: MCPServers.mcp_server_statuses(state)
+      })
 
     {:reply, Map.merge(info, Catalog.model_options(state)), state}
   end
@@ -859,7 +813,7 @@ defmodule Lemieux.Session.Calls do
           |> Prompts.begin_run()
           |> Map.merge(%{retry_attempt: 0, retry_note: nil, stop_hook_active: false})
           |> Instrumentation.start_prompt_telemetry()
-          |> Compacting.continue()
+          |> Requests.start_turn()
 
         {:reply, :ok, state}
     end
@@ -873,6 +827,32 @@ defmodule Lemieux.Session.Calls do
   def cast({:publish_subagent_event, event}, state),
     do: {:noreply, Diagnostics.child(state, event)}
 
+  defp session_status(state) do
+    {context, delegated_usages} = Compacting.context_with_delegated(state)
+
+    %{
+      id: state.id,
+      status: Core.status(state),
+      model: state.model,
+      provider: ModelSpec.provider(state.model),
+      reasoning_effort: Catalog.reasoning_effort(state) || "default",
+      fast_mode: Priority.fast_mode(state.params),
+      priority: Priority.requested(state.params),
+      tools: Catalog.local_tool_names(state),
+      cwd: state.cwd,
+      pending: Core.pending(state),
+      queued_steers: Recovery.queued_steers(state),
+      queued_follow_ups: Enum.map(Enum.reverse(state.reversed_follow_ups), &Input.queued_text/1),
+      request_id: state.current_request_id,
+      spent_usd: Accounting.spent(state),
+      max_cost_usd: state.max_cost_usd,
+      usage: Accounting.usage_summary(state, context, delegated_usages),
+      context: context,
+      # Lemieux.Eval uses the mount to find the session's evaluation node.
+      supervisor: state.supervisor
+    }
+  end
+
   defp work_entry?(%{type: type}, _namespaces) when type in [:subagent_spawn, :subagent_result],
     do: true
 
@@ -881,14 +861,13 @@ defmodule Lemieux.Session.Calls do
 
   defp work_entry?(_entry, _namespaces), do: false
 
-  # What is left of the host's deadline, never less than nothing.
   defp time_left(%{deadline_at: nil}), do: nil
   defp time_left(state), do: max(state.deadline_at - Clock.now_ms(state.clock), 0)
 
   defp continue_restored(%{recovery_stop: reason} = state, _calls) when not is_nil(reason),
     do: Prompts.start_stop_hook(state, reason)
 
-  defp continue_restored(state, []), do: Compacting.continue(state)
+  defp continue_restored(state, []), do: Requests.start_turn(state)
   defp continue_restored(state, calls), do: ToolWave.apply_effect(state, {:run_tools, calls})
 
   defp await_mcp_change(%{mcp_pending: pending} = state, from) when map_size(pending) > 0,

@@ -65,8 +65,8 @@ defmodule Lemieux.CLI.ShellQuotedTest do
   end
 
   test "the resume hint quotes a directory whose name ends in a newline", %{tmp_dir: dir} do
-    project = Path.join(dir, "project\n")
-    File.mkdir_p!(project)
+    project = LemieuxTest.Paths.directory!(dir, "project\n")
+
     store = JSONL.new(Path.join(dir, "sessions"))
 
     :ok =

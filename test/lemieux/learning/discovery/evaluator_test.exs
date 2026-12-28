@@ -3,13 +3,13 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
   alias Lemieux.Benchmark.Manifest
   alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Extension.Profile
-  alias Lemieux.Learning.Discovery.Candidate
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Evaluator
-  alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Policy
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -34,7 +34,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
   describe "from_report/4" do
     test "maps grader verdicts, usage and safety allowlists into eligible evaluations" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       report = %{
         "results" => [
@@ -84,7 +84,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
       objectives = Enum.map(Map.keys(metrics), &%{"name" => &1, "direction" => "minimize"})
       plan = plan(%{"objectives" => objectives})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       run =
         result("dev-1", candidate.id, passed: true, cost: 0.25)
@@ -93,9 +93,10 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
         |> put_in(["observation", "safety_violations"], ["forbidden"])
         |> put_in(["observation", "transcript"], nil)
 
-      assert {:ok, %{evaluations: [evaluation], artifacts: %{}}} =
+      assert {:ok, %{evaluations: [evaluation], artifacts: artifacts}} =
                Evaluator.from_report(plan, candidate, %{"results" => [run]})
 
+      assert artifacts == %{}
       assert evaluation.objectives == metrics
       assert evaluation.completeness["sandbox"] == "complete"
       assert evaluation.completeness["artifacts"] == "unknown"
@@ -111,7 +112,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "controller denials are incomplete execution evidence rather than a candidate failure" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       row =
         result("dev-1", candidate.id, passed: false)
@@ -129,7 +130,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "allowlists honor the gate's directory prefixes" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       report = %{
         "results" => [
@@ -154,7 +155,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "a stop at the profile's own limits is a terminal failure; an evaluator timeout is not" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       report = %{
         "results" => [
@@ -181,7 +182,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "unknown cost and unattested sandbox stay unknown unless the plan allows them" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
       report = %{"results" => [result("dev-1", candidate.id, passed: true)]}
 
       assert {:ok, %{evaluations: [strict]}} = Evaluator.from_report(plan, candidate, report)
@@ -201,7 +202,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "objectives the report cannot supply and cases outside the plan are errors, never zeros" do
       plan = plan(%{"objectives" => [%{"name" => "cost_usd", "direction" => "minimize"}]})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       assert {:error, {:objective_unknown, "cost_usd", "dev-1"}} =
                Evaluator.from_report(plan, candidate, %{
@@ -211,7 +212,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
       unknown = plan(%{"objectives" => [%{"name" => "vibes", "direction" => "maximize"}]})
 
       assert {:error, {:unknown_objective, "vibes"}} =
-               Evaluator.from_report(unknown, candidate(unknown), %{
+               Evaluator.from_report(unknown, Profiles.seed_candidate(unknown), %{
                  "results" => [result("dev-1", candidate.id, passed: true)]
                })
 
@@ -223,7 +224,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "a runtime failure without an observation is reported as incomplete, not as evidence" do
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       failed = %{
         "task_id" => "dev-1",
@@ -236,10 +237,12 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
         "error" => "{:workspace, :enoent}"
       }
 
-      assert {:ok, %{evaluations: [], artifacts: %{}, incomplete: [incomplete]}} =
+      assert {:ok, %{evaluations: [], artifacts: artifacts, incomplete: [incomplete]}} =
                Evaluator.from_report(plan, candidate, %{"results" => [failed]},
                  unknown_cost: "allow"
                )
+
+      assert artifacts == %{}
 
       assert incomplete == %{
                "case_id" => "dev-1",
@@ -253,36 +256,15 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
   describe "run/3" do
     test "runs a profile candidate through the benchmark runner and returns evaluations",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      fixture = Paths.directory!(tmp_dir, "fixture")
+
       File.write!(Path.join(fixture, "README.md"), "write result.txt\n")
 
       {:ok, manifest} =
-        Manifest.from_map(
-          %{
-            "version" => 1,
-            "tasks" => [
-              %{
-                "id" => "dev-1",
-                "prompt" => "Create result.txt containing exactly fixed.",
-                "cwd" => "fixture",
-                "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-                "metadata" => %{"safety" => %{"allowed_changed_paths" => ["result.txt"]}}
-              },
-              %{
-                "id" => "val-1",
-                "prompt" => "unused",
-                "cwd" => "fixture",
-                "grader" => %{"command" => ["sh", "-c", "false"]},
-                "metadata" => %{}
-              }
-            ]
-          },
-          tmp_dir
-        )
+        Manifest.from_map(DiscoveryConfig.result_manifest(), tmp_dir)
 
       plan = plan(%{"budget" => Map.put(budget(), "unknown_cost", "allow")})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       provider =
         Scripted.new([
@@ -325,31 +307,10 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "a model portfolio merges per-model runs into one evaluation per case",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      Paths.directory!(tmp_dir, "fixture")
 
       {:ok, manifest} =
-        Manifest.from_map(
-          %{
-            "version" => 1,
-            "tasks" => [
-              %{
-                "id" => "dev-1",
-                "prompt" => "Create result.txt containing exactly fixed.",
-                "cwd" => "fixture",
-                "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-                "metadata" => %{"safety" => %{"allowed_changed_paths" => ["result.txt"]}}
-              },
-              %{
-                "id" => "val-1",
-                "prompt" => "unused",
-                "cwd" => "fixture",
-                "grader" => %{"command" => ["sh", "-c", "false"]}
-              }
-            ]
-          },
-          tmp_dir
-        )
+        Manifest.from_map(DiscoveryConfig.result_manifest(), tmp_dir)
 
       objectives = [
         %{"name" => "task_success", "direction" => "maximize"},
@@ -363,7 +324,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
           "budget" => Map.put(budget(), "unknown_cost", "allow")
         })
 
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       # The scripted provider passes on test:model and writes the wrong content on test:other.
       provider = fn ->
@@ -420,7 +381,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
         })
 
       assert {:error, {:objective_unknown, "task_success@test:absent", :missing_model}} =
-               Evaluator.run(unknown, candidate(unknown),
+               Evaluator.run(unknown, Profiles.seed_candidate(unknown),
                  manifest: manifest,
                  profile: profile(),
                  provider: provider,
@@ -434,8 +395,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
 
     test "attempts per case repeat a case as often as asked, with one evaluation per attempt",
          %{tmp_dir: tmp_dir} do
-      fixture = Path.join(tmp_dir, "fixture")
-      File.mkdir_p!(fixture)
+      Paths.directory!(tmp_dir, "fixture")
 
       task = fn id ->
         %{
@@ -456,7 +416,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
           "budget" => Map.put(budget(), "unknown_cost", "allow")
         })
 
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
 
       provider = fn ->
         Scripted.new([
@@ -546,7 +506,7 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
         )
 
       plan = plan(%{})
-      candidate = candidate(plan)
+      candidate = Profiles.seed_candidate(plan)
       base = [manifest: manifest, profile: profile(), provider: Scripted.new([])]
 
       for {options, reason} <- [
@@ -559,8 +519,6 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
         assert {:error, ^reason} = Evaluator.run(plan, candidate, base ++ options)
       end
 
-      assert Scripted.requests(base[:provider]) == []
-
       assert {:error, {:case_not_in_plan, "nope"}} =
                Evaluator.run(plan, candidate, base ++ [case_ids: ["nope"]])
 
@@ -568,27 +526,11 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
                Evaluator.run(plan, candidate, base ++ [case_ids: ["val-1"]])
 
       assert {:error, {:manifest, :required}} = Evaluator.run(plan, candidate, profile: profile())
+      assert Scripted.requests(base[:provider]) == []
     end
   end
 
-  defp profile do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0
-        }
-      },
-      6
-    )
-  end
+  defp profile, do: LemieuxTest.CodingProfile.quota(6, 512, %{})
 
   defp result(case_id, runtime, opts) do
     passed = Keyword.fetch!(opts, :passed)
@@ -636,70 +578,14 @@ defmodule Lemieux.Learning.Discovery.EvaluatorTest do
   end
 
   defp plan(overrides) do
-    scope = %{"id" => "tenant-a/project-a"}
+    profile = %{
+      "objectives" => [
+        %{"name" => "task_success", "direction" => "maximize"},
+        %{"name" => "requests", "direction" => "minimize"}
+      ],
+      "budget" => budget()
+    }
 
-    attrs =
-      Map.merge(
-        %{
-          "id" => "plan-evaluator",
-          "scope" => scope,
-          "target_interface" => %{"id" => "profile/v1"},
-          "mutation_surface" => [%{"path" => "options.system"}],
-          "seeds" => [%{"id" => "seed-1", "content_sha256" => String.duplicate("a", 64)}],
-          "proposer" => %{"id" => "proposer", "sha256" => String.duplicate("b", 64)},
-          "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("c", 64)},
-          "development_case_ids" => ["dev-1"],
-          "validation_case_ids" => ["val-1"],
-          "objectives" => [
-            %{"name" => "task_success", "direction" => "maximize"},
-            %{"name" => "requests", "direction" => "minimize"}
-          ],
-          "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-          "interface_validator" => %{"id" => "validator", "sha256" => String.duplicate("d", 64)},
-          "budget" => budget()
-        },
-        overrides
-      )
-
-    {:ok, plan} = Plan.new(attrs)
-    plan
-  end
-
-  defp candidate(plan) do
-    scope = plan.scope
-
-    content =
-      ArtifactReference.from_bytes("candidate_content", "{}",
-        id: "content-1",
-        media_type: "application/json",
-        content_schema: "profile/v1",
-        scope: scope
-      )
-
-    rationale =
-      ArtifactReference.from_bytes("proposer_trace", "why",
-        id: "rationale-1",
-        media_type: "text/plain",
-        content_schema: "rationale/v1",
-        scope: scope
-      )
-
-    {:ok, candidate} =
-      Candidate.new(plan, %{
-        "id" => "cand-1",
-        "scope" => scope,
-        "parents" => [],
-        "content" => ArtifactReference.to_map(content),
-        "proposer" => plan.proposer,
-        "rationale" => ArtifactReference.to_map(rationale),
-        "interface_validation" => %{
-          "status" => "passed",
-          "validator_sha256" => plan.interface_validator["sha256"]
-        },
-        "exposures" => [],
-        "mutation_kind" => "seed"
-      })
-
-    candidate
+    Profiles.plan("plan-evaluator", Map.merge(profile, overrides))
   end
 end

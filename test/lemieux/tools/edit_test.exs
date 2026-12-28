@@ -6,16 +6,7 @@ defmodule Lemieux.Tools.EditTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    %{
-      ctx: %{
-        cwd: tmp_dir,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
+  setup {LemieuxTest.ToolFixtures, :local}
 
   defp write(tmp_dir, contents) do
     File.write!(Path.join(tmp_dir, "a.ex"), contents)
@@ -207,9 +198,7 @@ defmodule Lemieux.Tools.EditTest do
     tmp_dir: tmp_dir,
     ctx: ctx
   } do
-    runtime = :"lemieux_edit_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    ctx = Map.merge(ctx, %{session: self(), supervisor: runtime})
+    ctx = LemieuxTest.ToolFixtures.with_session(ctx)
 
     file = write(tmp_dir, "a\nb\n")
     assert {:ok, _read} = Read.run(%{"path" => file}, ctx)

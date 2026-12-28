@@ -5,41 +5,14 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    cwd = Path.join(dir, "work")
-    File.mkdir_p!(cwd)
-    File.write!(Path.join(cwd, "tracked.txt"), "original\n")
-
-    for args <- [["init", "-q"], ["add", "."], ["commit", "-qm", "initial"]] do
-      assert {_output, 0} =
-               System.cmd(
-                 "git",
-                 [
-                   "-c",
-                   "user.name=test",
-                   "-c",
-                   "user.email=test@example.com",
-                   "-c",
-                   "commit.gpgsign=false"
-                 ] ++ args,
-                 cd: cwd,
-                 stderr_to_stdout: true
-               )
-    end
-
-    %{
-      runtime: runtime,
-      cwd: cwd,
-      store: JSONL.new(Path.join(dir, "sessions")),
-      checkpoints: Path.join(dir, "checkpoints")
-    }
+  setup_all do
+    LemieuxTest.GitFixture.seed(%{"tracked.txt" => "original\n"})
   end
+
+  setup {LemieuxTest.CheckpointFixtures, :repository}
 
   defp run(ctx, calls, opts \\ []) do
     {:ok, harness} =
@@ -58,7 +31,7 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
         store: ctx.store,
         provider: Scripted.new(calls ++ [Scripted.complete("Done.")]),
         model: "test:verify",
-        cwd: ctx.cwd,
+        cwd: ctx.work,
         harness: harness
       )
 
@@ -73,7 +46,7 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
         Scripted.tool_call("shell", "bash", %{"command" => "printf changed > tracked.txt; exit 1"})
       ])
 
-    assert File.read!(Path.join(ctx.cwd, "check.log")) == "checked"
+    assert File.read!(Path.join(ctx.work, "check.log")) == "checked"
     assert last["status"] == "passed"
     assert [%{"call_id" => "shell", "paths" => ["tracked.txt"]}] = last["changes"]
   end
@@ -86,15 +59,15 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
         Scripted.tool_call("same", "write", %{"path" => "tracked.txt", "content" => "original\n"})
       ])
 
-    refute File.exists?(Path.join(ctx.cwd, "check.log"))
+    refute File.exists?(Path.join(ctx.work, "check.log"))
     assert last["status"] == "skipped"
     assert last["reason"] == "no observed workspace changes"
   end
 
   test "pre-existing dirty files are not attributed to a read-only command", ctx do
-    File.write!(Path.join(ctx.cwd, "tracked.txt"), "person's change\n")
+    File.write!(Path.join(ctx.work, "tracked.txt"), "person's change\n")
     {_session, last} = run(ctx, [Scripted.tool_call("read", "bash", %{"command" => "pwd"})])
-    refute File.exists?(Path.join(ctx.cwd, "check.log"))
+    refute File.exists?(Path.join(ctx.work, "check.log"))
     assert last["status"] == "skipped"
   end
 
@@ -120,7 +93,7 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
         Scripted.tool_call("check", "bash", %{"command" => "printf checked >> check.log"})
       ])
 
-    assert File.read!(Path.join(ctx.cwd, "check.log")) == "checked"
+    assert File.read!(Path.join(ctx.work, "check.log")) == "checked"
     assert last["status"] == "passed"
     assert last["source"] == "model"
   end
@@ -133,7 +106,7 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
         })
       ])
 
-    assert File.read!(Path.join(ctx.cwd, "check.log")) == "checkedchecked"
+    assert File.read!(Path.join(ctx.work, "check.log")) == "checkedchecked"
     assert last["status"] == "passed"
     refute last["source"] == "model"
   end

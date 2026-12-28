@@ -1,10 +1,9 @@
 defmodule Lemieux.A2A.SignatureTest do
   use ExUnit.Case, async: true
   alias Lemieux.A2A
-  alias Lemieux.A2A.{CanonicalJSON, Card, GRPC, Handler, REST, Server, Signature}
+  alias Lemieux.A2A.{CanonicalJSON, Card, GRPC, Handler, REST, Signature}
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
-  alias LemieuxTest.HTTPAgent
+  alias LemieuxTest.{A2AFixture, HTTPAgent}
 
   @protected %{"alg" => "EdDSA", "kid" => "fixture"}
   @card %{
@@ -105,10 +104,12 @@ defmodule Lemieux.A2A.SignatureTest do
              Signature.sign(first, @protected, signer, %{"hint" => "not authenticated"})
 
     assert Signature.canonicalize(signed) == Signature.canonicalize(@card)
-    assert :ok = Signature.verify(signed, %{"fixture" => key})
     assert {:ok, encoded} = GRPC.encode(:get_extended_agent_card, :output, signed)
     assert {:ok, decoded} = GRPC.decode(:get_extended_agent_card, :output, encoded)
-    assert :ok = Signature.verify(decoded, %{"fixture" => key})
+
+    for card <- [signed, decoded], id <- ["old", "fixture"] do
+      assert :ok = Signature.verify(card, %{id => key})
+    end
 
     for invalid <- [
           Map.put(key, :revoked, true),
@@ -171,22 +172,10 @@ defmodule Lemieux.A2A.SignatureTest do
     key: key,
     tmp_dir: dir
   } do
-    runtime = :"card_signature_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
     server =
-      start_supervised!(
-        {Server,
-         [
-           supervisor: runtime,
-           server_name: nil,
-           cwd: dir,
-           provider: Scripted.new([]),
-           store: JSONL.new(dir),
-           model: "test:model",
-           interfaces: [{:jsonrpc, "https://example.org"}],
-           extended_card: fn "caller", card -> {:ok, %{card | name: "Extended"}} end
-         ]}
+      A2AFixture.mount(dir, Scripted.new([]),
+        interfaces: [{:jsonrpc, "https://example.org"}],
+        extended_card: fn "caller", card -> {:ok, %{card | name: "Extended"}} end
       )
 
     opts = [server: server, principal: "caller", sign_card: {@protected, signer}]

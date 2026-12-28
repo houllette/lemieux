@@ -1,5 +1,4 @@
-import copy
-def graph(value):
+def solve(value):
     nodes = value["nodes"]
     if len(nodes) != len(set(nodes)):
         return None
@@ -16,5 +15,3 @@ def graph(value):
         result.append(ready)
         pending = {node: parents - set(ready) for node, parents in pending.items() if node not in ready}
     return result
-
-solve = graph

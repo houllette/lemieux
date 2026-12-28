@@ -1,6 +1,8 @@
 defmodule Lemieux.FeedbackTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.FeedbackFixtures, only: [provenance: 1]
+
   alias Lemieux.Feedback
 
   test "requires an anchored run and preserves raw feedback across revisions and JSON" do
@@ -49,17 +51,5 @@ defmodule Lemieux.FeedbackTest do
                "confidence" => 0.5,
                "questions_asked" => 4
              })
-  end
-
-  defp provenance(extra) do
-    Map.merge(
-      %{
-        "host" => "standalone",
-        "tenant_id" => "local",
-        "project_id" => "project",
-        "session_id" => "session"
-      },
-      extra
-    )
   end
 end

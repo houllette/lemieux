@@ -10,7 +10,7 @@ defmodule Lemieux.MCP.StderrCaptureTest do
     File.write!(file, """
     import json, os, sys
     os.write(2, b'\\x1b[31mstartup warning\\x1b[0m\\n')
-    os.write(2, b'Bearer private-value\\n')
+    os.write(2, b'Bearer bearer-example-542\\n')
     os.write(2, b'https://example.test/callback?code=private-code\\n')
     os.write(2, os.environ['TEST_TOKEN'].encode() + b'\\n')
     os.write(2, sys.argv[1].encode() + b'\\n')
@@ -26,8 +26,8 @@ defmodule Lemieux.MCP.StderrCaptureTest do
         %{
           "name" => "fixture",
           "command" => "python3",
-          "args" => [file, "short-private-value"],
-          "env" => %{"TEST_TOKEN" => "private-value"}
+          "args" => [file, "argv-example-381"],
+          "env" => %{"TEST_TOKEN" => "env-example-739"}
         },
         cwd: dir
       )
@@ -43,7 +43,9 @@ defmodule Lemieux.MCP.StderrCaptureTest do
         info = :sys.get_state(capture)
         assert byte_size(info.buffer) <= 2_048
         assert info.remaining == 0
-        refute inspect(info) =~ "private-value"
+        refute inspect(info) =~ "env-example-739"
+        refute inspect(info) =~ "argv-example-381"
+        refute inspect(info) =~ "bearer-example-542"
 
         # A wrapper can exit before close. Its vanished port must not
         # prevent the independent diagnostics reader from being stopped.
@@ -57,9 +59,10 @@ defmodule Lemieux.MCP.StderrCaptureTest do
 
     assert log =~ "MCP fixture stderr: startup warning"
     assert log =~ "diagnostic withheld"
-    refute log =~ "private-value"
+    refute log =~ "env-example-739"
+    refute log =~ "bearer-example-542"
     refute log =~ "private-code"
-    refute log =~ "short-private-value"
+    refute log =~ "argv-example-381"
     refute log =~ "\e"
   end
 

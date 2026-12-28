@@ -4,11 +4,11 @@ defmodule Lemieux.Session.JobBudgetTest do
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -27,9 +27,7 @@ defmodule Lemieux.Session.JobBudgetTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), cwd: dir}
+    Map.put(SessionFixtures.runtime(dir), :cwd, dir)
   end
 
   defp start(ctx, provider, opts) do
@@ -85,12 +83,10 @@ defmodule Lemieux.Session.JobBudgetTest do
         job_limits: [max_requests: 2, max_cost_usd: 1]
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "begin")
+    id = SessionFixtures.begin_turn(session, "begin")
+
     assert_receive {:tool_waiting, worker}
-    monitor = Process.monitor(worker)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+    SessionFixtures.cancel_and_await_down(session, worker)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}
     {session, provider, id}
   end
@@ -192,8 +188,7 @@ defmodule Lemieux.Session.JobBudgetTest do
 
     parent = start(ctx, provider, job_limits: [max_requests: 1, max_cost_usd: 1])
     assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(parent, "one")
-    id = Session.id(parent)
-    GenServer.stop(parent)
+    id = SessionFixtures.stop_and_return_id(parent)
 
     assert {:ok, resumed} =
              Lemieux.resume_session(

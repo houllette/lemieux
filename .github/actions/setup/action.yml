@@ -46,7 +46,6 @@ runs:
     # One pinned interpreter rather than whatever the image puts on PATH:
     # the images disagree (macOS ships `python3` but no `python`), and a job
     # that relied on the image's choice failed on the platform nobody ran.
-    # release.yml and the jobs that need no BEAM pin the same version.
     - name: Set up Python
       if: inputs.python == 'true'
       uses: actions/setup-python@v7

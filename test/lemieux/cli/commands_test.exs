@@ -5,20 +5,17 @@ defmodule Lemieux.CLI.CommandsTest do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.Models
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   defp config(dir, settings \\ %{}) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(Map.put(settings, "version", 1)))
-    File.chmod!(path, 0o600)
-    path
+    Paths.write_config(dir, Map.put(settings, "version", 1))
   end
 
   describe "-C / --cwd" do
     test "runs a command as if started in the directory", %{tmp_dir: dir} do
-      caller = self()
-      runner = fn argv, opts -> send(caller, {:tui, argv, opts[:cwd]}) end
+      runner = fn argv, opts -> {:tui, argv, opts[:cwd]} end
 
       assert CLI.run(["-C", dir, "--model", "x:y"], tui_runner: runner) ==
                {:tui, ["--model", "x:y"], dir}
@@ -115,8 +112,7 @@ defmodule Lemieux.CLI.CommandsTest do
 
   describe "lmx mcp" do
     setup %{tmp_dir: dir} do
-      repo = Path.join(dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = Paths.git_root!(dir, "repo")
 
       File.write!(
         Path.join(repo, ".mcp.json"),
@@ -193,8 +189,7 @@ defmodule Lemieux.CLI.CommandsTest do
     end
 
     test "import copies Claude Code's servers into the config", ctx do
-      home = Path.join(Path.dirname(ctx.path), "home")
-      File.mkdir_p!(home)
+      home = Paths.directory!(Path.dirname(ctx.path), "home")
 
       File.write!(
         Path.join(home, ".claude.json"),

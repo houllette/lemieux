@@ -12,6 +12,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedText do
   ceiling, checked while decoding, so references cannot create an unbounded
   source. This codec carries data and integrity metadata, never authority.
   """
+  alias Lemieux.CLI.Learning.Reflection.BoundedJSON
   alias Lemieux.Contract
 
   @encoding "lossless_shared_text/v1"
@@ -173,9 +174,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedText do
       else: Map.new(pairs)
   end
 
-  defp decode(%{"$text" => key} = value, table) when map_size(value) == 1 do
-    with {:ok, text} when is_binary(text) <- Map.fetch(table.texts, key), do: sized(text)
-  end
+  defp decode(%{"$text" => key} = value, table) when map_size(value) == 1,
+    do: BoundedJSON.text(table.texts[key], @maximum)
 
   defp decode(%{"$observation" => key} = value, %{observation_refs?: true} = table)
        when map_size(value) == 1 do
@@ -187,60 +187,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedText do
   defp decode(%{"$observation" => _} = value, _table) when map_size(value) == 1,
     do: {:error, :invalid_shared_text}
 
-  defp decode(%{"$object" => pairs} = value, table) when map_size(value) == 1 do
-    with true <- is_list(pairs),
-         true <- Enum.all?(pairs, &match?([key, _] when is_binary(key), &1)),
-         tuples = Enum.map(pairs, fn [key, item] -> {key, item} end),
-         true <- length(tuples) == MapSet.size(MapSet.new(tuples, &elem(&1, 0))) do
-      decode_object(tuples, table)
-    else
-      _invalid -> {:error, :invalid_shared_text}
-    end
-  end
+  defp decode(%{"$object" => pairs} = value, table) when map_size(value) == 1,
+    do: BoundedJSON.escaped_object(pairs, @maximum, &decode(&1, table))
 
-  defp decode(value, table) when is_map(value), do: decode_object(Map.to_list(value), table)
-
-  defp decode(value, table) when is_list(value) do
-    initial = {:ok, [], 2 + max(0, length(value) - 1)}
-
-    case Enum.reduce_while(value, initial, &decode_list_item(&1, &2, table)) do
-      {:ok, items, size} -> {:ok, Enum.reverse(items), size}
-      error -> error
-    end
-  end
-
-  defp decode(value, _table)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: sized(value)
-
-  defp decode(_value, _table), do: {:error, :invalid_shared_text}
-
-  defp decode_list_item(item, {:ok, items, size}, table) do
-    with {:ok, decoded, bytes} <- decode(item, table),
-         true <- size + bytes <= @maximum do
-      {:cont, {:ok, [decoded | items], size + bytes}}
-    else
-      _invalid -> {:halt, {:error, :invalid_shared_text}}
-    end
-  end
-
-  defp decode_object(pairs, table) do
-    initial = {:ok, %{}, 2 + max(0, length(pairs) - 1)}
-
-    Enum.reduce_while(pairs, initial, fn {key, item}, {:ok, values, size} ->
-      with true <- is_binary(key),
-           {:ok, decoded, bytes} <- decode(item, table),
-           total = size + byte_size(JSON.encode!(key)) + 1 + bytes,
-           true <- total <= @maximum do
-        {:cont, {:ok, Map.put(values, key, decoded), total}}
-      else
-        _invalid -> {:halt, {:error, :invalid_shared_text}}
-      end
-    end)
-  end
-
-  defp sized(value) do
-    size = byte_size(JSON.encode!(value))
-    if size <= @maximum, do: {:ok, value, size}, else: {:error, :invalid_shared_text}
-  end
+  defp decode(value, table), do: BoundedJSON.decode(value, @maximum, &decode(&1, table))
 end

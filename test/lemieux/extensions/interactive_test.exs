@@ -28,6 +28,9 @@ defmodule Lemieux.Extensions.InteractiveTest do
   test "is recorded without options" do
     assert {:ok, harness} = Harness.assemble(Harness.new(), [Interactive])
 
-    assert [%{"module" => "Lemieux.Extensions.Interactive", "options" => %{}}] = harness.applied
+    assert [%{"module" => "Lemieux.Extensions.Interactive", "options" => options}] =
+             harness.applied
+
+    assert options == %{}
   end
 end

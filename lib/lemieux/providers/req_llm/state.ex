@@ -3,9 +3,7 @@ defmodule Lemieux.Providers.ReqLLM.State do
 
   alias Lemieux.Provider.Route
 
-  # The ceiling on one answer from a local model. The adapter moduledoc says why
-  # there has to be one and why only there; this size is a long file written
-  # in a single tool call with room to think first.
+  # Leave room for a long file and reasoning. See Lemieux.Providers.ReqLLM for the Ollama policy.
   @doc "Returns the default output limit for a local model with no published limit."
   @spec default_local_max_tokens() :: pos_integer()
   def default_local_max_tokens, do: 16_384

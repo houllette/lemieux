@@ -13,6 +13,7 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   frontend supports globstars, classes and braces without expanding products.
   Shell and arbitrary external tools do not discover native file scopes.
   """
+  alias Lemieux.Extensions.Workspace.AssetReader
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Harness
   alias Lemieux.Session
@@ -56,7 +57,7 @@ defmodule Lemieux.Extensions.Workspace.Rules do
     with true <- permitted?(path, owner, scope),
          {:ok, stat} <- File.stat(path),
          true <- stat.size <= 32_768 and bytes + stat.size <= 131_072,
-         {:ok, text} <- bounded_read(path),
+         {:ok, text} when text != "" <- AssetReader.Local.read_file(nil, path, 32_768),
          true <- bytes + byte_size(text) <= 131_072,
          true <- String.valid?(text),
          {:ok, attributes, body} <- frontmatter(text),
@@ -80,21 +81,6 @@ defmodule Lemieux.Extensions.Workspace.Rules do
            "#{path}: rule skipped (invalid scope, unreadable, outside trust boundary, or size limit)"
            | notes
          ], bytes}
-    end
-  end
-
-  defp bounded_read(path) do
-    case File.open(path, [:read, :binary]) do
-      {:ok, file} ->
-        data = IO.binread(file, 32_769)
-        File.close(file)
-
-        if is_binary(data) and byte_size(data) <= 32_768,
-          do: {:ok, data},
-          else: {:error, :file_limit}
-
-      error ->
-        error
     end
   end
 
@@ -126,12 +112,7 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   end
 
   defp compile_all(values) do
-    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, compiled} ->
-      case compile(value) do
-        {:ok, pattern} -> {:cont, {:ok, compiled ++ [pattern]}}
-        error -> {:halt, error}
-      end
-    end)
+    Lemieux.Result.traverse(values, &compile/1)
   end
 
   defp compile(value) when is_binary(value) and byte_size(value) in 1..1024 do

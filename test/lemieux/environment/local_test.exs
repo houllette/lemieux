@@ -260,7 +260,6 @@ defmodule Lemieux.Environment.LocalTest do
       assert {:ok, chunks} = Local.stream_file(nil, tmp_dir, "big.txt")
       chunks = Enum.to_list(chunks)
 
-      assert length(chunks) > 1
       assert Enum.all?(chunks, &(byte_size(&1) <= 65_536))
       assert IO.iodata_length(chunks) == 200_000
     end

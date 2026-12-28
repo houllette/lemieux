@@ -3,8 +3,7 @@ defmodule Lemieux.TUI.WindowTest do
 
   alias Lemieux.TUI.Window
 
-  defp lines(n, prefix \\ "line"),
-    do: for(i <- n..1//-1, do: {:lmx, "#{prefix} #{i}"})
+  defp lines(n), do: for(i <- n..1//-1, do: {:lmx, "line #{i}"})
 
   defp text(rows), do: Enum.map(rows, fn {_who, text} -> text end)
 
@@ -153,6 +152,7 @@ defmodule Lemieux.TUI.WindowTest do
     test "the reported depths name the rows that came back" do
       %{rows: rows, bottom: bottom} = view(lines(100), 40, 4, 5)
       count = length(rows)
+      assert count == 4
 
       # depth = bottom + (count - 1 - i), which is the arithmetic every caller
       # does; assert it against what is actually in each row.

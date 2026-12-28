@@ -82,28 +82,28 @@ defmodule Lemieux.Learning.Discovery.Candidate do
          :ok <- interface_validation(attrs["interface_validation"], plan),
          :ok <- exposures(attrs["exposures"]),
          :ok <- nonempty(attrs["mutation_kind"], "mutation_kind"),
-         {:ok, created_at} <- parse_time(Map.get(attrs, "created_at", now())) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "created_at" => DateTime.to_iso8601(created_at),
-        "plan_id" => plan.id,
-        "plan_sha256" => plan.sha256,
-        "scope" => plan.scope,
-        "parents" => attrs["parents"],
-        "content" => ArtifactReference.to_map(content),
-        "proposer" => attrs["proposer"],
-        "rationale" => ArtifactReference.to_map(rationale),
-        "interface_validation" => attrs["interface_validation"],
-        "exposures" => attrs["exposures"],
-        "mutation_kind" => attrs["mutation_kind"],
-        "extensions" => Map.get(attrs, "extensions", %{})
+         {:ok, created_at} <- Plan.created_at(attrs) do
+      candidate = %__MODULE__{
+        sha256: "",
+        id: attrs["id"],
+        created_at: created_at,
+        plan_id: plan.id,
+        plan_sha256: plan.sha256,
+        scope: plan.scope,
+        parents: attrs["parents"],
+        content: content,
+        proposer: attrs["proposer"],
+        rationale: rationale,
+        interface_validation: attrs["interface_validation"],
+        exposures: attrs["exposures"],
+        mutation_kind: attrs["mutation_kind"],
+        extensions: Map.get(attrs, "extensions", %{})
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(candidate), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok, from_verified_map(Map.put(base, "sha256", sha256), content, rationale, created_at)}
+        {:ok, %{candidate | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -166,9 +166,8 @@ defmodule Lemieux.Learning.Discovery.Candidate do
     with {:ok, map} <- Contract.decode(json),
          :ok <- Contract.verify_version(map, "schema_version", @version),
          true <- map["plan_id"] == plan.id and map["plan_sha256"] == plan.sha256,
-         :ok <- verify(map),
-         {:ok, candidate} <- new(plan, map) do
-      {:ok, candidate}
+         :ok <- Contract.verify_digest(map, "sha256") do
+      new(plan, map)
     else
       false -> {:error, :candidate_plan_mismatch}
       {:error, reason} -> {:error, reason}
@@ -179,11 +178,7 @@ defmodule Lemieux.Learning.Discovery.Candidate do
   @spec verify(candidate_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = candidate), do: candidate |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_candidate}
 
@@ -326,34 +321,4 @@ defmodule Lemieux.Learning.Discovery.Candidate do
 
   defp nonempty(value, _field) when is_binary(value) and value != "", do: :ok
   defp nonempty(_value, field), do: {:error, {:invalid_candidate_field, field}}
-
-  defp parse_time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  defp parse_time(_value), do: {:error, :invalid_created_at}
-
-  defp now, do: DateTime.to_iso8601(DateTime.utc_now())
-
-  defp from_verified_map(map, content, rationale, created_at) do
-    %__MODULE__{
-      id: map["id"],
-      sha256: map["sha256"],
-      created_at: created_at,
-      plan_id: map["plan_id"],
-      plan_sha256: map["plan_sha256"],
-      scope: map["scope"],
-      parents: map["parents"],
-      content: content,
-      proposer: map["proposer"],
-      rationale: rationale,
-      interface_validation: map["interface_validation"],
-      exposures: map["exposures"],
-      mutation_kind: map["mutation_kind"],
-      extensions: map["extensions"]
-    }
-  end
 end

@@ -129,8 +129,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
   end
 
   test "refuses another repository root and an in-progress Git operation", ctx do
-    nested = Path.join(ctx.source, "nested")
-    File.mkdir_p!(nested)
+    nested = LemieuxTest.Paths.directory!(ctx.source, "nested")
     assert SourceUpdate.check(source_path: nested) == {:error, {:source_update, :not_checkout}}
     assert SourceUpdate.check(source_path: ctx.base) == {:error, {:source_update, :not_checkout}}
     File.write!(Path.join(ctx.source, ".git/MERGE_HEAD"), git!(ctx.source, ["rev-parse", "HEAD"]))
@@ -156,12 +155,14 @@ defmodule Lemieux.CLI.SourceUpdateTest do
     tasks = start_supervised!(Task.Supervisor)
     target = publish(ctx.seed)
 
+    owner = self()
+
     host =
       UpdateCheck.host(tasks,
         source_path: ctx.source,
         cwd: ctx.seed,
         check_updates: false,
-        get: fn _, _ -> flunk("explicit Git updates must not depend on Hex") end
+        get: fn _, _ -> send(owner, :hex_request) end
       )
 
     state = TUI.new(test_mode: {80, 24}, id: "source-update", model: "test:model", updates: host)
@@ -173,6 +174,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
     staged = finish_task(checking) |> finish_task()
     assert staged.status.update.phase == :apply
     updated = finish_task(staged)
+    refute_received :hex_request
     assert updated.status.update.phase == :restart
     assert updated.status.update.installed == target
     notice = newest_notice(updated)
@@ -222,8 +224,7 @@ defmodule Lemieux.CLI.SourceUpdateTest do
   end
 
   test "a silent Git fetch is bounded and leaves HEAD unchanged", ctx do
-    script = Path.join(ctx.base, "slow-upload-pack")
-    File.write!(script, "#!/bin/sh\nexec sleep 60\n")
+    script = LemieuxTest.Paths.file!(ctx.base, "slow-upload-pack", "#!/bin/sh\nexec sleep 60\n")
     File.chmod!(script, 0o700)
     git!(ctx.source, ["config", "remote.origin.uploadpack", Shell.quoted(script)])
     head = git!(ctx.source, ["rev-parse", "HEAD"])

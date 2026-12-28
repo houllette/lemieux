@@ -86,7 +86,7 @@ defmodule Lemieux.MCP.Auth.FlowTest do
   end
 
   describe "reading the redirect" do
-    test "returns the code when the state matches" do
+    test "returns the code when state matches and the unadvertised iss is absent" do
       {_url, pending} = start()
 
       assert {:ok, "the-code"} =
@@ -123,12 +123,6 @@ defmodule Lemieux.MCP.Auth.FlowTest do
       params = %{"code" => "c", "state" => pending.state, "iss" => "https://mcp.example.com"}
 
       assert {:ok, "c"} = Flow.finish(pending, params)
-    end
-
-    test "an absent iss is accepted when the server does not claim to send one" do
-      {_url, pending} = start()
-
-      assert {:ok, "c"} = Flow.finish(pending, %{"code" => "c", "state" => pending.state})
     end
 
     test "an absent iss is refused when the server said it would send one" do
@@ -212,7 +206,10 @@ defmodule Lemieux.MCP.Auth.FlowTest do
 
     test "a client secret is sent when there is one, and omitted when there is not" do
       {_url, pending} = start()
-      post = fn _url, form -> {:ok, %{"access_token" => form["client_secret"] || "none"}} end
+
+      post = fn _url, form ->
+        {:ok, %{"access_token" => Map.get(form, "client_secret", "none")}}
+      end
 
       assert {:ok, %{"access_token" => "none"}} =
                Flow.exchange(@metadata, @client, pending, "c", post: post)

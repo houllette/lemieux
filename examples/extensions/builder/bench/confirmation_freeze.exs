@@ -25,7 +25,7 @@ ids = ConfirmationCases.prepare(inputs, repository)
 {:ok, receipt} = Tree.read(Path.join(inputs, "inputs.json"))
 
 bench_files =
-  ~w(confirmation.exs confirmation_cases.exs confirmation_grade.exs confirmation_freeze.exs confirmation_control_profile.json)
+  ~w(campaign.exs confirmation.exs confirmation_cases.exs confirmation_grade.exs confirmation_freeze.exs confirmation_control_profile.json)
 
 hashes = Map.new(bench_files, &{&1, Contract.sha256(File.read!(Path.join(__DIR__, &1)))})
 

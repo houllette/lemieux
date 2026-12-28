@@ -27,8 +27,7 @@ defmodule Lemieux.Hooks.CompositionTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"hook_composition_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{runtime: runtime, marker: Path.join(dir, "executed")}
   end
 
@@ -75,8 +74,7 @@ defmodule Lemieux.Hooks.CompositionTest do
 
   defp result(id, provider) do
     assert_receive {:lemieux, ^id, {:finished, :stop}}
-    [_first, request] = Scripted.requests(provider)
-    Enum.find(request.entries, &(&1.type == :tool_result)).payload
+    LemieuxTest.SessionFixtures.tool_result(provider)
   end
 
   defp assert_execution(context, payload, expected) when is_binary(expected) do

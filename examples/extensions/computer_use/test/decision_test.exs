@@ -135,18 +135,22 @@ defmodule LemieuxComputerUse.DecisionTest do
 
       request = Decision.request(%{"actions" => actions}, "Goal", [], [])
 
-      for {key, %{"type" => "choice", "criteria" => criteria}} <- request["questions"] do
+      assert Map.has_key?(request["questions"], "operation")
+
+      for {key, question} <- request["questions"] do
+        assert %{"type" => "choice", "criteria" => criteria} = question
         assert map_size(criteria) in 2..26, "#{count} targets: #{key} has #{map_size(criteria)}"
         assert Enum.all?(Map.values(criteria), &is_binary/1), "#{count} targets: #{key}"
       end
 
       offered =
-        for {"click_target" <> _, %{"criteria" => criteria}} <- request["questions"],
+        for {"click_target" <> suffix, %{"criteria" => criteria}} <- request["questions"],
+            suffix != "_group",
             id <- Map.keys(criteria),
-            String.starts_with?(id, "t"),
             do: id
 
-      assert length(offered) == if(count == 1, do: 0, else: min(count, 676))
+      expected = if count == 1, do: [], else: Enum.map(Enum.take(actions, 676), & &1["id"])
+      assert Enum.sort(offered) == Enum.sort(expected)
     end
   end
 

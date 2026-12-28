@@ -10,6 +10,7 @@ defmodule Lemieux.Environment.SandboxPathsTest do
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   import Bitwise
 
@@ -33,8 +34,8 @@ defmodule Lemieux.Environment.SandboxPathsTest do
 
   describe "the locations an lmx run keeps secrets in" do
     setup %{tmp_dir: tmp_dir} do
-      work = Path.join(tmp_dir, "work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(tmp_dir, "work")
+
       %{root: tmp_dir, work: work}
     end
 
@@ -44,8 +45,8 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       lock = config <> ".extensions.lock"
       File.write!(lock, "{}")
       root = Path.join(context.work, "personal")
-      cache = Path.join(root, ".hex")
-      File.mkdir_p!(cache)
+      cache = Paths.directory!(root, ".hex")
+
       options = options!(["--sandbox", "--config", config]) |> with_state(context.work)
       paths = SecretPaths.paths(options, {__MODULE__, :elsewhere}, context.work, root)
       assert real(lock) in paths
@@ -92,8 +93,7 @@ defmodule Lemieux.Environment.SandboxPathsTest do
 
     test "never hide the working directory: a file kept there is hidden alone", context do
       config = config_file(context.work, "lmx.json")
-      credentials = Path.join(context.work, "tokens.json")
-      File.write!(credentials, "{}")
+      credentials = Paths.file!(context.work, "tokens.json", "{}")
 
       options =
         options!([
@@ -139,8 +139,7 @@ defmodule Lemieux.Environment.SandboxPathsTest do
     # `LMX_CONFIG=~/.config/lmx.json` would have hidden git's settings.
     test "a directory with other things in it is not hidden whole, only lmx's files in it",
          context do
-      shared = Path.join(context.work, "config")
-      File.mkdir_p!(shared)
+      shared = Paths.directory!(context.work, "config")
       File.write!(Path.join(shared, "config.exs"), "import Config\n")
       config = config_file(shared, "lmx.json")
       # The state directory is the config file's: what lmx left there before.
@@ -266,39 +265,19 @@ defmodule Lemieux.Environment.SandboxPathsTest do
     # provider key, and `cat` read it from inside the sandbox because only the
     # literal ~/.lmx was hidden.
     test "cannot read a config file kept outside ~/.lmx", %{tmp_dir: root} do
-      work = Path.join(root, "work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(root, "work")
+
       File.write!(Path.join(work, "notes.txt"), "visible\n")
       config = config_file(Path.join(root, "alt-lmx"))
       sessions = Path.join(root, "sessions")
-      # Named, so building the sandbox creates nothing in the real home.
-      credentials = Path.join([root, "tokens", "mcp.json"])
-
-      options =
-        options!([
-          "--sandbox",
-          "--config",
-          config,
-          "--sessions-dir",
-          sessions,
-          "--credentials",
-          credentials
-        ])
-
-      assert {:ok, prepared} =
-               Runtime.prepare(options,
-                 provider: Scripted.new([]),
-                 store: JSONL.new(sessions),
-                 cwd: work,
-                 state_dir: Path.dirname(config)
-               )
+      prepared = prepare_sandbox(root, work, config)
 
       assert real(Path.dirname(config)) in prepared.sandbox["hidden"]
       assert real(sessions) in prepared.sandbox["hidden"]
 
       environment = prepared.harness.environment
 
-      assert {output, status} = run(environment, "cat '#{config}'", work)
+      assert {output, status} = run(environment, "cat #{LemieuxTest.Shell.quoted(config)}", work)
       assert status != 0, output
       refute output =~ "sk-test-not-a-real-key"
 
@@ -313,24 +292,7 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       config = config_file(work, "lmx.json")
       File.write!(Path.join(work, "notes.txt"), "visible\n")
 
-      options =
-        options!([
-          "--sandbox",
-          "--config",
-          config,
-          "--sessions-dir",
-          Path.join(root, "sessions"),
-          "--credentials",
-          Path.join([root, "tokens", "mcp.json"])
-        ])
-
-      assert {:ok, prepared} =
-               Runtime.prepare(options,
-                 provider: Scripted.new([]),
-                 store: JSONL.new(Path.join(root, "sessions")),
-                 cwd: work,
-                 state_dir: work
-               )
+      prepared = prepare_sandbox(root, work, config)
 
       assert real(config) in prepared.sandbox["hidden"]
       refute real(work) in prepared.sandbox["hidden"]
@@ -344,6 +306,32 @@ defmodule Lemieux.Environment.SandboxPathsTest do
       assert Environment.read_file(environment, work, "lmx.json") == {:error, :eacces}
       assert {:ok, "visible\n"} = Environment.read_file(environment, work, "notes.txt")
     end
+  end
+
+  # Keep all state in the fixture home, including the token store.
+  defp prepare_sandbox(root, work, config) do
+    sessions = Path.join(root, "sessions")
+
+    options =
+      options!([
+        "--sandbox",
+        "--config",
+        config,
+        "--sessions-dir",
+        sessions,
+        "--credentials",
+        Path.join([root, "tokens", "mcp.json"])
+      ])
+
+    assert {:ok, prepared} =
+             Runtime.prepare(options,
+               provider: Scripted.new([]),
+               store: JSONL.new(sessions),
+               cwd: work,
+               state_dir: Path.dirname(config)
+             )
+
+    prepared
   end
 
   defp options!(argv) do
@@ -360,18 +348,15 @@ defmodule Lemieux.Environment.SandboxPathsTest do
   # An explicit --config must exist and be private, as lmx's own is.
   defp config_file(dir, name \\ "config.json") do
     File.mkdir_p!(dir)
-    path = Path.join(dir, name)
 
-    File.write!(
-      path,
+    Paths.private_file!(
+      dir,
+      name,
       JSON.encode!(%{
         "version" => 1,
         "providers" => %{"openai" => %{"api_key" => "sk-test-not-a-real-key"}}
       })
     )
-
-    File.chmod!(path, 0o600)
-    path
   end
 
   defp run(environment, command, cwd) do

@@ -1,51 +1,33 @@
 defmodule Lemieux.Extensions.A2UIRepairTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.SessionFixtures, only: [prompt_and_wait: 2]
   alias Lemieux.Entry
   alias Lemieux.Extensions.A2UI
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
-  alias Lemieux.Store.JSONL
   alias Lemieux.Transcript
   alias Lemieux.TUI.{Blocks, Clipboard, RichText, Theme}
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), cwd: dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp bad, do: File.read!("test/fixtures/a2ui/invalid_chart_sampler.md")
   defp fixed, do: String.replace(bad(), ~s|"sampleRate":"1m"|, ~s|"sampleRate":0.0167|)
 
   defp start(ctx, script, extension_opts \\ [], session_opts \\ []) do
-    {estimate, session_opts} = Keyword.pop(session_opts, :estimated_cost_usd)
     {extra_stop, session_opts} = Keyword.pop(session_opts, :extra_stop)
-    provider = Scripted.new(script, estimated_cost_usd: estimate)
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{A2UI, extension_opts}])
     harness = if extra_stop, do: Harness.append_hooks(harness, stop: extra_stop), else: harness
 
-    opts = [
-      supervisor: ctx.runtime,
-      store: ctx.store,
-      cwd: ctx.cwd,
-      provider: provider,
-      model: "test:a2ui",
-      subscriber: self(),
-      harness: harness
-    ]
+    defaults = [cwd: ctx.tmp_dir, model: "test:a2ui", harness: harness]
 
-    {:ok, session} = Lemieux.start_session(Keyword.merge(opts, session_opts))
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script, Keyword.merge(defaults, session_opts))
+
     {session, provider, harness}
-  end
-
-  defp run(session, prompt) do
-    id = Session.id(session)
-    :ok = Session.prompt(session, prompt)
-    assert_receive {:lemieux, ^id, {:finished, reason}}
-    reason
   end
 
   defp feedback(session),
@@ -59,7 +41,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     {session, provider, _} =
       start(ctx, [Scripted.complete(original), Scripted.complete(repaired)])
 
-    assert run(session, "Show the components") == :stop
+    assert prompt_and_wait(session, "Show the components") == :stop
     [first, second] = Scripted.requests(provider)
 
     assert first.entries
@@ -94,7 +76,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
 
   test "a repeatedly broken answer receives only one repair chance", ctx do
     {session, provider, _} = start(ctx, List.duplicate(Scripted.complete(bad()), 4))
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     assert length(Scripted.requests(provider)) == 2
     assert length(feedback(session)) == 1
   end
@@ -103,7 +85,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     {session, provider, _} =
       start(ctx, List.duplicate(Scripted.complete(bad()), 5), max_continuations: 2)
 
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     assert length(Scripted.requests(provider)) == 3
     assert length(feedback(session)) == 2
     assert List.last(feedback(session)).payload["text"] =~ "2 of 2"
@@ -112,7 +94,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
   test "valid visualizations and a narrow diagram fallback require no extra model turn", ctx do
     answer = "```mermaid\nsequenceDiagram\nA->>B: request\nB-->>A: response\n```"
     {session, provider, _} = start(ctx, [Scripted.complete(answer)])
-    assert run(session, "Show the sequence") == :stop
+    assert prompt_and_wait(session, "Show the sequence") == :stop
     assert length(Scripted.requests(provider)) == 1
     assert feedback(session) == []
     assert Clipboard.presentation(answer, 10, Theme.mono()) =~ "request"
@@ -120,15 +102,15 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
 
   test "each human prompt receives a fresh finite allowance", ctx do
     {session, provider, _} = start(ctx, List.duplicate(Scripted.complete(bad()), 4))
-    assert run(session, "Show charts") == :stop
-    assert run(session, "Try another example") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Try another example") == :stop
     assert length(Scripted.requests(provider)) == 4
     assert length(feedback(session)) == 2
   end
 
   test "an allowance of zero disables repair but retains the catalog", ctx do
     {session, provider, _} = start(ctx, [Scripted.complete(bad())], max_continuations: 0)
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     [request] = Scripted.requests(provider)
     assert request.system =~ A2UI.catalog_id()
     assert feedback(session) == []
@@ -139,7 +121,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
       {session, provider, _} =
         start(ctx, [Scripted.complete(bad()), Scripted.complete(fixed())], [], opts)
 
-      reason = run(session, "Show charts")
+      reason = prompt_and_wait(session, "Show charts")
 
       if expected == :requests,
         do: assert(match?({:budget, %{kind: :requests}}, reason)),
@@ -161,7 +143,9 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
         estimated_cost_usd: 0.6
       )
 
-    assert {:budget, %{spent: 0.5, estimate: 0.6, cap: 1.0}} = run(session, "Show charts")
+    assert {:budget, %{spent: 0.5, estimate: 0.6, cap: 1.0}} =
+             prompt_and_wait(session, "Show charts")
+
     assert length(Scripted.requests(provider)) == 1
   end
 
@@ -169,11 +153,10 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     partial = bad()
     held = [{:text_delta, partial}, {:delay, 60_000}, {:done, :stop}]
     {session, provider, _} = start(ctx, [held, Scripted.complete(fixed())])
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Show charts")
+    id = SessionFixtures.begin_turn(session, "Show charts")
+
     assert_receive {:lemieux, ^id, {:text_delta, %{text: ^partial}}}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
     assert length(Scripted.requests(provider)) == 1
     assert feedback(session) == []
   end
@@ -195,7 +178,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     {session, _provider, harness} =
       start(ctx, [Scripted.complete(bad()), Scripted.complete(bad())])
 
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     id = Session.id(session)
     DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(ctx.runtime), session)
     resumed_provider = Scripted.new([])
@@ -206,7 +189,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
         supervisor: ctx.runtime,
         store: ctx.store,
         provider: resumed_provider,
-        cwd: ctx.cwd,
+        cwd: ctx.tmp_dir,
         harness: harness
       )
 
@@ -215,7 +198,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     assert Scripted.requests(resumed_provider) == []
 
     {fresh, provider, _} = start(ctx, [Scripted.complete(bad()), Scripted.complete(fixed())])
-    assert run(fresh, "[lmx drawing] Please show charts") == :stop
+    assert prompt_and_wait(fresh, "[lmx drawing] Please show charts") == :stop
     assert length(Scripted.requests(provider)) == 2
   end
 
@@ -245,7 +228,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
         Scripted.complete("Use Markdown instead.")
       ])
 
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     assert length(Scripted.requests(provider)) == 3
     entries = Session.snapshot(session).entries
     assert Enum.any?(entries, &match?(%Entry{type: :user, payload: %{"stop_hook" => true}}, &1))
@@ -264,7 +247,7 @@ defmodule Lemieux.Extensions.A2UIRepairTest do
     {session, provider, _} =
       start(ctx, List.duplicate(Scripted.complete(bad()), 4), [], extra_stop: another)
 
-    assert run(session, "Show charts") == :stop
+    assert prompt_and_wait(session, "Show charts") == :stop
     assert length(Scripted.requests(provider)) == 3
     marked = feedback(session)
     assert Enum.count(marked, &String.starts_with?(&1.payload["text"], "[lmx drawing]")) == 1

@@ -38,8 +38,7 @@ defmodule Lemieux.Tools.ReadOnlyBashTest do
   test "narrowing an existing sandbox retains secret exclusions and credential scrubbing", %{
     tmp_dir: dir
   } do
-    secret = Path.join(dir, "secret")
-    File.mkdir_p!(secret)
+    secret = LemieuxTest.Paths.directory!(dir, "secret")
     real_secret = Sandbox.real(secret)
 
     assert Tool.read_only?(ReadOnlyBash)

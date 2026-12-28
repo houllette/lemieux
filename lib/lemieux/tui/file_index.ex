@@ -2,7 +2,7 @@
 # terminal dependency; the listing is a task the screen starts.
 defmodule Lemieux.TUI.FileIndex do
   @moduledoc """
-  Every file under the working directory, for the `@` picker's fuzzy search.
+  A bounded file index for the `@` picker's fuzzy search.
 
   The picker used to list one directory at a time and match names by prefix,
   which found `@lib/lemieux/tui/composer.ex` only for somebody who already
@@ -11,11 +11,11 @@ defmodule Lemieux.TUI.FileIndex do
 
   ## What is listed
 
-  `Lemieux.Tools.Search.Files` — `rg --files`, else `git ls-files`, else a
-  walk that reads `.gitignore` — so the picker offers what a developer's own
-  search would, and nothing from `_build` or `node_modules`. It runs in a
-  task through the session's environment, capped, and is listed again when
-  it is more than a minute old; `render/2` only ever reads the list.
+  `Lemieux.Tools.Search.Files` lists up to 20,000 paths through the
+  session's environment. Which paths appear depends on the available
+  backend (`rg --files`, `git ls-files`, or a walk that reads `.gitignore`).
+  A fuzzy query starts a background listing when the index is missing or
+  at least a minute old. Rendering only reads cached results.
 
   ## How matches rank
 
@@ -110,8 +110,6 @@ defmodule Lemieux.TUI.FileIndex do
   # Greedy, leftmost: each query character takes the first place it fits.
   # Consecutive characters score more than scattered ones, and a character at
   # the start of a word more still.
-  defp score(_path, []), do: 0
-
   defp score(path, needle), do: walk(path, needle, nil, nil, 0)
 
   defp walk(_path, [], _previous, _last, score), do: score

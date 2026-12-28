@@ -269,7 +269,7 @@ defmodule Lemieux.Extensions.Continuation do
 
   defp continue_plan(config, session) do
     case open_plan(session) do
-      [] -> completion_check(config, session)
+      [] when not config.completion_check -> :allow
       open -> plan_continuation(config, current_run(session), open)
     end
   end
@@ -284,30 +284,26 @@ defmodule Lemieux.Extensions.Continuation do
   # A plan open but written before this prompt is not this prompt's work, and
   # does not hold the completion check back either.
   defp plan_continuation(config, run, open) do
-    used = count(run, @marker)
-
     cond do
       Watches.waiting?(run) ->
         :allow
 
-      not planned?(run) ->
+      open == [] or not planned?(run) ->
         check_requirements(config, run)
 
-      used < config.max_continuations and worked_since?(run, @marker) ->
-        {:deny, plan_message(open, used + 1, config.max_continuations)}
-
       true ->
-        :allow
+        used = count(run, @marker)
+
+        if used < config.max_continuations and worked_since?(run, @marker),
+          do: {:deny, plan_message(open, used + 1, config.max_continuations)},
+          else: :allow
     end
   end
-
-  defp completion_check(%__MODULE__{completion_check: false}, _session), do: :allow
-  defp completion_check(config, session), do: check_requirements(config, current_run(session))
 
   defp check_requirements(%__MODULE__{completion_check: false}, _run), do: :allow
 
   defp check_requirements(_config, run) do
-    if not Watches.waiting?(run) and count(run, @check_marker) == 0 and
+    if count(run, @check_marker) == 0 and
          Enum.any?(run, &match?(%Entry{type: :tool_result}, &1)),
        do: {:deny, check_message()},
        else: :allow

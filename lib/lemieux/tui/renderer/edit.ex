@@ -1,5 +1,3 @@
-# Guarded as `Lemieux.TUI.ToolText` is: rows are built through it, and it
-# only exists with the optional terminal dependency.
 if Code.ensure_loaded?(ExRatatui.CodeBlock) do
   defmodule Lemieux.TUI.Renderer.Edit do
     @moduledoc """

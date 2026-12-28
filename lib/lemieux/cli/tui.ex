@@ -17,6 +17,9 @@ defmodule Lemieux.CLI.TUI do
   which catches an incomplete package before `dlopen` produces a stack trace.
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1, usage_fail: 1]
+  import Lemieux.CLI.Startup, only: [step: 4]
+
   alias Lemieux.CLI
   alias Lemieux.CLI.AccountUsage
   alias Lemieux.CLI.CodexModels.Watcher
@@ -62,9 +65,9 @@ defmodule Lemieux.CLI.TUI do
          :ok <- available(),
          :ok <- Manager.startup(options, opts),
          {:ok, permissions} <- Runtime.permissions(options, opts) do
-      start(Runtime.project_mcp(options, opts), Keyword.put(opts, :permissions, permissions))
+      start(options, Keyword.put(opts, :permissions, permissions))
     else
-      {:error, :usage, message} -> fail(message, 2)
+      {:error, :usage, message} -> usage_fail(message)
       {:error, message} -> fail(message)
     end
   end
@@ -194,7 +197,6 @@ defmodule Lemieux.CLI.TUI do
         host -> host
       end
 
-    opts = Keyword.put(opts, :updates, updates)
     {factory, opts} = Keyword.pop(opts, :resume_reporter)
     reporter = if factory && not Keyword.has_key?(opts, :store), do: factory.(options)
     opts = Keyword.put(opts, :interactive?, true)
@@ -599,11 +601,11 @@ defmodule Lemieux.CLI.TUI do
       end)
 
     with {:ok, opts} <-
-           boot_step(app, :routes, "Register model routes", fn ->
+           step(opts, :routes, "Register model routes", fn ->
              Runtime.with_routes(options, opts)
            end),
          {:ok, options, opts} <-
-           boot_step(app, :profile, "Prepare extension profile", fn ->
+           step(opts, :profile, "Prepare extension profile", fn ->
              ExtensionExperience.prepare(options, opts)
            end),
          :ok <-
@@ -636,7 +638,7 @@ defmodule Lemieux.CLI.TUI do
     list_sessions = fn -> SessionIndex.recent(store) end
 
     options =
-      boot_step(app, :model, "Resolve startup model", fn ->
+      step(opts, :model, "Resolve startup model", fn ->
         Checks.resolve_model(options, opts)
       end)
 
@@ -647,32 +649,32 @@ defmodule Lemieux.CLI.TUI do
     provider_task =
       Task.Supervisor.async_nolink(tasks, fn ->
         discovered =
-          boot_step(app, :provider, "Discover provider", fn ->
+          step(opts, :provider, "Discover provider", fn ->
             discover_startup_provider(options, opts)
           end)
 
         with {:ok, provider} <- discovered,
-             :ok <- boot_step(app, :catalog, "Load model catalog", &load_catalog/0) do
+             :ok <- step(opts, :catalog, "Load model catalog", &load_catalog/0) do
           {:ok, provider}
         end
       end)
 
     try do
       with {:ok, discovered} <-
-             boot_step(app, :workspace, "Discover workspace", fn -> workspace(options, opts) end),
+             step(opts, :workspace, "Discover workspace", fn -> workspace(options, opts) end),
            opts = Keyword.put(opts, :workspace, discovered),
            {:ok, standard_tools} <-
-             boot_step(app, :tools, "Assemble tools", fn ->
+             step(opts, :tools, "Assemble tools", fn ->
                Runtime.standard_tools(options, opts)
              end),
            {:ok, provider} <-
              Task.await(provider_task, :infinity),
            {:ok, prepared} <-
-             boot_step(app, :harness, "Prepare harness", fn ->
+             step(opts, :harness, "Prepare harness", fn ->
                Runtime.prepare(options, Keyword.put(opts, :provider, provider))
              end),
            {:ok, session} <-
-             boot_step(app, :session, "Start session", fn ->
+             step(opts, :session, "Start session", fn ->
                started(Runtime.start(prepared, subscriber: subscribers(app, opts)))
              end) do
         ConfigReload.start(session, app, options, opts)
@@ -680,8 +682,6 @@ defmodule Lemieux.CLI.TUI do
         options = %{options | model: prepared.model}
         first_run = first_run(options, opts)
 
-        # The resolved harness is what determines skills, notices, status, and
-        # the commands for both the session and the screen.
         ready =
           app_options(options, opts,
             harness: prepared.harness,
@@ -745,14 +745,6 @@ defmodule Lemieux.CLI.TUI do
     end
   end
 
-  defp boot_step(app, id, text, work) do
-    send(app, {:startup_step, id, text, "busy"})
-    result = work.()
-    status = if match?({:error, _reason}, result), do: "fail", else: "ok"
-    send(app, {:startup_step, id, text, status})
-    result
-  end
-
   defp new_session(options, opts, prepared) do
     fn subscriber ->
       new_opts =
@@ -775,12 +767,10 @@ defmodule Lemieux.CLI.TUI do
 
   # A transcript another `lmx` holds is refused by the session with the
   # holder's details; the screen gets the sentence saying whose it is.
-  defp started({:ok, session}), do: {:ok, session}
-
   defp started({:error, {:session_locked, _holder} = reason}),
     do: {:error, Errors.describe(reason)}
 
-  defp started(error), do: error
+  defp started(result), do: result
 
   # The panel is what says a key is missing: a startup notice saying it too
   # put two different instructions on the first screen. `opts` goes along so
@@ -875,7 +865,7 @@ defmodule Lemieux.CLI.TUI do
   # providers (`Lemieux.CLI.Runtime.tui_provider/1`), so the model chosen is
   # reached directly, as `/model ollama:NAME` after a failed start is.
   defp local_options(options, opts) do
-    case Ollama.local_model(%{options | ixway: nil}, ollama_opts(options, opts)) do
+    case Ollama.local_model(%{options | ixway: nil}, Models.ollama_opts(options, opts)) do
       {:ok, %{model: model}} ->
         {:ok, chosen(options, model)}
 
@@ -1077,7 +1067,7 @@ defmodule Lemieux.CLI.TUI do
   @spec discovered_models(options :: Options.t(), opts :: keyword()) ::
           [String.t() | {:preferred, String.t()}]
   def discovered_models(%Options{} = options, opts) do
-    ollama = ollama_opts(options, opts)
+    ollama = Models.ollama_opts(options, opts)
     served = Ollama.served(options, ollama)
     ollama = Keyword.put(ollama, :served, served)
     offered = Ollama.models(options, ollama)
@@ -1108,25 +1098,10 @@ defmodule Lemieux.CLI.TUI do
 
   defp led_by(offered, {:error, _none}), do: offered
 
-  # What `Lemieux.CLI.Ollama` is asked with: the host's `:ollama`, and the
-  # models `lmx` used most recently to rank its pick, as a first start ranks
-  # it (`Lemieux.CLI.Models.local/2`).
-  defp ollama_opts(options, opts) do
-    opts
-    |> Keyword.get(:ollama, [])
-    |> Keyword.put_new_lazy(:recent, fn -> State.recent_models(options.host.state_dir) end)
-  end
-
   # Supplied here rather than defaulted inside the app, for the reason the size is
   # measured here: writing an escape sequence is an effect on a stream, and the app
   # is a library module a host may have embedded somewhere with no business
   # retitling anything. This host owns a local terminal, so it asks.
-  #
-  # `Lemieux.Terminal` rather than `ExRatatui.set_terminal_title/1`, which writes
-  # through the NIF to this process's own stdout — the right terminal only for
-  # `:local`, and `lmx` is about to grow other transports. Public for the reason
-  # `app_options/3` is: a screen that silently stopped being handed one looks from
-  # the outside like a feature nobody built.
   @doc false
   @spec title() :: (String.t() -> :ok | {:error, term()})
   def title, do: &Terminal.title(&1, :local)
@@ -1241,8 +1216,6 @@ defmodule Lemieux.CLI.TUI do
     end
   end
 
-  # The app draws and polls in its own process; this one has nothing to do but
-  # wait for it to stop, which is what leaving the UI does.
   defp await(pid) do
     ref = Process.monitor(pid)
 
@@ -1253,10 +1226,7 @@ defmodule Lemieux.CLI.TUI do
     end
   end
 
-  # The terminal UI's modules are compiled only where `ex_ratatui` is loaded
-  # (`if Code.ensure_loaded?(ExRatatui.App)`), so a copy of lemieux compiled
-  # before the dependency was added has none of them until it is compiled
-  # again, which for a path dependency takes a forced `deps.compile`.
+  # Adding ex_ratatui to a path dependency requires recompiling the guarded screen modules.
   defp not_compiled do
     """
     the terminal UI is not built into this copy of lemieux.
@@ -1281,11 +1251,5 @@ defmodule Lemieux.CLI.TUI do
     Install an official OTP release-built `lmx` binary, or run lmx from a
     source checkout with `mix lmx`.\
     """
-  end
-
-  defp fail(message, status \\ 1) do
-    IO.puts(:stderr, "lmx: #{message}")
-
-    {:error, status}
   end
 end

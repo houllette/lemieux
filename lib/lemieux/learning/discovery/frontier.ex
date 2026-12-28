@@ -128,7 +128,7 @@ defmodule Lemieux.Learning.Discovery.Frontier do
     with {:ok, map} <- Contract.decode(json),
          :ok <- Contract.verify_version(map, "schema_version", @version),
          true <- map["plan_id"] == plan.id and map["plan_sha256"] == plan.sha256,
-         :ok <- verify(map) do
+         :ok <- Contract.verify_digest(map, "sha256") do
       {:ok, from_verified_map(map)}
     else
       false -> {:error, :frontier_plan_mismatch}
@@ -140,11 +140,7 @@ defmodule Lemieux.Learning.Discovery.Frontier do
   @spec verify(frontier_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = frontier), do: frontier |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_frontier}
 
@@ -191,9 +187,7 @@ defmodule Lemieux.Learning.Discovery.Frontier do
     grouped = Enum.group_by(evaluations, & &1.candidate_id)
     gates = constraint_gates(plan, candidates, grouped)
 
-    candidates
-    |> Enum.sort_by(& &1.id)
-    |> Enum.reduce({[], []}, fn candidate, {eligible, excluded} ->
+    Enum.reduce(candidates, {[], []}, fn candidate, {eligible, excluded} ->
       observations = Map.get(grouped, candidate.id, [])
 
       case eligibility(candidate, observations, gates) do
@@ -219,8 +213,10 @@ defmodule Lemieux.Learning.Discovery.Frontier do
   # Built-in gates run first so a candidate with no evidence at all is
   # reported as such rather than as a regression it could not have committed.
   defp eligibility(candidate, observations, gates) do
-    with :ok <- eligibility(candidate, observations),
-         do: constrained_by_all(gates, candidate, observations)
+    with :ok <- eligibility(candidate, observations) do
+      # The first gate to reject in plan order determines the reason.
+      verify_all(gates, &constrained(&1, candidate, observations))
+    end
   end
 
   defp eligibility(%Candidate{interface_validation: %{"status" => status}}, _evaluations)
@@ -238,16 +234,6 @@ defmodule Lemieux.Learning.Discovery.Frontier do
       Enum.all?(evaluations, &Evaluation.eligible?/1) -> :ok
       true -> {:error, :evidence_incomplete}
     end
-  end
-
-  # Gates run in plan order; the first one that rejects names the reason.
-  defp constrained_by_all(gates, candidate, observations) do
-    Enum.reduce_while(gates, :ok, fn gate, :ok ->
-      case constrained(gate, candidate, observations) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
   end
 
   defp constraint_gates(plan, candidates, grouped) do

@@ -3,7 +3,6 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
 
   alias Lemieux.CLI.{Config, Options, Runtime, SystemOneInference}
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -163,8 +162,7 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
 
     {:ok, _} = load(dir, config)
     {:ok, options} = Options.parse(["--config", Path.join(dir, "config.json"), "--no-delegate"])
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     provider = Scripted.new([Scripted.complete("done")])
 
     {:ok, session} =
@@ -173,7 +171,7 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
         provider: provider,
         model: "test:fixed",
         cwd: dir,
-        store: JSONL.new(dir),
+        store: store,
         extensions: [Redact]
       )
 
@@ -221,8 +219,7 @@ defmodule Lemieux.CLI.SystemOneInferenceTest do
   end
 
   defp load(dir, settings) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(settings))
+    path = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(settings))
     Config.load(path)
   end
 end

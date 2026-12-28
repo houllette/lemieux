@@ -19,11 +19,7 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   def pricing_context(options),
     do: Keyword.get(options, :pricing_context, %{api: "realtime"})
 
-  # A realistic upper estimate, not a worst case. The old one priced every
-  # encoded byte as a token and reserved the model's whole output limit — 64K
-  # tokens for a Sonnet-class model, about a dollar a request — so
-  # `--max-cost-usd 5` stopped a session after two or three turns that had
-  # cost cents. Unknown pricing still answers `nil`, and the gate still refuses.
+  # The Lemieux.Provider.estimate_cost/2 callback explains the reservation policy.
   @doc "Estimates the cost of a request using the selected model and options."
   @spec estimate(
           request :: Request.t(),
@@ -139,14 +135,9 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   # usage. An explicit service tier needs its actual tariff. Charging the
   # standard rate for priority service would under-reserve a capped job.
   #
-  # Rates that cannot be list prices answer `nil`, and the gate refuses as it
-  # always did: none; negative (OpenRouter's routers carry -1,000,000 as a
-  # "priced by whatever answers" sentinel, which would make a cap impossible
-  # to reach); or not in USD (Z.AI's coding plan is priced in credits, and its
-  # zero rates would read as free). Reasoning is priced as `ReqLLM.Billing`
-  # would: at `cost.reasoning` when the model has one, else at the output rate
-  # when the usage says reasoning is billed beside output (Gemini), else not
-  # at all (OpenAI counts it inside `output_tokens`).
+  # Negative routing sentinels defeat cost caps, and credit plans can look
+  # free at their published zero rates. See docs/providers.md for how the
+  # fallback follows ReqLLM.Billing on reasoning tokens.
   defp list_rates(model, input) do
     case PriceBands.from_model(model) do
       [%{up_to: limit} = low, high] ->
@@ -304,22 +295,8 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
   defp short_writes?(_), do: false
 
   defp whole_usage?(usage) do
-    reported? =
-      case Map.get(usage, "usage_reported") do
-        nil ->
-          true
-
-        true ->
-          true
-
-        %{} = reported ->
-          Map.get(reported, "input") != false and Map.get(reported, "output") != false
-
-        _unreported ->
-          false
-      end
-
-    reported? and is_number(usage["input_tokens"]) and is_number(usage["output_tokens"]) and
+    Usage.reported?(usage) and is_number(usage["input_tokens"]) and
+      is_number(usage["output_tokens"]) and
       Map.get(usage, "billing_usage_complete") != false
   end
 
@@ -415,24 +392,15 @@ defmodule Lemieux.Providers.ReqLLM.Pricing do
 
   defp last_measured([entry | rest], suffix), do: last_measured(rest, [entry | suffix])
 
-  # Anthropic reports cache reads and writes beside `input_tokens`; OpenAI
-  # counts cached tokens inside it. `input_includes_cached` says which, as it
-  # does for `Lemieux.Context`.
+  # Billing accepts two extra cache aliases. Keep them out of forecasts
+  # to preserve reservations for bare usage maps from embedders.
   defp measured_input(usage) do
-    input = usage_count(usage, ["input_tokens"])
-    cached = usage_count(usage, ["cache_read_tokens", "cached_tokens"])
-    written = usage_count(usage, ["cache_write_tokens", "cache_creation_tokens"])
+    tokens =
+      usage
+      |> Map.drop(["cache_read_input_tokens", "cache_creation_input_tokens"])
+      |> measured_tokens()
 
-    uncached =
-      if Map.get(usage, "input_includes_cached") in [true, "true"],
-        do: max(input - cached - written, 0),
-        else: input
-
-    %{
-      total: uncached + cached + written,
-      cached: cached,
-      output: usage_count(usage, ["output_tokens"]) + usage_count(usage, ["reasoning_tokens"])
-    }
+    %{total: total_input(tokens), cached: tokens.cached, output: tokens.output + tokens.reasoning}
   end
 
   defp usage_count(usage, keys) do

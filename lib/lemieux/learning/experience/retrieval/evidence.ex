@@ -189,7 +189,10 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
   defp assessment(lesson) do
     with {:ok, plan} <- lesson.experience["plan"] |> JSON.encode!() |> Plan.decode(),
          {:ok, candidates} <-
-           decode_all(lesson.experience["candidates"], &Candidate.decode(plan, JSON.encode!(&1))),
+           Lemieux.Result.traverse(
+             lesson.experience["candidates"],
+             &Candidate.decode(plan, JSON.encode!(&1))
+           ),
          {:ok, evaluations} <-
            decode_evaluations(plan, candidates, lesson.experience["evaluations"]) do
       policy = Policy.read(plan)
@@ -200,7 +203,7 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
         "calibration" => Calibration.summarize(plan, candidates, usable, policy),
         "candidates" =>
           Map.new(Enum.filter(candidates, &(&1.id in lesson.candidate_ids)), fn candidate ->
-            {candidate.id, comparison(plan, candidate, candidates, evaluations, policy)}
+            {candidate.id, comparison(plan, candidate, candidates, evaluations, usable, policy)}
           end)
       }
     else
@@ -208,7 +211,7 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
     end
   end
 
-  defp comparison(plan, candidate, candidates, evaluations, policy) do
+  defp comparison(plan, candidate, candidates, evaluations, usable, policy) do
     selected = Enum.filter(evaluations, &(&1.candidate_id == candidate.id))
 
     signatures = Enum.map(selected, &Digest.signature(&1, nil, policy))
@@ -220,7 +223,6 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
         "causes" => signatures |> Enum.map(& &1["cause"]) |> Enum.uniq() |> Enum.sort()
       }
     else
-      usable = Enum.reject(evaluations, &infrastructure?(Digest.signature(&1, nil, policy)))
       comparison_result(Calibration.realized(plan, candidate, candidates, usable, policy))
     end
   end
@@ -245,19 +247,10 @@ defmodule Lemieux.Learning.Experience.Retrieval.Evidence do
   defp decode_evaluations(plan, candidates, evaluations) do
     index = Map.new(candidates, &{&1.id, &1})
 
-    decode_all(evaluations, fn map ->
+    Lemieux.Result.traverse(evaluations, fn map ->
       case Map.fetch(index, map["candidate_id"]) do
         {:ok, candidate} -> Evaluation.decode(plan, candidate, JSON.encode!(map))
         :error -> {:error, :missing_candidate}
-      end
-    end)
-  end
-
-  defp decode_all(maps, decode) do
-    Enum.reduce_while(maps, {:ok, []}, fn map, {:ok, decoded} ->
-      case decode.(map) do
-        {:ok, value} -> {:cont, {:ok, decoded ++ [value]}}
-        error -> {:halt, error}
       end
     end)
   end

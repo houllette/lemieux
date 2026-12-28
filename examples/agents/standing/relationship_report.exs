@@ -68,15 +68,15 @@ defmodule Standing.RelationshipReport do
       old = events["pool"].evidence["episode_revision"]
       update = put(history, "pool", "Set pool_size=9 for Runner.", [old])
       state = %{state | events: Map.put(events, "pool", update)}
-      stale = turn(state, route, :current, "Runner", [], "abstain")
+      stale = turn(state, route, :current, "Runner", [], "abstain", outcome: "stale")
       {replacement, fresh} = :timer.tc(fn -> project(state, 2) end)
 
       corrected =
         turn(state, fresh, :current, "Worker", ~w(pool retry), "pool_size=9 retry_cap=5")
 
       :ok = Episodes.forget(history, update.evidence["episode_revision"])
-      withdrawn = turn(state, fresh, :current, "Runner", [], "abstain")
-      reverse = turn(state, fresh, :impact, "Runner", [], "abstain")
+      withdrawn = turn(state, fresh, :current, "Runner", [], "abstain", outcome: "stale")
+      reverse = turn(state, fresh, :impact, "Runner", [], "abstain", outcome: "stale")
       scored = turns ++ [stale, corrected, withdrawn, reverse]
 
       %{
@@ -234,8 +234,8 @@ defmodule Standing.RelationshipReport do
         "lib/invoice.ex pool_size=4 retry_cap=5",
         limit: 4096
       ),
-      turn(state, route, :dependencies, "Runner", [], "abstain"),
-      turn(state, route, :current, "Unrelated", [], "abstain")
+      turn(state, route, :dependencies, "Runner", [], "abstain", outcome: "unqualified"),
+      turn(state, route, :current, "Unrelated", [], "abstain", outcome: "unqualified")
     ]
   end
 

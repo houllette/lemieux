@@ -22,10 +22,6 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Remote do
   #     `lmx` fail while a perfectly good copy sat in the cache. A catalog
   #     named by a direct `marketplace.json` URL is remembered the same way,
   #     as the body last fetched.
-  #
-  # A pinned entry's `ref` is only where the clone starts. A clone of a
-  # branch that has since been deleted is tried again from the default
-  # branch, and the pin is fetched by its id from there.
 
   @manifest_limit 2_000_000
   @github ~r/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:@[^\s]+)?$/
@@ -79,8 +75,6 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Remote do
          {:ok, root, diagnostics} <- materialize(git_url, source, opts),
          {:ok, relative} <- safe_relative(path, root) do
       {:ok, Path.join(root, relative), diagnostics}
-    else
-      {:error, _reason} = error -> error
     end
   end
 
@@ -114,12 +108,8 @@ defmodule Lemieux.Extensions.Workspace.Plugin.Remote do
   defp local_manifest(source) do
     path = source |> Path.expand() |> manifest_path()
 
-    case File.read(path) do
-      {:ok, contents} ->
-        {:ok, %{contents: contents, path: path, root: marketplace_root(path), diagnostics: []}}
-
-      {:error, reason} ->
-        {:error, "could not read marketplace #{path}: #{:file.format_error(reason)}"}
+    with {:ok, contents} <- read_materialized(path) do
+      {:ok, %{contents: contents, path: path, root: marketplace_root(path), diagnostics: []}}
     end
   end
 

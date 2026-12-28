@@ -6,12 +6,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import select
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
-import threading
 import unittest
 import importlib.util
 from unittest.mock import patch
@@ -23,12 +23,32 @@ spec.loader.exec_module(installer)
 
 
 class ReleaseToolsTest(unittest.TestCase):
+    # Keep the platform contract independent of install.py for subprocess checks.
+    UNIX_TARGETS = {("Darwin", "arm64"): "macos_silicon", ("Darwin", "x86_64"): "macos",
+                    ("Linux", "x86_64"): "linux"}
+
+    def unix_target(self, targets=installer.TARGETS):
+        target = targets.get((platform.system(), platform.machine().lower()))
+        if target is None:
+            self.skipTest("Unix installer only")
+        return target
+
+    def checksums(self, root, check=False):
+        # These fixtures declare their own predecessors, independent of release CI.
+        env = os.environ.copy()
+        env.pop("LMX_PREVIOUS_RELEASE", None)
+        return subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)],
+                              env=env, check=check, capture_output=True, text=True)
+
+    def rejected_candidate(self, root, diagnostic):
+        failed = self.checksums(root)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(diagnostic, failed.stderr)
+        return failed
+
     def test_incomplete_candidate_cannot_produce_checksums(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), directory],
-                                    capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Missing or empty", result.stderr)
+            self.rejected_candidate(directory, "Missing or empty")
             self.assertFalse((Path(directory) / "SHA256SUMS").exists())
 
     def archive(self, root, target, version="0.1.0", unsafe=None, modes=None):
@@ -52,10 +72,7 @@ class ReleaseToolsTest(unittest.TestCase):
         return archive, sums
 
     def test_installer_verifies_integrity_and_switches_full_version_directories(self):
-        target = {("Darwin", "arm64"): "macos_silicon", ("Darwin", "x86_64"): "macos",
-                  ("Linux", "x86_64"): "linux"}.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target(self.UNIX_TARGETS)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, sums = self.archive(root, target)
@@ -96,27 +113,35 @@ class ReleaseToolsTest(unittest.TestCase):
             # The installer resolves the prefix (macOS keeps /var under /private).
             self.assertEqual(launcher.read_text(), installer.wrapper((root / "install").resolve() / "share/lmx"))
 
+    def write_target(self, root, info, grammar_mode=None):
+        files = {f"releases/{info['version']}/release.json": (json.dumps(info).encode(), 0o644)}
+        if grammar_mode is not None:
+            files["lib/jsv-0.21.2/priv/grammars/email-address.abnf"] = (b"grammar", grammar_mode)
+        with tarfile.open(root / f"lmx_{info['target']}.tar.gz", "w:gz") as archive:
+            for name, (data, mode) in files.items():
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                entry.mode = mode
+                archive.addfile(entry, io.BytesIO(data))
+
+    def write_candidate(self, root, version="0.1.0", *, dependencies=None, linux_edit=None, grammar_modes=None):
+        for target in ("linux", "macos", "macos_silicon", "windows"):
+            # Every key Lmx.Release writes into release.json.
+            info = {"version": version, "target": target, "build_id": "a" * 64,
+                    "native_id": "b" * 64, "dependency_id": "d" * 64, "config_id": "e" * 64,
+                    "erts": "17", "elixir": "1.20.2", "dependencies": dependencies or {},
+                    "hot_modules": [], "upgrade_from": []}
+            if target == "linux" and linux_edit:
+                linux_edit(info)
+            self.write_target(root, info, grammar_modes[target] if grammar_modes is not None else None)
+        for name in ("LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs"):
+            (root / name).write_text("fixture")
+
     def test_complete_candidate_manifest_binds_every_target_to_its_archive(self):
-        import io
-        import json
-        import tarfile
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for target in ("linux", "macos", "macos_silicon", "windows"):
-                # Every key Lmx.Release writes into release.json.
-                info = {"version": "0.1.0", "target": target, "build_id": "a" * 64,
-                        "native_id": "b" * 64, "dependency_id": "d" * 64, "config_id": "e" * 64,
-                        "erts": "17", "elixir": "1.20.2", "dependencies": {"ex_ratatui": "0.16.0"},
-                        "hot_modules": [], "upgrade_from": []}
-                body = json.dumps(info).encode()
-                with tarfile.open(root / f"lmx_{target}.tar.gz", "w:gz") as archive:
-                    entry = tarfile.TarInfo("releases/0.1.0/release.json")
-                    entry.size = len(body)
-                    archive.addfile(entry, io.BytesIO(body))
-            for name in ("LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs"):
-                (root / name).write_text("fixture")
-            written = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)],
-                                     check=True, capture_output=True, text=True)
+            self.write_candidate(root, dependencies={"ex_ratatui": "0.16.0"})
+            written = self.checksums(root, check=True)
             # The key is offline: the script signs nothing, and names what is left
             # to sign and which consumer needs each signature.
             self.assertIn("SHA256SUMS.sig and update.json.sig", written.stdout)
@@ -129,6 +154,7 @@ class ReleaseToolsTest(unittest.TestCase):
             self.assertEqual(len(manifest["targets"]), 4)
             for target, info in manifest["targets"].items():
                 self.assertEqual(info["target"], target)
+                self.assertEqual(info["dependencies"], {"ex_ratatui": "0.16.0"})
                 self.assertEqual(info["sha256"], hashlib.sha256((root / f"lmx_{target}.tar.gz").read_bytes()).hexdigest())
             # A declared hot path must have evidence for these exact archive
             # and plan bytes; the synthetic fixture cannot stand in for it.
@@ -136,14 +162,8 @@ class ReleaseToolsTest(unittest.TestCase):
             info = dict(manifest["targets"][target])
             info.pop("sha256")
             info["upgrade_from"] = [{"version": "0.0.9", "build_id": "c" * 64}]
-            body = json.dumps(info).encode()
-            with tarfile.open(root / f"lmx_{target}.tar.gz", "w:gz") as archive:
-                entry = tarfile.TarInfo("releases/0.1.0/release.json")
-                entry.size = len(body)
-                archive.addfile(entry, io.BytesIO(body))
-            failed = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)], capture_output=True, text=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn("Missing actual artifact qualification", failed.stderr)
+            self.write_target(root, info)
+            self.rejected_candidate(root, "Missing actual artifact qualification")
             digest = hashlib.sha256((root / f"lmx_{target}.tar.gz").read_bytes()).hexdigest()
             qualified_to = dict(info, sha256=digest)
             report = {"to": qualified_to, "target": target, "from": {"version": "0.0.9", "build_id": "c" * 64},
@@ -154,17 +174,13 @@ class ReleaseToolsTest(unittest.TestCase):
                       "interrupted_preparation_fallback": True, "failed_health_rolled_back": True,
                       "failed_build_quarantined": True}
             (root / f"upgrade-report-{target}.json").write_text(json.dumps(report))
-            failed = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)], capture_output=True, text=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn("upgrade/downgrade qualification", failed.stderr)
+            self.rejected_candidate(root, "upgrade/downgrade qualification")
             report["live_downgrade"] = True
             (root / f"upgrade-report-{target}.json").write_text(json.dumps(report))
-            subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)], check=True, capture_output=True)
+            self.checksums(root, check=True)
             report["plan_sha256"] = "0" * 64
             (root / f"upgrade-report-{target}.json").write_text(json.dumps(report))
-            failed = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)], capture_output=True, text=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn("does not match candidate/plan", failed.stderr)
+            self.rejected_candidate(root, "does not match candidate/plan")
 
     def test_manifest_entries_the_updater_would_reject_are_refused(self):
         # Lmx.Update.select/2 refuses an entry missing any identity field, an
@@ -172,9 +188,6 @@ class ReleaseToolsTest(unittest.TestCase):
         # version with a build digest (predecessors?/2). Such a manifest would
         # be signed, published and then refused by every installed lmx, so
         # the candidate script refuses it first.
-        import io
-        import json
-        import tarfile
         def predecessor(version, build_id):
             return lambda info: info.update(upgrade_from=[{"version": version, "build_id": build_id}])
         cases = (("config_id", "0.1.0", lambda info: info.pop("config_id")),
@@ -188,33 +201,14 @@ class ReleaseToolsTest(unittest.TestCase):
         for expected, version, edit in cases:
             with self.subTest(expected=expected, version=version), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                for target in ("linux", "macos", "macos_silicon", "windows"):
-                    info = {"version": version, "target": target, "build_id": "a" * 64,
-                            "native_id": "b" * 64, "dependency_id": "d" * 64, "config_id": "e" * 64,
-                            "erts": "17", "elixir": "1.20.2", "dependencies": {}, "hot_modules": [],
-                            "upgrade_from": []}
-                    if target == "linux" and edit:
-                        edit(info)
-                    body = json.dumps(info).encode()
-                    with tarfile.open(root / f"lmx_{target}.tar.gz", "w:gz") as archive:
-                        entry = tarfile.TarInfo(f"releases/{version}/release.json")
-                        entry.size = len(body)
-                        archive.addfile(entry, io.BytesIO(body))
-                for name in ("LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs"):
-                    (root / name).write_text("fixture")
-                result = subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)],
-                                        capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(expected, result.stderr)
+                self.write_candidate(root, version, linux_edit=edit)
+                result = self.rejected_candidate(root, expected)
                 self.assertIn("updater", result.stderr)
                 self.assertFalse((root / "update.json").exists())
                 self.assertFalse((root / "SHA256SUMS").exists())
 
     def test_installer_rejects_traversal_before_pointer_changes(self):
-        target = {("Darwin", "arm64"): "macos_silicon", ("Darwin", "x86_64"): "macos",
-                  ("Linux", "x86_64"): "linux"}.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target(self.UNIX_TARGETS)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, sums = self.archive(root, target, unsafe="../../outside")
@@ -223,13 +217,11 @@ class ReleaseToolsTest(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("unsafe release archive", result.stderr)
-            self.assertFalse((root / "outside").exists())
+            self.assertFalse((root / "install/share/outside").exists())
             self.assertFalse((root / "install/share/lmx/current").exists())
 
     def test_interrupted_installs_are_retryable_and_launcher_failure_restores_pointer(self):
-        target = installer.TARGETS.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, sums = self.archive(root, target)
@@ -256,7 +248,6 @@ class ReleaseToolsTest(unittest.TestCase):
                 installer.install(archive, sums, prefix, replace=True)
 
     def test_stale_locks_recover_but_live_locks_are_preserved(self):
-        import os
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             lock = home / ".update-lock"
@@ -278,22 +269,24 @@ class ReleaseToolsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             lock = home / ".update-lock"
-            lock.write_text(str(os.getpid()))
-            release = threading.Timer(1.5, lock.unlink)
-            release.start()
+            holder = str(os.getppid())
+            lock.write_text(holder)
             stderr = io.StringIO()
-            try:
+
+            def release_after_retry(_delay):
+                self.assertEqual(lock.read_text(), holder)
+                if retry.call_count == 2:
+                    lock.unlink()
+
+            with patch.object(installer.time, "sleep", side_effect=release_after_retry) as retry:
                 with contextlib.redirect_stderr(stderr), installer.lock(home, wait=10):
+                    self.assertEqual(retry.call_count, 2)
                     self.assertEqual(lock.read_text(), str(os.getpid()))
-            finally:
-                release.cancel()
             self.assertIn("waiting up to 10 seconds", stderr.getvalue())
             self.assertFalse(lock.exists())
 
     def test_a_busy_installation_is_reported_in_words(self):
-        target = installer.TARGETS.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, sums = self.archive(root, target)
@@ -310,36 +303,55 @@ class ReleaseToolsTest(unittest.TestCase):
             self.assertNotIn("Errno", stderr.getvalue())
             self.assertFalse((home / "current").exists())
 
+    def script(self, path, body):
+        path.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        path.chmod(0o755)
+        return path
+
+    def launcher(self, root, body):
+        (root / "bin").mkdir(parents=True)
+        shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", root / "bin/lmx")
+        (root / "bin/lmx").chmod(0o755)
+        return self.script(root / "bin/lmx-release", body)
+
+    def launch_env(self, root, home=None):
+        # The launcher prepares a private crash directory even for a stub VM.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("LMX_")}
+        env.update(HOME=str(root), LMX_HOME=str(root / ".lmx"))
+        if home is not None:
+            env["LMX_INSTALL_HOME"] = str(home)
+        return env
+
     def test_launcher_registers_before_boot_and_preserves_argument_bytes(self):
-        import os
-        import shutil
-        import time
         if os.name == "nt":
             self.skipTest("Unix launch protocol")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "bin").mkdir()
             home = root / "home"
             home.mkdir()
-            shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", root / "bin/lmx")
-            (root / "bin/lmx").chmod(0o755)
-            release = root / "bin/lmx-release"
-            release.write_text('#!/bin/sh\nset -eu\ncat "$LMX_LEASE_FILE" > "$LMX_INSTALL_HOME/booted"\ncp "$LMX_ARGV_FILE" "$LMX_INSTALL_HOME/args"\n')
-            release.chmod(0o755)
+            self.launcher(root, 'cat "$LMX_LEASE_FILE" > "$LMX_INSTALL_HOME/booted"\n'
+                                'cp "$LMX_ARGV_FILE" "$LMX_INSTALL_HOME/args"')
             lock = home / ".update-lock"
             lock.write_text(str(os.getpid()))
-            env = dict(os.environ, LMX_INSTALL_HOME=str(home))
-            process = subprocess.Popen([str(root / "bin/lmx"), "two lines\nsecond", "$(never execute)", ""], env=env)
-            try:
-                time.sleep(0.15)
-                self.assertIsNone(process.poll())
-                self.assertFalse((home / "booted").exists())
-                lock.unlink()
-                self.assertEqual(process.wait(timeout=5), 0)
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    process.wait(timeout=5)
+            # Only the launcher's busy-lock path sleeps. Hold it there until
+            # we have observed the retry and released the lock.
+            self.script(root / "bin/sleep", 'echo retry\nread -r resume')
+            env = self.launch_env(root, home)
+            env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+            args = [str(root / "bin/lmx"), "two lines\nsecond", "$(never execute)", ""]
+            with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+                try:
+                    self.assertTrue(select.select([process.stdout], [], [], 5)[0], "launcher did not retry")
+                    self.assertEqual(process.stdout.readline(), b"retry\n")
+                    self.assertIsNone(process.poll())
+                    self.assertFalse((home / "booted").exists())
+                    lock.unlink()
+                    process.communicate(b"resume\n", timeout=5)
+                    self.assertEqual(process.returncode, 0)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate(timeout=5)
             self.assertEqual((home / "booted").read_text(), str(process.pid))
             self.assertEqual((home / "args").read_bytes(), b"two lines\nsecond\0$(never execute)\0\0")
             self.assertEqual(list((home / "running").iterdir()), [])
@@ -349,21 +361,16 @@ class ReleaseToolsTest(unittest.TestCase):
             self.skipTest("Unix launch protocol")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "bin").mkdir()
             home = root / "home"
             home.mkdir()
-            shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", root / "bin/lmx")
-            (root / "bin/lmx").chmod(0o755)
-            release = root / "bin/lmx-release"
-            release.write_text('#!/bin/sh\nset -eu\ncat "$LMX_LEASE_FILE" > "$LMX_INSTALL_HOME/booted"\n')
-            release.chmod(0o755)
+            self.launcher(root, 'cat "$LMX_LEASE_FILE" > "$LMX_INSTALL_HOME/booted"')
 
             dead = subprocess.Popen([sys.executable, "-c", "pass"])
             dead.wait()
             lock = home / ".update-lock"
             lock.write_text(str(dead.pid))
 
-            env = dict(os.environ, LMX_INSTALL_HOME=str(home))
+            env = self.launch_env(root, home)
             result = subprocess.run([str(root / "bin/lmx")], env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue((home / "booted").is_file())
@@ -376,32 +383,34 @@ class ReleaseToolsTest(unittest.TestCase):
                 ro = subprocess.run([str(root / "bin/lmx")], env=env, capture_output=True, text=True, timeout=5)
                 self.assertEqual(ro.returncode, 1)
                 self.assertIn("is not writable; lmx records each launch there", ro.stderr)
+                self.script(root / "bin/id", f"echo {os.getuid() + 1}")
+                env["PATH"] = str(root / "bin") + os.pathsep + env["PATH"]
+                foreign = subprocess.run([str(root / "bin/lmx")], env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(foreign.returncode, 1)
+                self.assertIn("this installation belongs to another user", foreign.stderr)
             finally:
                 home.chmod(0o700)
 
     def test_launcher_restarts_current_release_only_with_a_receipt(self):
-        import os
-        import shutil
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             home = root / "home"
             home.mkdir()
             old, new = root / "old", root / "new"
-            for release in (old, new):
-                (release / "bin").mkdir(parents=True)
-            shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", old / "bin/lmx")
-            (old / "bin/lmx").chmod(0o755)
+            first = self.launcher(old, 'cp "$LMX_ARGV_FILE" "$LMX_INSTALL_HOME/first-args"\n'
+                                       'rm "$LMX_ARGV_FILE"\n'
+                                       'printf \'["--resume","same-session"]\' > "$LMX_RESTART_FILE"\nexit 75')
+            (new / "bin").mkdir(parents=True)
             (home / "current").symlink_to(new, target_is_directory=True)
-            first = old / "bin/lmx-release"
-            first.write_text('#!/bin/sh\nset -eu\nrm "$LMX_ARGV_FILE"\nprintf \'["--resume","same-session"]\' > "$LMX_RESTART_FILE"\nexit 75\n')
-            first.chmod(0o755)
-            second = new / "bin/lmx-release"
-            second.write_text('#!/bin/sh\nset -eu\ntest -f "$LMX_ARGV_FILE"\ntest ! -s "$LMX_ARGV_FILE"\ntest "$(cat "$LMX_LEASE_FILE")" = "$LMX_LAUNCHER_PID"\nrm "$LMX_ARGV_FILE"\ncat "$LMX_RESTART_FILE"\ncat > "$LMX_INSTALL_HOME/stdin"\n: > "$LMX_RESTART_FILE"\n')
-            second.chmod(0o755)
-            env = dict(os.environ, LMX_INSTALL_HOME=str(home))
-            result = subprocess.run([str(old / "bin/lmx")], env=env,
+            self.script(new / "bin/lmx-release", 'test -f "$LMX_ARGV_FILE"\ntest ! -s "$LMX_ARGV_FILE"\n'
+                        'test "$(cat "$LMX_LEASE_FILE")" = "$LMX_LAUNCHER_PID"\n'
+                        'rm "$LMX_ARGV_FILE"\ncat "$LMX_RESTART_FILE"\n'
+                        'cat > "$LMX_INSTALL_HOME/stdin"\n: > "$LMX_RESTART_FILE"')
+            env = self.launch_env(root, home)
+            result = subprocess.run([str(old / "bin/lmx"), "--prompt", "once"], env=env,
                                     input=b"still attached", capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((home / "first-args").read_bytes(), b"--prompt\0once\0")
             self.assertEqual(result.stdout, b'["--resume","same-session"]')
             self.assertEqual((home / "stdin").read_bytes(), b"still attached")
             self.assertEqual(list((home / "running").iterdir()), [])
@@ -416,20 +425,13 @@ class ReleaseToolsTest(unittest.TestCase):
         # /dev/null as standard input unless the command redirects it itself.
         # The launcher backgrounds the VM to forward signals, so without an
         # explicit redirection every prompt or answer piped to `lmx` vanished.
-        import os
-        import shutil
         if os.name == "nt":
             self.skipTest("Unix launch protocol")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "bin").mkdir()
-            shutil.copy2(ROOT / "dist/lmx/priv/launcher.sh", root / "bin/lmx")
-            (root / "bin/lmx").chmod(0o755)
             captured = root / "stdin"
-            release = root / "bin/lmx-release"
-            release.write_text(f'#!/bin/sh\nset -eu\ncat > "{captured}"\n')
-            release.chmod(0o755)
-            env = {key: value for key, value in os.environ.items() if key != "LMX_INSTALL_HOME"}
+            self.launcher(root, 'cat > "$HOME/stdin"')
+            env = self.launch_env(root)
             # Through the launcher's own `#!/bin/sh`, and through dash as well
             # where it exists: dash (Ubuntu's /bin/sh) is the shell whose POSIX
             # /dev/null rule defeated `<&0`, and macOS's /bin/sh is not dash.
@@ -494,9 +496,7 @@ class ReleaseToolsTest(unittest.TestCase):
                                  f"mode {mode:04o}")
 
     def test_an_existing_version_directory_the_updater_made_is_reused(self):
-        target = installer.TARGETS.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive, sums = self.archive(root, target, modes=self.MODES)
@@ -504,42 +504,26 @@ class ReleaseToolsTest(unittest.TestCase):
             staged = prefix / "share/lmx/versions" / f"0.1.0-{'a' * 12}"
             staged.parent.mkdir(parents=True)
             self.extract_exactly(archive, staged)
-            launcher = installer.install(archive, sums, prefix)
+            with (staged / "bin/lmx").open("rb") as original:
+                launcher = installer.install(archive, sums, prefix)
+                self.assertTrue(os.path.samefile(original.fileno(), staged / "bin/lmx"))
+            self.assertTrue(launcher.is_file())
             self.assertEqual((prefix / "share/lmx/current").resolve(), staged.resolve())
             self.assertEqual(launcher.resolve(), (prefix / "bin/lmx").resolve())
 
     def test_a_unix_archive_with_modes_extractors_disagree_on_is_refused(self):
-        def candidate(root, grammar_modes):
-            for target in ("linux", "macos", "macos_silicon", "windows"):
-                info = {"version": "0.1.0", "target": target, "build_id": "a" * 64,
-                        "native_id": "b" * 64, "dependency_id": "d" * 64, "config_id": "e" * 64,
-                        "erts": "17", "elixir": "1.20.2", "dependencies": {}, "hot_modules": [],
-                        "upgrade_from": []}
-                body = json.dumps(info).encode()
-                files = {"releases/0.1.0/release.json": (body, 0o644),
-                         "lib/jsv-0.21.2/priv/grammars/email-address.abnf": (b"grammar", grammar_modes[target])}
-                with tarfile.open(root / f"lmx_{target}.tar.gz", "w:gz") as archive:
-                    for name, (data, mode) in files.items():
-                        entry = tarfile.TarInfo(name)
-                        entry.size = len(data)
-                        entry.mode = mode
-                        archive.addfile(entry, io.BytesIO(data))
-            return subprocess.run([sys.executable, str(ROOT / "scripts/release_checksums.py"), str(root)],
-                                  capture_output=True, text=True)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ("LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs"):
-                (root / name).write_text("fixture")
             # Erlang on Windows reports every writable file as 0666, and
             # nothing extracts that archive into a version directory.
             modes = {"linux": 0o644, "macos": 0o644, "macos_silicon": 0o644, "windows": 0o666}
-            written = candidate(root, modes)
+            self.write_candidate(root, grammar_modes=modes)
+            written = self.checksums(root)
             self.assertEqual(written.returncode, 0, written.stderr)
             (root / "SHA256SUMS").unlink()
-            failed = candidate(root, dict(modes, linux=0o664))
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn("lmx_linux.tar.gz has modes install.py and lmx's updater would extract differently",
-                          failed.stderr)
+            self.write_candidate(root, grammar_modes=dict(modes, linux=0o664))
+            failed = self.rejected_candidate(
+                root, "lmx_linux.tar.gz has modes install.py and lmx's updater would extract differently")
             self.assertIn("lib/jsv-0.21.2/priv/grammars/email-address.abnf (0664)", failed.stderr)
             self.assertFalse((root / "SHA256SUMS").exists())
 
@@ -547,9 +531,7 @@ class ReleaseToolsTest(unittest.TestCase):
         for version in ("", ".", "..", "1", "01.2.3", "1.2.3-rc1", "1.2.3+preview"):
             self.assertFalse(installer.stable_version(version))
         self.assertTrue(installer.stable_version("1.2.3"))
-        target = installer.TARGETS.get((platform.system(), platform.machine().lower()))
-        if target is None:
-            self.skipTest("Unix installer only")
+        target = self.unix_target()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for path in ("bin//lmx", "bin/lmx/child"):

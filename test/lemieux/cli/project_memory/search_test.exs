@@ -17,8 +17,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   setup :setup_search
 
   test "episode filters and each reader's source permissions precede vector ranking", c do
-    seed(c, 2, 1)
-    assert {:ok, 3} = Index.reconcile(c.encoder)
+    assert {:ok, 3} = seed_index(c, 2, 1)
     assert {:ok, reader} = ProjectMemory.grant(c.policy, :read, true)
     query = %{text: "printing color", task: "job-1", tags: ["tag-1"], kind: :decision}
 
@@ -48,8 +47,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   end
 
   test "the caller can withhold embedding, fetch or capture readiness independently", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     assert {:ok, words} = ProjectMemory.grant(c.policy, :read)
 
     assert {:ok, [%{"episode_id" => "item-1"}], :unavailable} =
@@ -73,8 +71,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   end
 
   test "key search preserves the per-key grant and checks it again after encoding", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     grant = ProjectMemory.decisions(c.policy)
     permitted = :atomics.new(1, [])
 
@@ -103,8 +100,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   end
 
   test "an inaccessible, slow, failing or incompatible service cannot hide a fresh word hit", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     offline = %{c.encoder | digest: fn -> {:error, :unavailable} end}
     broken = encoder(c, fn -> raise "private diagnostic" end)
     empty = encoder(c, fn -> {:ok, []} end)
@@ -153,8 +149,7 @@ defmodule Lemieux.CLI.ProjectMemory.SearchTest do
   end
 
   test "a changed source between selecting and expanding a pin fails closed", c do
-    seed(c, 1, 1)
-    assert {:ok, 2} = Index.reconcile(c.encoder)
+    assert {:ok, 2} = seed_index(c, 1, 1)
     assert {:ok, request} = Search.request(c.encoder, "printing color", :interactive)
     assert {:ok, query} = Query.new(request.filters, [], request.limit)
     assert {:ok, %{pins: [pin]} = selected} = Search.select(request, query)

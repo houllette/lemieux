@@ -40,13 +40,7 @@ defmodule Lemieux.CLI.ProgramResumeTest do
   end
 
   test "claims only valid tokens and removes even invalid ones from child environments" do
-    original = System.get_env("OSC7577_TOKEN")
-
-    on_exit(fn ->
-      if original,
-        do: System.put_env("OSC7577_TOKEN", original),
-        else: System.delete_env("OSC7577_TOKEN")
-    end)
+    LemieuxTest.GlobalState.preserve_env(["OSC7577_TOKEN"])
 
     for value <- [nil, "short", String.duplicate("a", 65), @token <> "\n"] do
       if value,

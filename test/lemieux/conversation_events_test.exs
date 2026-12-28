@@ -239,8 +239,8 @@ defmodule Lemieux.ConversationEventsTest do
                Conversation.event(conversation(busy?: true), {:finished, :stop})
 
       refute done.busy?
-      assert :ready in effects
-      assert :idle in effects
+      assert Enum.count(effects, &(&1 == :ready)) == 1
+      assert Enum.count(effects, &(&1 == :idle)) == 1
     end
 
     test "a cancelled turn says so" do
@@ -325,7 +325,6 @@ defmodule Lemieux.ConversationEventsTest do
 
       {unknown, []} = Conversation.event(conversation(), {:usage, %{usage | "cost_usd" => nil}})
       assert Conversation.cost(unknown) == "API-equivalent estimate: unknown"
-      refute Conversation.cost(unknown) =~ "$0"
       {mixed, []} = Conversation.event(live, {:usage, %{"cost_usd" => 0.02}})
       assert Conversation.cost(mixed) == "cost + API-equivalent estimate: $0.0300"
     end
@@ -549,7 +548,6 @@ defmodule Lemieux.ConversationEventsTest do
     end
   end
 
-  # A host's own command, and one that takes a built-in's name.
   describe "provider failures, worded by what a person can do" do
     defp failure_line(conversation \\ conversation(), reason),
       do: conversation |> Conversation.event({:error, reason}) |> elem(1) |> said()
@@ -564,7 +562,6 @@ defmodule Lemieux.ConversationEventsTest do
       line = failure_line({:missing_api_key, "zai_coding_plan", hint})
 
       assert line == "no API key for zai_coding_plan · set ZAI_API_KEY, or switch with /provider"
-      refute line =~ "/retry"
     end
 
     test "a refused key says retrying will not help" do

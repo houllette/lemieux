@@ -206,8 +206,7 @@ defmodule Lemieux.Tool do
   @type run_return :: {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()}
 
   @typedoc """
-  A tool: a module implementing this behaviour, or a remote one a server
-  described at runtime.
+  A module, a configured struct, a remote tool or a descriptor wrapping one of them.
   """
   @type t :: module() | struct() | RemoteTool.t() | Descriptor.t()
 
@@ -231,8 +230,7 @@ defmodule Lemieux.Tool do
   do not repeat the accumulated output in it. Either terminal item closes the
   stream, including its resource cleanup.
   """
-  @callback run(args :: args(), context :: context()) ::
-              {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()}
+  @callback run(args :: args(), context :: context()) :: run_return()
 
   @doc """
   May this tool run at the same time as the other calls in its wave?
@@ -414,10 +412,7 @@ defmodule Lemieux.Tool do
   end
 
   defp validate_tool(%Descriptor{} = descriptor) do
-    with :ok <- validate_tool(descriptor.executor),
-         :ok <- Descriptor.validate(descriptor) do
-      validate_metadata(descriptor)
-    end
+    with :ok <- validate_tool(descriptor.executor), do: Descriptor.validate(descriptor)
   end
 
   defp validate_tool(%RemoteTool{} = tool) do
@@ -440,10 +435,7 @@ defmodule Lemieux.Tool do
 
   defp validate_tool(_tool), do: {:error, :unsupported_shape}
 
-  # Duck-typed on purpose: a struct tool that never declared
-  # `Lemieux.Tool.Configured` still validates, because what dispatch needs is
-  # the four functions, not the attribute. The error names the behaviour so a
-  # struct that is short of one finds the contract without searching for it.
+  # See Tool.Configured for compatibility with undeclared struct tools.
   defp configured_callbacks(module) do
     case Configured.missing_callbacks(module) do
       [] ->
@@ -466,7 +458,7 @@ defmodule Lemieux.Tool do
          description when is_binary(description) and byte_size(description) > 0 <-
            description(tool),
          %{"type" => "object"} = schema <- schema(tool),
-         true <- json_safe?(schema) do
+         true <- json_shape?(schema) do
       :ok
     else
       _invalid -> {:error, :invalid_metadata}
@@ -474,9 +466,8 @@ defmodule Lemieux.Tool do
   end
 
   defp validate_descriptor(tool) do
-    tool |> descriptor() |> Descriptor.validate()
-  rescue
-    _error -> {:error, :invalid_descriptor}
+    descriptor(tool)
+    :ok
   catch
     _kind, _reason -> {:error, :invalid_descriptor}
   end
@@ -488,25 +479,41 @@ defmodule Lemieux.Tool do
     end
   end
 
-  defp json_safe?(value) when is_binary(value) or is_number(value) or is_boolean(value), do: true
-  defp json_safe?(nil), do: true
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value) do
-    Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
+  # Both descriptor and profile options accept keyword lists as objects.
+  @doc false
+  @spec normalize_options(value :: term()) :: term()
+  def normalize_options(value) when is_list(value) do
+    if Keyword.keyword?(value),
+      do: value |> Map.new() |> normalize_options(),
+      else: Enum.map(value, &normalize_options/1)
   end
 
-  defp json_safe?(_value), do: false
+  def normalize_options(value) when is_map(value) do
+    Map.new(value, fn {key, nested} -> {to_string(key), normalize_options(nested)} end)
+  end
+
+  def normalize_options(value) when is_boolean(value) or is_nil(value), do: value
+  def normalize_options(value) when is_atom(value), do: Atom.to_string(value)
+  def normalize_options(value), do: value
+
+  # Tool metadata checks shape only. Text validity is a separate concern.
+  @doc false
+  @spec json_shape?(value :: term()) :: boolean()
+  def json_shape?(value) when is_binary(value) or is_number(value) or is_boolean(value), do: true
+  def json_shape?(nil), do: true
+  def json_shape?(value) when is_list(value), do: Enum.all?(value, &json_shape?/1)
+
+  def json_shape?(value) when is_map(value) do
+    Enum.all?(value, fn {key, nested} -> is_binary(key) and json_shape?(nested) end)
+  end
+
+  def json_shape?(_value), do: false
 
   @doc """
   The name a tool is offered to the model under.
 
-  A tool is either a module implementing this behaviour or a
-  `Lemieux.MCP.RemoteTool`, which describes something a server offers and
-  cannot be a module because it did not exist at compile time. Everything that
-  reads a tool's metadata goes through these four functions so that the two
-  shapes stay interchangeable everywhere else — dispatch, the request sent to
-  the model, hooks, approval and the transcript all treat them alike.
+  Remote tools use their server-qualified name. See the module documentation
+  for how metadata dispatch works across tool forms.
   """
   @spec name(tool :: t()) :: String.t()
   def name(%Descriptor{} = descriptor), do: descriptor.identity["name"]
@@ -649,8 +656,7 @@ defmodule Lemieux.Tool do
   @doc """
   Runs the tool.
   """
-  @spec invoke(tool :: t(), args :: args(), context :: context()) ::
-          {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()}
+  @spec invoke(tool :: t(), args :: args(), context :: context()) :: run_return()
   def invoke(%Descriptor{} = descriptor, args, context),
     do: invoke(descriptor.executor, args, context)
 
@@ -674,7 +680,7 @@ defmodule Lemieux.Tool do
   without discarding chunks that arrived before the executor failed.
   """
   @spec collect(
-          result :: {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()},
+          result :: run_return(),
           emit :: (String.t() -> any())
         ) :: {:ok, String.t()} | {:error, term()}
   def collect(result, emit \\ fn _chunk -> :ok end)
@@ -688,7 +694,7 @@ defmodule Lemieux.Tool do
 
   @doc "Collects and bounds the complete structured result for the execution envelope."
   @spec collect_result(
-          result :: {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()},
+          result :: run_return(),
           emit :: (String.t() -> any()),
           max_bytes :: pos_integer()
         ) :: {:ok, Result.t()} | {:error, Result.t()}
@@ -768,26 +774,21 @@ defmodule Lemieux.Tool do
   # trailing UTF-8 sequence (at most 3 bytes) to be combined with the next chunk.
   defp split_utf8(bytes), do: split_utf8(bytes, [])
 
-  defp split_utf8(bytes, []) when is_binary(bytes) do
-    case :unicode.characters_to_binary(bytes) do
-      valid when is_binary(valid) -> {valid, <<>>}
-      {:incomplete, valid, rest} -> {valid, rest}
-      {:error, valid, <<_bad, rest::binary>>} -> split_utf8(rest, ["\uFFFD", valid])
-    end
-  end
-
   defp split_utf8(bytes, acc) when is_binary(bytes) do
     case :unicode.characters_to_binary(bytes) do
       valid when is_binary(valid) ->
-        {IO.iodata_to_binary(Enum.reverse([valid | acc])), <<>>}
+        {utf8_prefix(valid, acc), <<>>}
 
       {:incomplete, valid, rest} ->
-        {IO.iodata_to_binary(Enum.reverse([valid | acc])), rest}
+        {utf8_prefix(valid, acc), rest}
 
       {:error, valid, <<_bad, rest::binary>>} ->
         split_utf8(rest, ["\uFFFD", valid | acc])
     end
   end
+
+  defp utf8_prefix(valid, []), do: valid
+  defp utf8_prefix(valid, acc), do: IO.iodata_to_binary(Enum.reverse([valid | acc]))
 
   @doc "Returns descriptor v1 for a legacy or already-described tool."
   @spec descriptor(tool :: t()) :: Descriptor.t()
@@ -929,5 +930,13 @@ defmodule Lemieux.Tool do
   @spec sanitize(text :: binary()) :: String.t()
   def sanitize(text) when is_binary(text) do
     if String.valid?(text), do: text, else: String.replace_invalid(text)
+  end
+
+  @doc false
+  @spec sanitize_web(text :: binary()) :: String.t()
+  def sanitize_web(value) do
+    value
+    |> String.replace_invalid()
+    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/u, "")
   end
 end

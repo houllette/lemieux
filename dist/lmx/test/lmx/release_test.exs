@@ -76,6 +76,7 @@ defmodule Lmx.ReleaseTest do
     beam = Path.join([tmp, "lib", "fixture-1.0.0", "ebin", "Fixture.beam"])
     File.write!(beam, "first dependency build")
     old = Lmx.Release.identity(tmp, version)
+    assert Lmx.Release.compatible?(old, Lmx.Release.identity(tmp, version))
     File.write!(beam, "different dependency build at same version")
     new = Lmx.Release.identity(tmp, version)
     assert old["dependencies"] == new["dependencies"]
@@ -84,10 +85,12 @@ defmodule Lmx.ReleaseTest do
     File.write!(Path.join([tmp, "releases", version, "build.config"]), "different static config")
     configured = Lmx.Release.identity(tmp, version)
     assert new["dependency_id"] == configured["dependency_id"]
+    refute new["config_id"] == configured["config_id"]
     refute Lmx.Release.compatible?(new, configured)
     File.write!(Path.join([tmp, "releases", version, "sys.config"]), "Castle 1.x static config")
     current_config = Lmx.Release.identity(tmp, version)
     assert configured["dependency_id"] == current_config["dependency_id"]
+    refute configured["config_id"] == current_config["config_id"]
     refute Lmx.Release.compatible?(configured, current_config)
     stale = put_elem(rel, 3, [{:lmx, ~c"0.0.9"}, {:lemieux, ~c"0.1.0"}])
 
@@ -128,8 +131,12 @@ defmodule Lmx.ReleaseTest do
       # configured cookie.
       assert occurrences(batch, "!RELEASE_COOKIE_FLAG!") == 4
 
-      assert occurrences(batch, ~s|--cookie "!RELEASE_COOKIE!"|) ==
-               occurrences(batch, ~s|(set RELEASE_COOKIE_FLAG=--cookie "!RELEASE_COOKIE!")|)
+      assert occurrences(batch, ~s|--cookie "!RELEASE_COOKIE!"|) == 1
+
+      assert occurrences(
+               batch,
+               ~s|if defined RELEASE_COOKIE (set RELEASE_COOKIE_FLAG=--cookie "!RELEASE_COOKIE!")|
+             ) == 1
     end
 
     test "Unix gets the launcher and a release script without shared cookie", %{tmp_dir: tmp} do

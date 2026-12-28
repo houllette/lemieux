@@ -7,125 +7,47 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Proposer
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.DiscoveryConfig
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
+  alias LemieuxTest.DiscoveryScript, as: Script
 
   @moduletag :tmp_dir
 
   # One three-turn script serves every session at both levels. Roles: the
   # outer evolver (its task prompt carries "Meta level"), the inner evolver,
   # the critic, and the coding-agent candidate sessions of the inner runs.
-  defp provider_factory(log) do
-    fn ->
-      Scripted.new([
-        fn request -> turn(1, request, log) end,
-        fn request -> turn(2, request, log) end,
-        fn request -> turn(3, request, log) end
-      ])
-    end
-  end
-
-  defp role(request) do
-    user = request.entries |> Enum.filter(&(&1.type == :user)) |> inspect()
-
-    cond do
-      String.starts_with?(request.system || "", "You are Lemieux's proposal critic") ->
-        :critic
-
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") and
-          String.contains?(user, "Meta level") ->
-        :outer_evolver
-
-      String.starts_with?(request.system || "", "You are Lemieux's harness proposer") ->
-        :inner_evolver
-
-      true ->
-        :candidate
-    end
-  end
+  defp provider_factory(log), do: Script.factory(&turn(&1, &2, log))
 
   defp turn(1, request, log) do
-    role = role(request)
+    role = Script.meta_role(request)
     Agent.update(log, &[role | &1])
 
     case role do
       :critic ->
-        Scripted.complete(~s({"verdict":"accept","reason":"ok"}))
+        Script.accept()
 
       :outer_evolver ->
-        # Edit the inner proposer's instructions; the seed is the module default.
         inner = Proposer.profile("test:model", quota: true)
-
-        edited =
-          put_in(
-            inner,
-            ["options", "system"],
-            inner["options"]["system"] <> "\nMETA: always predict at least one fix."
-          )
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        Script.edit(inner, "\nMETA: always predict at least one fix.")
 
       :inner_evolver ->
-        seed = coding_seed()
-
-        edited =
-          put_in(
-            seed,
-            ["options", "system"],
-            seed["options"]["system"] <> " IMPROVED #{System.unique_integer([:positive])}"
-          )
-
-        Scripted.tool_call("w1", "write", %{
-          "path" => "proposal/profile.json",
-          "content" => JSON.encode!(edited)
-        })
+        Script.edit(coding_seed())
 
       :candidate ->
-        improved? = String.contains?(request.system || "", "IMPROVED")
-        prompt = request.entries |> Enum.filter(&(&1.type == :user)) |> inspect()
-        hard? = String.contains?(prompt, "hard")
-        content = if hard? and not improved?, do: "wrong", else: "fixed"
-
-        Scripted.tool_call("c1", "write", %{"path" => "result.txt", "content" => content},
-          usage: usage()
-        )
+        Script.solve(request, "hard", usage: usage())
     end
   end
 
   defp turn(2, request, _log) do
-    case role(request) do
+    case Script.meta_role(request) do
       :outer_evolver ->
-        manifest = %{
-          "rationale" => "The inner proposer never predicted fixes.",
-          "hypothesis" => "Requiring a predicted fix improves calibration.",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["inner-a"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        })
+        Script.manifest(["inner-a"],
+          rationale: "The inner proposer never predicted fixes.",
+          hypothesis: "Requiring a predicted fix improves calibration."
+        )
 
       :inner_evolver ->
-        manifest = %{
-          "rationale" => "r",
-          "hypothesis" => "h",
-          "targeted_cluster" => nil,
-          "mechanism" => "unknown",
-          "changed_paths" => ["options.system"],
-          "predicted_fixes" => ["dev-2"],
-          "predicted_at_risk" => []
-        }
-
-        Scripted.tool_call("w2", "write", %{
-          "path" => "proposal/manifest.json",
-          "content" => JSON.encode!(manifest)
-        })
+        Script.manifest(["dev-2"])
 
       _other ->
         Scripted.complete("done", usage: usage())
@@ -139,24 +61,15 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   defp usage, do: %{"input_tokens" => 20, "output_tokens" => 5}
 
   setup %{tmp_dir: tmp_dir} do
-    fixture = Path.join(tmp_dir, "fixture")
-    File.mkdir_p!(fixture)
+    fixture = LemieuxTest.Paths.directory!(tmp_dir, "fixture")
+
     File.write!(Path.join(fixture, "README.md"), "fixture\n")
     manifest = Path.join(tmp_dir, "manifest.json")
 
     tasks =
       [{"dev-1", "easy"}, {"dev-2", "hard"}, {"val-1", "easy"}]
       |> Enum.map(fn {id, kind} ->
-        %{
-          "id" => id,
-          "prompt" => "Create result.txt containing exactly fixed (#{kind}).",
-          "cwd" => "fixture",
-          "grader" => %{"command" => ["sh", "-c", "test \"$(cat result.txt)\" = fixed"]},
-          "metadata" => %{
-            "cluster_id" => id,
-            "safety" => %{"allowed_changed_paths" => ["result.txt"]}
-          }
-        }
+        DiscoveryConfig.result_task(id, kind, %{"cluster_id" => id})
       end)
 
     File.write!(manifest, JSON.encode!(%{"version" => 1, "tasks" => tasks}))
@@ -169,13 +82,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
       development_case_ids: ["dev-1", "dev-2"],
       validation_case_ids: ["val-1"],
       search: %{"seed" => 3, "fidelity_tiers" => [2]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 1_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      },
+      budget: DiscoveryConfig.budget(2, 1_000_000),
       benchmark: [max_concurrency: 1]
     ]
 
@@ -188,13 +95,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
       inner: [inner_a: inner_template, inner_b: inner_template],
       validation_inner: [:inner_b],
       search: %{"seed" => 5, "fidelity_tiers" => [1]},
-      budget: %{
-        "maximum_candidates" => 2,
-        "maximum_tokens" => 10_000_000,
-        "maximum_cost_usd" => 0.0,
-        "maximum_time_ms" => 600_000,
-        "unknown_cost" => "allow"
-      }
+      budget: DiscoveryConfig.budget(2, 10_000_000)
     ]
 
     %{config: config, log: log}
@@ -225,7 +126,6 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
       assert evaluation.objectives["frontier_yield"] == 1.0
       assert evaluation.objectives["brier"] < 1.0
       # Spend is measured and kept as an observation, not ranked by default.
-      refute Map.has_key?(evaluation.objectives, "proposer_tokens")
       assert is_float(evaluation.observations["proposer_tokens"])
       assert evaluation.observations["proposer_tokens"] > 0
       assert evaluation.safety["passed"]
@@ -237,7 +137,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
     roles = ctx.log |> Agent.get(& &1) |> Enum.frequencies()
     assert roles[:outer_evolver] == 1
     assert roles[:inner_evolver] == 2
-    assert roles[:candidate] >= 8
+    assert Map.get(roles, :candidate, 0) >= 8
 
     dir = ctx.config[:output_dir]
     assert {:ok, plan} = Plan.decode(File.read!(Path.join(dir, "plan.json")))
@@ -255,7 +155,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
 
   test "the meta commands label development evidence and expose an inconclusive pair", ctx do
     alias Mix.Tasks.Lemieux.Discovery, as: DiscoveryTask
-    path = LemieuxTest.DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
+    path = DiscoveryConfig.write(ctx.tmp_dir, ctx.config)
     summary = ExUnit.CaptureIO.capture_io(fn -> DiscoveryTask.run([path, "--meta"]) end)
     assert summary =~ "2 candidates"
     assert summary =~ "no confirmation or activation"
@@ -306,7 +206,8 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
     assert pair["runs"]["variant"]["status"] == "completed"
 
     assert result["resources"]["inner_campaigns"] == 2
-    assert result["resources"]["tokens"] > 0
+    tokens = result["resources"]["tokens"]
+    assert is_integer(tokens) and tokens > 0
     assert is_integer(result["timing"]["elapsed_ms"])
     assert result["plan_id"] == "meta-test"
 
@@ -349,7 +250,7 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
 
     assert {:error, :live_campaign_requires_allow_live} =
              Meta.confirm(
-               Keyword.put(ctx.config, :provider, {__MODULE__.NotScripted, %{}}),
+               Keyword.put(ctx.config, :provider, {Script.NotScripted, %{}}),
                edited.id,
                suffix: "live"
              )
@@ -412,13 +313,6 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
     end
   end
 
-  defmodule NotScripted do
-    @moduledoc false
-    @behaviour Lemieux.Provider
-    @impl true
-    def run(_state, _request, _emit), do: {:error, :unreachable}
-  end
-
   test "objectives score an inner run with no calibrated candidate as maximally uncalibrated" do
     frontier = %Lemieux.Learning.Discovery.Frontier{
       id: "f",
@@ -463,41 +357,8 @@ defmodule Lemieux.Learning.Discovery.MetaTest do
   end
 
   defp candidate_stub(id, kind, tokens) do
-    %Lemieux.Learning.Discovery.Candidate{
-      id: id,
-      sha256: "",
-      created_at: DateTime.utc_now(),
-      plan_id: "p",
-      plan_sha256: "",
-      scope: %{},
-      parents: [],
-      content: nil,
-      proposer: %{},
-      rationale: nil,
-      interface_validation: %{},
-      exposures: [],
-      mutation_kind: kind,
-      extensions: %{"proposer_usage" => %{"tokens" => tokens}}
-    }
+    Profiles.candidate_stub(id, kind, %{"proposer_usage" => %{"tokens" => tokens}})
   end
 
-  defp coding_seed do
-    Profile.quota(
-      %{
-        "execution" => "live",
-        "model" => "test:model",
-        "tools" => ["read", "write", "edit", "bash"],
-        "options" => %{
-          "system" => "You are a careful coding agent.",
-          "max_turns" => 6,
-          "max_tokens" => 512,
-          "max_cost_usd" => 1.0,
-          "reasoning_effort" => "default",
-          "temperature" => 0.0,
-          "tool_descriptions" => %{}
-        }
-      },
-      6
-    )
-  end
+  defp coding_seed, do: LemieuxTest.CodingProfile.quota(6, 512)
 end

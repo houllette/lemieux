@@ -378,39 +378,23 @@ rates makes no evaluations under a dollar cap. See [Declaring a
 provider](compaction.md#declaring-a-provider) for credentials, headers and
 tariffs.
 
-**When it sends something.** Before a model request, and only when all of
-this holds: the request contains successful `read` results of at least 1,000
-characters that are older than its six most recent entries (and are not
-`AGENTS.md` or `SKILL.md`); there are at most 20 of them; the session has made
-fewer than three evaluations; and the request is not a retry and has not
-been evaluated before. Each evaluation is one HTTP request,
-`POST /v1/systemone` under the selected provider's URL, with the provider's
-key as a bearer token (or in its `api_key_header`) if it has one, no
-retries, no redirects and a 15-second timeout.
+**What the scorer receives.** The selected provider can receive abridged
+user and assistant messages, the earlier summary, the goal, and each
+candidate's tool name, arguments and result length. Each request is capped
+at 60 KB. By default, scoring skips requests with more than 20 eligible
+reads and stops after three evaluations per session. See [the scoring
+request](compaction.md#when-it-sends-something) for the exact selection,
+truncation and HTTP rules.
 
-**What it sends**, in a body of at most 60 KB (a larger one is not sent):
+The request excludes tool results and the rest of the system prompt. The
+provider receives its own key. Messages and the summary can still quote
+files or code pasted into the conversation.
 
-- the model name and a fixed instruction;
-- the text of every user and assistant message in the request, each longer
-  than 500 bytes cut to its first and last 250 characters, with the last
-  three user messages repeated as the goal;
-- the summary of the earlier conversation, if compaction wrote one, cut the
-  same way;
-- for each candidate result: the tool name, its arguments as JSON (at most
-  500 characters, usually a file path) and the result's length.
-
-It does not send tool results, nothing else from the system prompt, and no
-credential other than its own key. The abridged messages and summary can
-still quote files or code that were pasted into the conversation.
-
-**What it changes.** A result the scorer scores below 0.1 is cut, in the
-outgoing request only, to its first 160 characters and a note telling the
-model to run the tool again if it needs the contents. The transcript keeps
-the full output and records each evaluation (entry ids, digests, scores,
-estimated savings, usage and latency), never tool output or credentials. The
-provider bills each evaluation, and the known cost counts toward
-`--max-cost-usd`; a provider with no declared tariff makes no evaluation
-under a cap.
+**What changes.** The model can receive a shortened result with instructions
+to read it again. The transcript keeps the full output and records the
+scoring decision. Shadow mode records the decision without changing the
+model request. The provider bills each evaluation, including in shadow
+mode. Known costs count toward `--max-cost-usd`.
 
 **When to pay for scoring.** In auto and apply modes, the default checks
 both the best possible and the selected reduction against recent cache
@@ -630,32 +614,22 @@ recovery, bounds and the status-reader protocol.
 
 ### Checks after edits
 
-After a turn that edited files, `lmx` runs the project's own check and sends a
-failure back to the model, at most twice per prompt. The check is found from
-the project's conventions (`tests/run.sh`, a `Makefile` `test` or `check`
-target, `mix test`, the `package.json` test script, `cargo test`,
-`go test ./...`, `pytest -q`, Gradle or Maven), or set with
-`"verify": {"command": "make check"}`. `"verify": false` turns it off, and
-`/verify off` turns it off for the session. A project with no convention gets
-no check.
+Outside extension profiles and builder sessions, `lmx` looks for the project's
+check after edits if it has a personal state directory.
+Set `"verify": {"command": "make check"}` to choose a command. The same
+object accepts `max_continuations` (default 2 per prompt) and `timeout_ms`
+(default 300000). Use `"verify": false` to disable checks or `/verify off` to
+pause them for this session.
 
-The check is a command the repository chose, so it runs under the same rules
-as a command the model runs: it goes to the session's hooks and permission
-policy as `Bash(<command>)` first.
+Checks use the same hooks and permissions as `Bash(<command>)`. An allow
+rule such as `"Bash(make test)"` can approve a check. If approval is needed
+and nobody can answer, `lmx run` declines it. `/verify` reports the outcome.
+See [Verify after changes](workflows.md#verify-after-changes) for discovery,
+reruns, and what `/undo` can restore.
 
-- With permissions explicitly off, it runs without asking.
-- In `ask` or `accept_edits` mode it asks, and the approval card shows the
-  command. `"allow": ["Bash(make test)"]` lets it run unasked, and a `Bash`
-  deny rule refuses it.
-- In `lmx run`, where nobody can answer, a check that would ask is refused.
-- A hook that rewrites the command runs the rewritten one.
-
-A refused check is not a failure: the turn ends as it would have, and
-`/verify` shows `last: <command> denied`. The check runs inside the turn's
-checkpoints, so `/undo` takes back what it changed in a git repository along
-with the turn's edits, as far as it would for a command, and names it as not
-undone where it could not record it. A file you save while the check runs
-goes back with that undo too; `/redo` takes the undo back.
+In a Git repository, `/undo` can revert the check's edits and files you save
+while it runs. It reports changes it could not record. Use `/redo` to
+restore what the undo removed.
 
 ### Continuing unfinished work
 
@@ -893,17 +867,18 @@ stops before any request and names the variable or setting to fill in.
 
 ### Which model lmx starts on
 
-When no `--model`, `LMX_MODEL`, `"model"` or Ixway route names a model,
-`lmx` tries, in order:
+An explicit `--model`, `LMX_MODEL`, config `"model"`, Ixway route or
+[sole provider default](#choosing-and-switching-models) takes precedence.
+Otherwise `lmx` tries the following in order.
 
 1. **The model you last chose**, if it can still be reached. That is the
    model a terminal UI session last started on because you named it: with a
    flag, `LMX_MODEL`, the config file or an Ixway route, or with `/model` or
    `/provider` after a start that failed. A model you switch to in a running
-   session is not remembered, and `lmx run` records nothing. Reached means
-   its provider has a key or, for an `ollama:` model, the daemon serves it.
-   Names compare as Ollama compares them, so `ollama:llama3.2` is the
-   `llama3.2:latest` the daemon lists.
+   session is not remembered, and `lmx run` records nothing. The provider
+   must have any credentials it needs. For Ollama and MTPLX, the local
+   server must still list the model. Ollama treats `ollama:llama3.2` as
+   `llama3.2:latest`.
 2. **The first provider whose key is set**, in the order of the table below,
    on its recommended model. A key counts from the environment, `req_llm`'s
    configuration or `"providers"` in the config file. A variable set to empty
@@ -934,18 +909,15 @@ When no `--model`, `LMX_MODEL`, `"model"` or Ixway route names a model,
 | DeepSeek | `DEEPSEEK_API_KEY` | `deepseek:deepseek-v4-pro` |
 | Z.AI Coding Plan | `ZAI_API_KEY` | `zai_coding_plan:glm-5.3` |
 
-A model picked in steps 2 to 4 is never remembered as your choice, so a key
-you set later wins. If Ollama no longer serves a local model you chose, or
-does not answer, that start moves to a provider with a key, another local
-model or step 4, and a notice says so; your choice stays remembered for when
-Ollama is back.
+Automatic picks never replace your saved choice. If your local server
+stops serving the model you chose, `lmx` warns you and continues down the
+list for this start. It remembers your choice for when the model returns.
 
-`--config none` without `LMX_HOME` skips all of this: it starts on
-`anthropic:claude-sonnet-5` unless `--model` or `LMX_MODEL` names another,
-and guesses nothing from your keys or a local daemon. If the default config
-file cannot be created, keys and Ollama still decide; only step 1 is
-skipped. `lmx explain` reports the model and what chose it
-(`model_source`).
+`--config none` (or `LMX_CONFIG=none`) without `LMX_HOME` skips automatic
+selection. The placeholder is `anthropic:claude-sonnet-5` unless `--model`,
+`LMX_MODEL` or an Ixway route supplies a model. If the default config file
+cannot be created, only the remembered choice is unavailable. `lmx explain`
+reports the model and what chose it (`model_source`).
 
 ### Choosing and switching models
 
@@ -1897,8 +1869,9 @@ its models carry, selected with `--model NAME:ID`, `--router NAME` or
 apply to them as to any provider. [Adding a model route](extensions.md#adding-a-model-route)
 has the contract and the rules.
 
-A script extension only has to satisfy its declared `lemieux` requirement,
-because it compiles in the running VM. A compiled bundle from a current
+A script compiles in the running VM. It must satisfy its `lemieux` requirement
+and match the extension API if it declares `extension_api`.
+A compiled bundle from a current
 `mix lmx.extension.build` records an extension API version and loads when
 the extension API and the OTP major version are the same as `lmx`'s, and
 the Elixir it was built with has the same major version as the one `lmx`

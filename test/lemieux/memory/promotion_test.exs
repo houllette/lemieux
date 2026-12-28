@@ -185,14 +185,11 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "a competing correction wins, withdrawn replacements never restore their parent", c do
-    a = publish(c, user("Use amber"))
-    assert {:ok, first} = Promotion.propose(c.memory, @key, a)
+    {_pin, first} = propose(c, "Use amber")
     assert {:ok, original} = Promotion.approve(c.memory, first)
-    b = publish(c, user("Use quartz"))
-    assert {:ok, second} = Promotion.propose(c.memory, @key, b)
+    {b, second} = propose(c, "Use quartz")
     assert second.previous == original
-    d = publish(c, user("Use indigo"))
-    assert {:ok, competing} = Promotion.propose(c.memory, @key, d)
+    {d, competing} = propose(c, "Use indigo")
     assert {:ok, replacement} = Promotion.approve(c.memory, second)
     assert {:error, :conflict} = Promotion.approve(c.memory, competing)
     assert {:ok, [^replacement]} = Memory.recall(c.memory, [@key])
@@ -229,8 +226,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "supersession between review and approval rejects the stale source", c do
-    pin = publish(c, user("Use amber"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {pin, p} = propose(c, "Use amber")
 
     publish(c, user("Use quartz"), %{id: pin["episode_id"], supersedes: [pin["episode_revision"]]})
 
@@ -294,15 +290,13 @@ defmodule Lemieux.Memory.PromotionTest do
 
   test "an interrupted commit withholds reads until reconciliation and checks live authority",
        c do
-    pin = publish(c, user("Use cobalt"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {pin, p} = propose(c, "Use cobalt")
     parent = self()
     Agent.update(c.backend, &%{&1 | mode: {:pause, parent}})
     {pid, monitor} = spawn_monitor(fn -> Promotion.approve(c.memory, p) end)
     assert_receive {:stored, ^pid}
     assert {:error, _} = Memory.recall(c.memory, [@key])
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    LemieuxTest.Sync.kill_and_wait(pid, monitor)
     assert {:ok, restored} = Promotion.open(c.raw, c.opts)
     assert {:error, :reconciliation_required} = Memory.recall(restored, [@key])
     assert {:ok, []} = Memory.list(restored)
@@ -314,8 +308,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "lost confirmations and writes that never landed have distinct recoveries", c do
-    pin = publish(c, user("Use ochre"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {pin, p} = propose(c, "Use ochre")
     Agent.update(c.backend, &%{&1 | mode: :reject})
     assert {:error, :offline} = Promotion.approve(c.memory, p)
     assert {:error, :reconciliation_required} = Memory.recall(c.memory, [@key])
@@ -330,8 +323,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "a missing or corrupt journal cannot expose unlinked decisions by mistake", c do
-    pin = publish(c, user("Use bronze"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {_pin, p} = propose(c, "Use bronze")
     {:ok, _} = Promotion.approve(c.memory, p)
     file = journal(c)
     File.write!(file, "broken")
@@ -364,8 +356,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "a revoked or replaced source at the end of the transcript read cannot escape", c do
-    pin = publish(c, user("Use ochre"))
-    {:ok, review} = Promotion.propose(c.memory, @key, pin)
+    {pin, review} = propose(c, "Use ochre")
     original = c.opts[:source]
 
     revoke = fn session, id ->
@@ -379,8 +370,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "losing a source during durable authorization cannot commit the old span", c do
-    pin = publish(c, user("Use copper"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {pin, p} = propose(c, "Use copper")
 
     grant = %{
       c.memory
@@ -400,8 +390,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "the journal never bypasses consent, even when a host callback fails", c do
-    pin = publish(c, user("Use vermilion"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {pin, p} = propose(c, "Use vermilion")
     {:ok, _} = Promotion.approve(c.memory, p)
     parent = self()
 
@@ -453,8 +442,7 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "an independent third head during recovery never inherits a pending link", c do
-    a = publish(c, user("Use purple"))
-    {:ok, p} = Promotion.propose(c.memory, @key, a)
+    {a, p} = propose(c, "Use purple")
     Agent.update(c.backend, &%{&1 | mode: :uncertain})
     assert {:error, :offline} = Promotion.approve(c.memory, p)
     # Simulate a misconfigured external writer bypassing the managed grant.
@@ -479,8 +467,7 @@ defmodule Lemieux.Memory.PromotionTest do
                Memory.record(c.raw, {@origin, entry}, %{key: "key.#{i}", excerpt: "approved"})
     end
 
-    pin = publish(c, user("Use charcoal"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {_pin, p} = propose(c, "Use charcoal")
     assert {:ok, final} = Promotion.approve(c.memory, p)
 
     assert {:ok, %{"capacity" => 128, "active" => 128, "available" => 0}} =
@@ -542,12 +529,10 @@ defmodule Lemieux.Memory.PromotionTest do
       row["entry_id"]
     end)
 
-    pin = publish(c, user("Use crimson"))
-    {:ok, p} = Promotion.propose(c.memory, @key, pin)
+    {_pin, p} = propose(c, "Use crimson")
     {:ok, last} = Promotion.approve(c.memory, p)
     assert {:ok, %{"max_revisions" => 64, "retired_revisions" => 63}} = Memory.status(c.memory)
-    extra = publish(c, user("Use scarlet"))
-    {:ok, p} = Promotion.propose(c.memory, @key, extra)
+    {_pin, p} = propose(c, "Use scarlet")
     assert {:error, :capacity} = Promotion.approve(c.memory, p)
     assert {:ok, [^last]} = Memory.recall(c.memory, [@key])
     assert :ok = Memory.forget(c.memory, @key, last["entry_id"])
@@ -579,25 +564,21 @@ defmodule Lemieux.Memory.PromotionTest do
   end
 
   test "a killed promotion worker releases its lockfile via the claim guardian", c do
-    pin = publish(c, user("Use slate"))
-    {:ok, proposal} = Promotion.propose(c.memory, @key, pin)
+    {_pin, proposal} = propose(c, "Use slate")
     parent = self()
     Agent.update(c.backend, &%{&1 | mode: {:pause, parent}})
     {pid, monitor} = spawn_monitor(fn -> Promotion.approve(c.memory, proposal) end)
     assert_receive {:stored, ^pid}
 
     lock_path = Path.join(Path.dirname(journal(c)), "promotion.lock")
-    assert File.exists?(lock_path)
-    holder = lock_path |> File.read!() |> JSON.decode!()
-    guard = holder["process"] |> String.to_charlist() |> :erlang.list_to_pid()
-    assert guard != pid
-    guard_monitor = Process.monitor(guard)
-
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
-    assert_receive {:DOWN, ^guard_monitor, :process, ^guard, :normal}
-    refute File.exists?(lock_path)
+    LemieuxTest.Sync.assert_lock_released_on_kill(pid, monitor, lock_path)
     assert :ok = Promotion.reconcile(c.memory)
+  end
+
+  defp propose(c, text) do
+    pin = publish(c, user(text))
+    assert {:ok, proposal} = Promotion.propose(c.memory, @key, pin)
+    {pin, proposal}
   end
 
   defp user(text), do: Entry.new(:user, %{"text" => text})

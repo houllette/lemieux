@@ -105,12 +105,9 @@ defmodule Lemieux.A2A.Push do
     do: Task.from_json(%{"id" => event["taskId"], "status" => event["status"]})
 
   defp validate_update("artifactUpdate", event) do
-    with true <- Message.fields?(event, [{"append", &is_boolean/1}, {"lastChunk", &is_boolean/1}]) do
-      Task.from_json(%{
-        "id" => event["taskId"],
-        "status" => %{"state" => "TASK_STATE_WORKING"},
-        "artifacts" => [event["artifact"]]
-      })
+    with true <- Message.fields?(event, [{"append", &is_boolean/1}, {"lastChunk", &is_boolean/1}]),
+         true <- Task.valid_artifact?(event["artifact"]) do
+      {:ok, event["artifact"]}
     end
   end
 

@@ -1,6 +1,17 @@
 defmodule Lemieux.RepositoryContext.Worker do
   @moduledoc false
 
+  @doc "Unwraps a source result, preserving timeouts and reporting worker failures as unavailable."
+  @spec bounded(work :: (-> term()), timeout_ms :: pos_integer()) :: term()
+  def bounded(work, timeout_ms) do
+    case run(work, timeout_ms) do
+      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
+      {:ok, result} -> result
+      {:error, :timeout} -> {:error, :timeout}
+      _ -> {:error, :unavailable}
+    end
+  end
+
   # The guardian owns the worker's lifetime. Task.async_nolink alone leaves
   # work alive when a session cancels the tool that is awaiting it.
   @doc "Runs repository work in a worker with a time limit."
@@ -65,8 +76,6 @@ defmodule Lemieux.RepositoryContext.Worker do
 
   defp boundary(work) do
     work.()
-  rescue
-    _error -> {:error, :source_failed}
   catch
     _kind, _reason -> {:error, :source_failed}
   end

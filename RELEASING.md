@@ -767,25 +767,14 @@ the notices inputs.
 
 ### Required checks
 
-The `main` branch ruleset requires these status checks. The names are the
-jobs' `name:` fields. Renaming a job therefore leaves the old check required
-and forever pending, which blocks every merge, while the new name is not
-required at all: update the ruleset in the same change.
+The [main ruleset](.github/rulesets/main.json) lists every required
+check by name. [The rules test](test/repository_rules_test.exs) compares
+that list with the terminal jobs in CI and Public readiness, including
+matrix expansions. When renaming a job, update the ruleset in the same
+change so the old name cannot block merges.
 
-- From `ci.yml`: `Lint & test`, `Elixir floor (1.19 / OTP 28)`, `Dialyzer`,
-  `Hex package (pinned)`, `Hex package (floor Elixir 1.19.0 / OTP 27.0)`,
-  `Example builder`, `Example capture`, `Example computer_use`,
-  `Example research`, `Example review`, `Example security`,
-  `Example systemone_compaction`, `Example verifier`, `Standalone release host`,
-  `Docs links`, `Public wording` and `Lint workflows`.
-- From `public-readiness.yml`: `Tutorial and release helpers`,
-  `Commit identities` and `Secret scan (full history)`.
-
-The active `Main quality gate` additionally requires `Coverage threshold`,
-`Security`, `Stock learning replay`, `Example learned_skill_witness` and
-`Example portable_procedure`. All 25 CI/Public readiness jobs are required and
-must originate from GitHub Actions. `Security` turns red when an advisory is
-published, whatever the pull request changed; address it before merging.
+Checks must originate from GitHub Actions. A newly published advisory can
+fail `Security` on any pull request. Address it before merging.
 Do not require `Submit Mix dependencies`.
 `Commit identities` refuses commits whose author or committer address is not a
 GitHub noreply address, contributors' included.
@@ -890,10 +879,9 @@ Support can remove them.
    gh api repos/houllette/lemieux --jq .security_and_analysis
    ```
 
-3. Rulesets (Settings, Rules, Rulesets): one for `main` (no deletion, no force
-   push, a pull request required, the [required checks](#required-checks),
-   squash merges only) and one for `v*` tags (only administrators create, move
-   or delete them, so only they can start a release). Check them with
+3. Apply the [reviewed rulesets](.github/rulesets/README.md) for `main` and
+   `v*` tags. Repository writers can create version tags. The rules forbid
+   moving or deleting them and have no bypass. Check `main` with
    `gh ruleset check main -R houllette/lemieux`.
 4. Immutable releases, before the first tag, so published assets cannot be
    replaced; drafts stay editable for signing:

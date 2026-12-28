@@ -304,9 +304,6 @@ defmodule Lemieux.Conversation.Dispatch do
     |> fold(host, {:mcp_status, statuses})
   end
 
-  # A listing fetched off the host's own process: `Lemieux.Session.mcp_status/2`
-  # waits for startup connections to settle, and a first `/mcp` typed while a
-  # slow server was still connecting froze the screen for as long as it took.
   def answer(acc, host, {:mcp_listing, statuses}) do
     acc
     |> react(host, {:mcp_statuses, statuses})

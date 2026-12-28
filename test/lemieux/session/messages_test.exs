@@ -14,16 +14,13 @@ defmodule Lemieux.Session.MessagesTest do
   alias Lemieux.Clock.Manual
   alias Lemieux.Entry
   alias Lemieux.Messages
-  alias Lemieux.Providers.Scripted
-  alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  # A replacement that changes three sentences and delegates the rest, which
-  # is the shape the module documentation recommends.
+  # Unspecified callbacks fall back to the default messages.
   defmodule Curt do
     @moduledoc false
     @behaviour Lemieux.Messages
@@ -36,31 +33,6 @@ defmodule Lemieux.Session.MessagesTest do
 
     @impl true
     def turn_budget_spent(max_turns), do: "curt: #{max_turns} turns is all you get"
-
-    @impl true
-    defdelegate question_timed_out(timeout_ms), to: Messages
-    @impl true
-    defdelegate budget_stopped(payload), to: Messages
-    @impl true
-    defdelegate tool_budget_denied(payload), to: Messages
-    @impl true
-    defdelegate stuck(repeats), to: Messages
-    @impl true
-    defdelegate cycling(calls), to: Messages
-    @impl true
-    defdelegate aside_denied(call), to: Messages
-    @impl true
-    defdelegate lost_call(call), to: Messages
-    @impl true
-    defdelegate tool_crashed(call, reason), to: Messages
-    @impl true
-    defdelegate tool_timed_out(call, timeout_ms), to: Messages
-    @impl true
-    defdelegate tool_cancelled(call), to: Messages
-    @impl true
-    defdelegate attachments_refreshed(paths), to: Messages
-    @impl true
-    defdelegate summary_empty(), to: Messages
   end
 
   defmodule Echo do
@@ -107,29 +79,10 @@ defmodule Lemieux.Session.MessagesTest do
            )
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_messages_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [Echo]
-        ] ++ opts
-      )
-
-    {session, provider}
+    SessionFixtures.start_session(context, script, [tools: [Echo]] ++ opts)
   end
 
   defp calling do
@@ -147,8 +100,7 @@ defmodule Lemieux.Session.MessagesTest do
         hooks: [before_tool_call: fn _call, _context -> :pending end]
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
 
     # The approval's timeout is armed on the manual clock; nobody answers, and
     # its twenty milliseconds pass when the test moves time, not before.
@@ -156,8 +108,7 @@ defmodule Lemieux.Session.MessagesTest do
     Manual.advance(clock, 20, settle: session)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-    assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-    assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+    payload = SessionFixtures.tool_result(provider)
     assert payload["error"]
     assert payload["output"] =~ "curt: unapproved after 20ms"
     refute payload["output"] =~ "nobody approved"
@@ -178,8 +129,8 @@ defmodule Lemieux.Session.MessagesTest do
     {session, _provider} =
       start_session(context, List.duplicate(calling(), 3), messages: Curt, max_turns: 2)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
 
     {:ok, entries} = Store.read(context.store, id)
@@ -210,28 +161,14 @@ defmodule Lemieux.Session.MessagesTest do
   test "something that is not a module is refused at start", context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: message}, _stack}} =
-             Lemieux.start_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([]),
-               store: context.store,
-               model: "test:model",
-               messages: "curt"
-             )
+    message = SessionFixtures.start_error(context, messages: "curt")
 
     assert message =~ ":messages"
   end
 
   test "an unrelated or missing module is refused before its first message", context do
     for module <- [String, MissingMessages] do
-      assert {:error, {%ArgumentError{message: message}, _stack}} =
-               Lemieux.start_session(
-                 supervisor: context.runtime,
-                 provider: Scripted.new([]),
-                 store: context.store,
-                 model: "test:model",
-                 messages: module
-               )
+      message = SessionFixtures.start_error(context, messages: module)
 
       assert message =~ "at least one"
     end

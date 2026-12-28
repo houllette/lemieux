@@ -12,9 +12,9 @@ defmodule Lemieux.ExtensionAttributionTest do
   alias Lemieux.Request
   alias Lemieux.RequestSnapshot
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Exposure
   alias Lemieux.Tool.Result
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
 
   defmodule OtherGrep do
@@ -42,11 +42,7 @@ defmodule Lemieux.ExtensionAttributionTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), dir: dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "catalog accounting measures each actual tool and binds its assembly owner" do
     {:ok, harness} = Harness.assemble(Harness.new(), [Search, Planning])
@@ -91,25 +87,20 @@ defmodule Lemieux.ExtensionAttributionTest do
       Scripted.new([
         [
           {:tool_call,
-           %{id: "grep", name: "grep", arguments: %{"pattern" => "needle", "path" => ctx.dir}}},
+           %{id: "grep", name: "grep", arguments: %{"pattern" => "needle", "path" => ctx.tmp_dir}}},
           {:done, :tool_calls}
         ],
         Scripted.complete("done")
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
+    session =
+      SessionFixtures.start_with_provider(ctx, provider,
         model: "test:exposure",
-        subscriber: self(),
         harness: harness,
-        cwd: ctx.dir
+        cwd: ctx.tmp_dir
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [first, second] = Scripted.requests(provider)
     refute Enum.any?(first.tools, &(Lemieux.Tool.name(&1) == "glob"))
@@ -139,19 +130,14 @@ defmodule Lemieux.ExtensionAttributionTest do
         Scripted.complete("checked", usage: %{input_tokens: 20, output_tokens: 3})
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
+    session =
+      SessionFixtures.start_with_provider(ctx, provider,
         model: "test:accounting",
-        subscriber: self(),
         harness: harness,
-        cwd: ctx.dir
+        cwd: ctx.tmp_dir
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
     assert_receive {:lemieux, ^id, {:run_evidence, run}}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     stats = run.extensions["accounting"][inspect(Nudge)]
@@ -204,19 +190,14 @@ defmodule Lemieux.ExtensionAttributionTest do
     {:ok, harness} = Harness.assemble(Harness.new(), [Nudge])
     provider = Scripted.new([Scripted.complete("first")])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
+    session =
+      SessionFixtures.start_with_provider(ctx, provider,
         model: "test:ceiling",
-        subscriber: self(),
         harness: harness,
         max_turns: 1
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
     assert_receive {:lemieux, ^id, {:run_evidence, run}}
     assert_receive {:lemieux, ^id, {:finished, :max_turns}}
     assert run.extensions["accounting"][inspect(Nudge)]["notices"]["count"] == 0
@@ -226,12 +207,10 @@ defmodule Lemieux.ExtensionAttributionTest do
   test "runtime inactive reasons use the bounded extension ledger", ctx do
     provider = Scripted.new([])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:activity"
+    session =
+      SessionFixtures.start_with_provider(ctx, provider,
+        model: "test:activity",
+        subscriber: nil
       )
 
     assert :ok = Attribution.inactive(%{session: session}, Nudge, :no_command)
@@ -256,18 +235,13 @@ defmodule Lemieux.ExtensionAttributionTest do
     {:ok, harness} = Harness.assemble(base, [Nudge])
     provider = Scripted.new([Scripted.complete("first"), Scripted.complete("done")])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
+    session =
+      SessionFixtures.start_with_provider(ctx, provider,
         model: "test:projection",
-        subscriber: self(),
         harness: harness
       )
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
     assert_receive {:lemieux, ^id, {:run_evidence, run}}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert run.extensions["accounting"][inspect(Nudge)]["turn_requests"] == 1

@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.TUIOpeningTest do
 
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.TUI
+  alias Lemieux.TUI.TestSupport
   alias Lemieux.TUI.Theme
 
   # The screen asks the terminal for its background colour only when no
@@ -19,8 +20,7 @@ defmodule Lemieux.CLI.TUIOpeningTest do
   @moduletag :tmp_dir
 
   defp configured(dir, settings) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(settings))
+    path = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(settings))
     assert {:ok, options} = Options.parse(["--config", path])
     options
   end
@@ -90,8 +90,7 @@ defmodule Lemieux.CLI.TUIOpeningTest do
     assert opening(options)[:program_status_title] == true
     assert opened(options).terminal.program_status_title?
 
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"program_status_title":"session"}))
+    path = LemieuxTest.Paths.file!(dir, "config.json", ~s({"program_status_title":"session"}))
     assert {:error, reason} = Options.parse(["--config", path])
     assert reason =~ "program_status_title"
     assert {:ok, default} = Options.parse(["--config", "none"])
@@ -107,18 +106,8 @@ defmodule Lemieux.CLI.TUIOpeningTest do
         Keyword.merge([size: {80, 24}, title: fn _text -> :ok end], runtime)
       )
 
-  # The screen as `lmx` opens it, before any session: `test_mode` draws to
-  # a buffer, so no terminal is needed.
-  defp opened(options, opts \\ []) do
-    {:ok, screen} =
-      Lemieux.TUI.start_link(opening(options, opts) ++ [test_mode: {80, 24}, name: nil])
-
-    try do
-      :sys.get_state(screen).user_state
-    after
-      GenServer.stop(screen)
-    end
-  end
+  defp opened(options, opts \\ []),
+    do: TestSupport.initial_screen(opening(options, opts))
 
   test "a theme from the config file is the screen's from its first frame", %{tmp_dir: dir} do
     options = configured(dir, %{"theme" => "light"})

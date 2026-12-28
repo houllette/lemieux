@@ -29,8 +29,7 @@ defmodule LemieuxTest.ProjectMemoryFixtures do
     config = Path.join(tmp, "personal.json")
     write_config(config, %{"version" => 1})
     File.chmod!(config, 0o600)
-    work = Path.join(tmp, "repo")
-    File.mkdir_p!(Path.join(work, ".git"))
+    work = LemieuxTest.Paths.git_root!(tmp, "repo")
     supervisor = :"lmx_enrolled_#{System.unique_integer([:positive])}"
     start_supervised!({Lemieux.Supervisor, name: supervisor})
     {:ok, options} = Options.parse(["--config", config], command: :tui)

@@ -3,17 +3,13 @@ defmodule Lemieux.TUI.DraftSelectionTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias ExRatatui.CellSession
   alias ExRatatui.Frame
-  alias Lemieux.TUI
   alias Lemieux.TUI.Screen
   alias Lemieux.TUI.TaskPanel
 
   test "a composer drag highlights and replaces exactly the selected text without copying" do
-    parent = self()
-
     state =
-      tui(clipboard: fn text -> send(parent, {:copied, text}) end)
+      tui(clipboard: copying())
       |> sized()
       |> type("hello world")
 
@@ -137,11 +133,6 @@ defmodule Lemieux.TUI.DraftSelectionTest do
   end
 
   defp drawn_cells(state) do
-    cells = CellSession.new(state.terminal.width, state.terminal.height)
-    frame = %Frame{width: state.terminal.width, height: state.terminal.height}
-    :ok = CellSession.draw(cells, TUI.render(state, frame))
-    snapshot = CellSession.take_cells(cells)
-    :ok = CellSession.close(cells)
-    snapshot.cells
+    painted_cells(state, %Frame{width: state.terminal.width, height: state.terminal.height})
   end
 end

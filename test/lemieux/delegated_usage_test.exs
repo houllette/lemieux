@@ -3,13 +3,20 @@ defmodule Lemieux.DelegatedUsageTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
+  alias LemieuxTest.SubagentFixtures
 
-  @tag :tmp_dir
+  @moduletag :tmp_dir
+  setup {SessionFixtures, :runtime}
+
+  defp primed_parent(context, script) do
+    session = SessionFixtures.parent(context, Scripted.new(script))
+    SessionFixtures.begin_turn(session, "measure this")
+    SessionFixtures.await_stop(session)
+    session
+  end
+
   test "snapshot separates direct and delegated usage and reports the inclusive total", context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
     direct = %{
       "input_tokens" => 10,
       "output_tokens" => 2,
@@ -18,22 +25,8 @@ defmodule Lemieux.DelegatedUsageTest do
       "cost_usd" => 0.01
     }
 
-    provider = Scripted.new([Scripted.complete("done", usage: direct)])
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    :ok = Session.prompt(session, "measure this")
-    assert_receive {:lemieux, _id, {:finished, :stop}}
-    receive_last_context()
+    session = primed_parent(context, [Scripted.complete("done", usage: direct)])
+    SubagentFixtures.last_context(Session.id(session))
 
     delegated = %{
       "input_tokens" => 20,
@@ -71,24 +64,17 @@ defmodule Lemieux.DelegatedUsageTest do
     assert published.delegated == snapshot.context.delegated
   end
 
-  @tag :tmp_dir
   test "cancelling a turn publishes the position it stopped at", context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    owner = self()
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([Scripted.complete("done", usage: %{"input_tokens" => 7})]),
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    :ok = Session.prompt(session, "measure this")
-    assert_receive {:lemieux, _id, {:finished, :stop}}
+    session =
+      primed_parent(context, [
+        Scripted.complete("done", usage: %{"input_tokens" => 7}),
+        fn _ ->
+          send(owner, :second_request)
+          Scripted.delayed(60_000, Scripted.complete("too late"))
+        end
+      ])
 
     # A delegation that was cancelled still writes its envelope, and the
     # cancel itself has to publish the position like every other ending does
@@ -101,48 +87,20 @@ defmodule Lemieux.DelegatedUsageTest do
                "usage" => %{"input_tokens" => 9_000, "output_tokens" => 20}
              })
 
-    :ok = Session.prompt(session, "and this")
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, _id, {:finished, :cancelled}}
+    id = SessionFixtures.begin_turn(session, "and this")
+    assert_receive :second_request
+    # The append itself publishes these totals. Only a fresh event after
+    # cancellation can show that the subscriber received the final position.
+    SubagentFixtures.last_context(id)
+    SessionFixtures.cancel_turn(session, id)
 
-    assert published = receive_last_context()
+    assert published = SubagentFixtures.last_context(id)
     assert Lemieux.Context.delegated_tokens(published) == 9_020
   end
 
-  # Several positions are published while a turn runs; the one that matters is
-  # the last, which is the one a status line is showing. Draining also puts
-  # the mailbox in a state where the *next* publication can be asserted on.
-  defp receive_last_context(seen \\ nil) do
-    receive do
-      {:lemieux, _id, {:context, context}} -> receive_last_context(context)
-    after
-      10 -> seen
-    end
-  end
-
-  @tag :tmp_dir
   test "unknown delegated pricing keeps inclusive cost unknown", context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider:
-          Scripted.new([
-            Scripted.complete("done",
-              usage: %{"input_tokens" => 1, "output_tokens" => 1, "cost_usd" => 0.01}
-            )
-          ]),
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    :ok = Session.prompt(session, "measure this")
-    assert_receive {:lemieux, _id, {:finished, :stop}}
+    direct = %{"input_tokens" => 1, "output_tokens" => 1, "cost_usd" => 0.01}
+    session = primed_parent(context, [Scripted.complete("done", usage: direct)])
 
     assert {:ok, _entry} =
              Session.append_subagent_entry(session, :subagent_result, %{

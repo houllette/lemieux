@@ -80,7 +80,9 @@ defmodule Lemieux.Extensions.A2UI.Validation do
     }
   end
 
-  defp closes?(line, opener) do
+  @doc false
+  @spec closes?(line :: String.t(), opener :: String.t()) :: boolean()
+  def closes?(line, opener) do
     case Regex.run(@close, line) do
       [_, closer] ->
         String.first(closer) == String.first(opener) and

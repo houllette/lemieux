@@ -10,6 +10,7 @@ defmodule Lemieux.Learning.Experience.LessonsTest do
   alias Lemieux.Learning.Experience.Lessons
   alias Lemieux.Learning.Experience.Lessons.File, as: FileStore
   alias LemieuxTest.LessonFixtures, as: F
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -210,15 +211,13 @@ defmodule Lemieux.Learning.Experience.LessonsTest do
   end
 
   test "symlinks, oversized files and unavailable storage are refused", %{tmp_dir: dir} do
-    real = Path.join(dir, "real")
-    File.mkdir!(real)
+    real = Paths.new_directory!(dir, "real")
     link = Path.join(dir, "link")
     File.ln_s!(real, link)
     lesson = F.lesson()
     assert {:error, _} = Lessons.append(FileStore.new(link, F.scope()), lesson)
     store = FileStore.new(real, F.scope())
-    outside = Path.join(dir, "outside")
-    File.write!(outside, "unchanged")
+    outside = Paths.file!(dir, "outside", "unchanged")
     File.ln_s!(outside, Path.join(real, lesson.id <> ".json"))
     assert {:error, _} = Lessons.append(store, lesson)
     assert {:error, _} = Lessons.read(store, lesson.id)
@@ -226,8 +225,7 @@ defmodule Lemieux.Learning.Experience.LessonsTest do
     File.rm!(Path.join(real, lesson.id <> ".json"))
     File.write!(Path.join(real, lesson.id <> ".json"), String.duplicate("x", 2_100_000))
     assert {:error, :lesson_too_large} = Lessons.read(store, lesson.id)
-    blocked = Path.join(dir, "blocked")
-    File.write!(blocked, "not a directory")
+    blocked = Paths.file!(dir, "blocked", "not a directory")
     assert {:error, _} = Lessons.append(FileStore.new(blocked, F.scope()), lesson)
   end
 

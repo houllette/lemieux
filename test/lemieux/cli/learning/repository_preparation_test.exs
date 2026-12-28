@@ -2,17 +2,16 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.CLI.Learning.RepositoryPreparation, as: Preparation
+  alias LemieuxTest.Paths
 
   @tag :tmp_dir
   test "patching a nested repository changes source and always removes private Git metadata", %{
     tmp_dir: root
   } do
     {_, 0} = System.cmd("git", ["-c", "init.templateDir=", "init", "-q", root])
-    source = Path.join(root, "copy with spaces")
-    File.mkdir!(source)
+    source = Paths.new_directory!(root, "copy with spaces")
     File.write!(Path.join(source, "value.py"), "broken\n")
-    patch = Path.join(root, "fix.patch")
-    File.write!(patch, change("value.py", "broken", "fixed"))
+    patch = Paths.file!(root, "fix.patch", change("value.py", "broken", "fixed"))
 
     assert Preparation.apply_patch(source, patch) == ["value.py"]
     assert File.read!(Path.join(source, "value.py")) == "fixed\n"
@@ -27,10 +26,8 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
 
   @tag :tmp_dir
   test "patch symlinks are refused before reading their target", %{tmp_dir: root} do
-    source = Path.join(root, "source")
-    File.mkdir!(source)
-    outside = Path.join(root, "outside")
-    File.write!(outside, "private bytes")
+    source = Paths.new_directory!(root, "source")
+    outside = Paths.file!(root, "outside", "private bytes")
     patch = Path.join(root, "link.patch")
 
     File.write!(
@@ -47,8 +44,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
   test "the oracle retains original verification bytes and the reference implementation", %{
     tmp_dir: root
   } do
-    source = Path.join(root, "source")
-    File.mkdir!(source)
+    source = Paths.new_directory!(root, "source")
     File.write!(Path.join(source, "value.py"), "broken\n")
     File.write!(Path.join(source, "README.md"), "original contract\n")
     patch = Path.join(root, "fix.patch")
@@ -131,8 +127,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
 
   @tag :tmp_dir
   test "a valid archive cannot overwrite an existing destination", %{tmp_dir: root} do
-    source = Path.join(root, "source")
-    File.mkdir!(source)
+    source = Paths.new_directory!(root, "source")
     File.write!(Path.join(source, "value.py"), "existing bytes")
 
     assert_raise ArgumentError, ~r/destination already exists/, fn ->
@@ -193,14 +188,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
 
     runner = fn
       ["docker", "image", "inspect", _image, "--format", "{{json .}}"], _ ->
-        JSON.encode!(%{
-          "Config" => %{
-            "Env" => [
-              "PYTHONDONTWRITEBYTECODE=1",
-              "PYTEST_ADDOPTS=-p no:cacheprovider"
-            ]
-          }
-        })
+        qualified_image()
 
       ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh" | _],
       _ ->
@@ -222,8 +210,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
 
   @tag :tmp_dir
   test "preparation can extract the pinned tree from a real Git archive", %{tmp_dir: root} do
-    repo = Path.join(root, "source repository")
-    File.mkdir!(repo)
+    repo = Paths.new_directory!(root, "source repository")
     File.write!(Path.join(repo, "value.py"), "broken\n")
     File.write!(Path.join(repo, "test_value.py"), "original\n")
     {_, 0} = System.cmd("git", ["-c", "init.templateDir=", "init", "-q", repo])
@@ -260,8 +247,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
     }
 
     File.write!(opts[:dataset], JSON.encode!([dataset]))
-    public = Path.join(root, "public.py")
-    File.write!(public, "public check\n")
+    public = Paths.file!(root, "public.py", "public check\n")
     opts = Keyword.merge(opts, public_check: public, repo: File.cwd!())
 
     runner = fn
@@ -269,14 +255,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
         "linux/amd64\n"
 
       ["docker", "image", "inspect" | _], _ ->
-        JSON.encode!(%{
-          "Config" => %{
-            "Env" => [
-              "PYTHONDONTWRITEBYTECODE=1",
-              "PYTEST_ADDOPTS=-p no:cacheprovider"
-            ]
-          }
-        })
+        qualified_image()
 
       [
         "docker",
@@ -362,10 +341,8 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
       "PASS_TO_PASS" => []
     }
 
-    dataset = Path.join(root, "dataset.json")
-    public = Path.join(root, "public.py")
-    File.write!(dataset, JSON.encode!([instance]))
-    File.write!(public, "public check\n")
+    dataset = Paths.file!(root, "dataset.json", JSON.encode!([instance]))
+    public = Paths.file!(root, "public.py", "public check\n")
     output = Path.join(root, "prepared")
     parent = self()
 
@@ -379,11 +356,7 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
           "linux/arm64\n"
 
         ["docker", "image", "inspect" | _] ->
-          JSON.encode!(%{
-            "Config" => %{
-              "Env" => ["PYTHONDONTWRITEBYTECODE=1", "PYTEST_ADDOPTS=-p no:cacheprovider"]
-            }
-          })
+          qualified_image()
 
         ["docker", "run", "--rm", "--network", "none", "--read-only", "--entrypoint", "sh" | _] ->
           ""
@@ -494,6 +467,12 @@ defmodule Lemieux.CLI.Learning.RepositoryPreparationTest do
            ]
 
     refute_received {:preparation, _, _}
+  end
+
+  defp qualified_image do
+    JSON.encode!(%{
+      "Config" => %{"Env" => ["PYTHONDONTWRITEBYTECODE=1", "PYTEST_ADDOPTS=-p no:cacheprovider"]}
+    })
   end
 
   defp validation_fixture(root) do

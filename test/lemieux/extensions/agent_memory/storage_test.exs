@@ -214,21 +214,22 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
       assert {:error, _} = Storage.put(target, "source", entry, @key, "hello")
     end
 
-    for {key, text} <- [
-          {"../escape", "abc"},
-          {@key, "made up"},
-          {@key, String.duplicate("a", 513)}
-        ] do
-      assert {:error, _} = Storage.put(target, "source", user("abc"), key, text)
-    end
+    assert {:error, _} = Storage.put(target, "source", user("abc"), "../escape", "abc")
+    assert {:error, _} = Storage.put(target, "source", user("abc"), @key, "made up")
+
+    limit = String.duplicate("a", 512)
+    text = limit <> "b"
+    source = user(text)
+    control = {:project, Path.join(dir, "control")}
+    assert {:ok, _} = Storage.put(control, "source", source, @key, limit)
+    assert {:error, :invalid_source} = Storage.put(target, "source", source, @key, text)
 
     refute File.exists?(elem(target, 1))
   end
 
   test "a symlink or corrupt document fails closed and never gets overwritten", %{tmp_dir: dir} do
-    path = Path.join(dir, "memory")
     linked = Path.join(dir, "symlink")
-    File.mkdir!(path)
+    path = LemieuxTest.Paths.new_directory!(dir, "memory")
     File.chmod!(path, 0o700)
     File.ln_s!(path, linked)
     assert {:error, _} = store({:project, linked}, user("secret"))
@@ -247,17 +248,8 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
   test "an idle operator edit, withdrawal or prune keeps the current fork boundary", %{
     tmp_dir: dir
   } do
-    runtime = :"idle_memory_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(dir)
-
-    opts = [
-      supervisor: runtime,
-      store: store,
-      model: "test:scripted",
-      provider: Scripted.new([Scripted.complete("Ready.")])
-    ]
-
+    opts = options(dir, [Scripted.complete("Ready.")])
+    store = opts[:store]
     {:ok, session} = Lemieux.start_session(opts)
     assert {:ok, %{session_id: id}} = Session.await(session, "Start.")
     target = {:session, session}
@@ -282,19 +274,9 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
   end
 
   test "session documents survive resume and a fork sees only its own notes", %{tmp_dir: dir} do
-    runtime = :"storage_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(dir)
-
-    opts = [
-      supervisor: runtime,
-      store: store,
-      model: "test:scripted",
-      tools: [],
-      system: nil,
-      provider: Scripted.new([Scripted.complete("Recorded."), Scripted.complete("Done.")])
-    ]
-
+    script = [Scripted.complete("Recorded."), Scripted.complete("Done.")]
+    opts = options(dir, script, tools: [], system: nil)
+    store = opts[:store]
     {:ok, writer} = Lemieux.start_session(opts)
     {:ok, result} = Session.await(writer, "Keep this for this session.")
     source = Enum.find(result.entries, &(&1.type == :user))
@@ -321,8 +303,6 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
 
   test "only successful read observations stay session-local and carry their original revision",
        %{tmp_dir: dir} do
-    runtime = :"storage_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     File.write!(Path.join(dir, "guide.txt"), "current profile is rose")
     tools = [Lemieux.Tools.Read]
 
@@ -331,16 +311,8 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
       Scripted.complete("OK.")
     ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: Store.JSONL.new(Path.join(dir, "sessions")),
-        provider: Scripted.new(plan),
-        model: "test:scripted",
-        cwd: dir,
-        tools: tools,
-        system: nil
-      )
+    opts = options(Path.join(dir, "sessions"), plan, cwd: dir, tools: tools, system: nil)
+    {:ok, session} = Lemieux.start_session(opts)
 
     {:ok, result} = Session.await(session, "Read guide.txt")
     source = Enum.find(result.entries, &(&1.type == :tool_result))
@@ -354,22 +326,20 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
              Storage.put({:project, Path.join(dir, "memory")}, id, source, "profile", "rose")
   end
 
+  defp options(dir, script, extra \\ []) do
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
+
+    [supervisor: runtime, store: store, model: "test:scripted", provider: Scripted.new(script)] ++
+      extra
+  end
+
   defp user(text), do: Entry.new(:user, %{"text" => text})
 
   defp store(target, entry, previous \\ nil),
     do: Storage.put(target, "writer", entry, @key, entry.payload["text"], previous)
 
   test "pruning frees keys and history without admitting stale deliveries", %{tmp_dir: dir} do
-    runtime = :"storage_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: Store.JSONL.new(dir),
-        provider: Scripted.new([]),
-        model: "test:scripted"
-      )
+    {:ok, session} = Lemieux.start_session(options(dir, []))
 
     id = Session.id(session)
 
@@ -377,16 +347,25 @@ defmodule Lemieux.Extensions.AgentMemory.StorageTest do
       old = user("blue")
       assert {:ok, _} = Storage.put(target, id, old, @key, "blue")
       assert :ok = Storage.forget(target, @key, old.id)
-      assert {:ok, _} = Storage.set(target, "active", "green")
+      assert {:ok, active} = Storage.set(target, "active", "green")
+      assert {:ok, updated} = Storage.set(target, "active", "teal", active["entry_id"])
 
-      assert {:ok, %{"withdrawn" => 1, "active" => 1, "available" => before}} =
+      assert {:ok,
+              %{"retired_revisions" => 2, "withdrawn" => 1, "active" => 1, "available" => before}} =
                Storage.status(target)
 
       assert :ok = Storage.prune(target)
 
-      assert {:ok, %{"withdrawn" => 0, "active" => 1, "available" => after_prune}} =
+      assert {:ok,
+              %{
+                "retired_revisions" => 0,
+                "withdrawn" => 0,
+                "active" => 1,
+                "available" => after_prune
+              }} =
                Storage.status(target)
 
+      assert {:ok, ^updated} = Storage.recall(target, "active")
       assert after_prune == before + 1
       assert {:error, :withdrawn} = Storage.put(target, id, old, @key, "blue")
       assert {:ok, %{"origin" => "operator"}} = Storage.set(target, @key, "red")

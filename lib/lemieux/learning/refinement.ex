@@ -195,7 +195,7 @@ defmodule Lemieux.Learning.Refinement do
     else
       {:noop, receipt} -> {:ok, seal(baseline(config, receipt["reason"]))}
       {:skip, receipt} -> {:ok, seal(baseline(config, receipt["reason"]))}
-      {:error, reason} -> {:ok, seal(baseline(config, reason_name(reason)))}
+      {:error, reason} -> {:ok, seal(baseline(config, Atom.to_string(reason)))}
     end
   end
 
@@ -303,10 +303,9 @@ defmodule Lemieux.Learning.Refinement do
   defp candidate_id(_invalid), do: nil
 
   defp candidate_probes(candidates, config, opts) do
-    Enum.reduce_while(candidates, {:ok, []}, fn item, {:ok, acc} ->
-      case probes(item.profile, item.candidate.id, config, opts) do
-        {:ok, evaluations} -> {:cont, {:ok, acc ++ [Map.put(item, :evaluations, evaluations)]}}
-        error -> {:halt, error}
+    Lemieux.Result.traverse(candidates, fn item ->
+      with {:ok, evaluations} <- probes(item.profile, item.candidate.id, config, opts) do
+        {:ok, Map.put(item, :evaluations, evaluations)}
       end
     end)
   end
@@ -522,6 +521,4 @@ defmodule Lemieux.Learning.Refinement do
 
   defp private_digest(value),
     do: value |> :erlang.term_to_binary([:deterministic]) |> Contract.sha256()
-
-  defp reason_name(reason), do: Atom.to_string(reason)
 end

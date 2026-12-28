@@ -109,8 +109,10 @@ defmodule Lemieux.CLI.Config do
 
   alias Lemieux.CLI.Config.Validation
   alias Lemieux.CLI.Options
+  alias Lemieux.CLI.PrivateFile
   alias Lemieux.Extension.Routes
   alias Lemieux.Ixway
+  alias Lemieux.MCP.Config, as: MCPConfig
   alias Lemieux.ModelSpec
 
   @derive {Inspect, only: []}
@@ -240,7 +242,7 @@ defmodule Lemieux.CLI.Config do
     # name. Concurrent starts must neither read partial JSON nor overwrite a
     # config another process (or the user) just created.
     try do
-      with :ok <- create_directory(directory),
+      with :ok <- PrivateFile.mkdir(directory),
            :ok <- File.write(temporary, contents, [:exclusive]),
            :ok <- File.chmod(temporary, 0o600),
            :ok <- File.ln(temporary, path) do
@@ -261,14 +263,6 @@ defmodule Lemieux.CLI.Config do
       end
     after
       File.rm(temporary)
-    end
-  end
-
-  defp create_directory(directory) do
-    case File.mkdir(directory) do
-      :ok -> File.chmod(directory, 0o700)
-      {:error, :eexist} -> :ok
-      error -> error
     end
   end
 
@@ -346,12 +340,7 @@ defmodule Lemieux.CLI.Config do
   """
   @spec put_mcp_server(path :: Path.t(), server :: map()) :: :ok | {:error, String.t()}
   def put_mcp_server(path, %{"name" => name} = server) when is_binary(path) and is_binary(name) do
-    written =
-      case server |> Map.drop(["name", "source"]) |> Map.pop("transport") do
-        {transport, rest} when transport in ["stdio", "http"] -> Map.put(rest, "type", transport)
-        {nil, rest} -> rest
-        {_custom, _rest} -> Map.drop(server, ["name", "source"])
-      end
+    written = MCPConfig.written(server)
 
     update(path, fn settings ->
       Map.update(settings, "mcp_servers", %{name => written}, &Map.put(&1, name, written))
@@ -391,34 +380,11 @@ defmodule Lemieux.CLI.Config do
   end
 
   defp write_private(path, contents) do
-    directory = Path.dirname(path)
-    temporary = path <> "." <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)
-
-    try do
-      with :ok <- mkdir_private(directory),
-           :ok <- write_new_private(temporary, contents <> "\n"),
-           :ok <- File.rename(temporary, path) do
-        :ok
-      else
-        {:error, reason} ->
-          {:error, "Cannot write #{path} (#{:file.format_error(reason)})."}
-      end
-    after
-      File.rm(temporary)
-    end
-  end
-
-  # Created empty, made 0600, and only then given the contents, through the
-  # descriptor that created it. Written first and made private after, the
-  # file held the keys at the umask's mode (0644 under the usual 022) for a
-  # moment, readable by anyone who can list a `--config` directory (found in
-  # review, 2026-10). Erlang cannot create a file with a mode, so empty is
-  # what that moment holds instead.
-  defp write_new_private(path, contents) do
-    with {:ok, device} <- File.open(path, [:write, :exclusive, :binary]) do
-      written = with :ok <- File.chmod(path, 0o600), do: IO.binwrite(device, contents)
-      closed = File.close(device)
-      if written == :ok, do: closed, else: written
+    with :ok <- mkdir_private(Path.dirname(path)),
+         :ok <- PrivateFile.replace(path, contents <> "\n") do
+      :ok
+    else
+      {:error, reason} -> {:error, "Cannot write #{path} (#{:file.format_error(reason)})."}
     end
   end
 
@@ -453,29 +419,15 @@ defmodule Lemieux.CLI.Config do
 
   @doc "Returns keys saved in direct-provider sections."
   @spec api_keys(config :: t() | nil) :: %{optional(String.t()) => String.t()}
-  def api_keys(config) do
-    for {provider, %{"api_key" => key}} <- get(config, "providers", %{}),
-        provider != "codex_pooler",
-        into: %{},
-        do: {provider, key}
-  end
+  def api_keys(config), do: provider_values(config, "api_key", ["codex_pooler"])
 
   @doc "Returns API base URLs saved in direct-provider sections."
   @spec provider_base_urls(t() | nil) :: %{optional(String.t()) => String.t()}
-  def provider_base_urls(config) do
-    for {provider, %{"base_url" => url}} <- get(config, "providers", %{}),
-        provider != "codex_pooler",
-        into: %{},
-        do: {provider, url}
-  end
+  def provider_base_urls(config), do: provider_values(config, "base_url", ["codex_pooler"])
 
   @doc "Returns explicit overrides for context window discovery through provider model lists."
   @spec provider_context_discovery(config :: t() | nil) :: %{optional(String.t()) => boolean()}
-  def provider_context_discovery(config) do
-    for {provider, %{"discover_context_window" => enabled}} <- get(config, "providers", %{}),
-        into: %{},
-        do: {provider, enabled}
-  end
+  def provider_context_discovery(config), do: provider_values(config, "discover_context_window")
 
   @doc "Returns the private saved key for one search provider, without enabling search."
   @spec web_search_api_key(config :: t() | nil, provider :: String.t()) :: String.t() | nil
@@ -488,28 +440,13 @@ defmodule Lemieux.CLI.Config do
 
   @doc "Returns configured per-provider model choices for TUI switching."
   @spec preferred_models(config :: t() | nil) :: %{optional(String.t()) => String.t()}
-  def preferred_models(config) do
-    preferred =
-      for {provider, %{"model" => model}} <- get(config, "providers", %{}),
-          into: %{},
-          do: {provider, model}
-
-    case get(config, "ixway", %{})["model"] do
-      nil -> preferred
-      model -> Map.put(preferred, "ixway", model)
-    end
-  end
+  def preferred_models(config), do: preferences(config, "model")
 
   @doc "Returns the file's direct startup model, if one is explicit or unambiguous."
   @spec direct_model(config :: t() | nil) :: String.t() | nil
   def direct_model(config) do
     get(config, "model") ||
-      case config
-           |> get("providers", %{})
-           |> Enum.flat_map(fn
-             {_provider, %{"model" => model}} -> [model]
-             _other -> []
-           end) do
+      case Map.values(provider_values(config, "model")) do
         [model] -> model
         _otherwise -> nil
       end
@@ -532,16 +469,22 @@ defmodule Lemieux.CLI.Config do
 
   @doc "Returns configured effort defaults by provider for interactive switching."
   @spec preferred_efforts(config :: t() | nil) :: %{optional(String.t()) => String.t()}
-  def preferred_efforts(config) do
-    efforts =
-      for {provider, %{"effort" => effort}} <- get(config, "providers", %{}),
-          into: %{},
-          do: {provider, effort}
+  def preferred_efforts(config), do: preferences(config, "effort")
 
-    case get(config, "ixway", %{})["effort"] do
-      nil -> efforts
-      effort -> Map.put(efforts, "ixway", effort)
+  defp preferences(config, field) do
+    values = provider_values(config, field)
+
+    case get(config, "ixway", %{})[field] do
+      nil -> values
+      value -> Map.put(values, "ixway", value)
     end
+  end
+
+  defp provider_values(config, field, excluded \\ []) do
+    for {provider, %{^field => value}} <- get(config, "providers", %{}),
+        provider not in excluded,
+        into: %{},
+        do: {provider, value}
   end
 
   @doc "Resolves mutually exclusive inference routes and the new-session model."
@@ -677,9 +620,6 @@ defmodule Lemieux.CLI.Config do
     end
   end
 
-  # Unknown top-level fields become warnings, except the two kinds the module
-  # documentation says must fail. What is returned has them removed, so every
-  # later check reads only fields it knows.
   defp without_unknown(settings) do
     unknown = settings |> Map.keys() |> Enum.reject(&(&1 in @fields)) |> Enum.sort()
 

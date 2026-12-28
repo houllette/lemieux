@@ -573,9 +573,9 @@ the route under `diagnostics.route` and its credential as `route_managed`.
 To stop using a route, stop selecting its extension: a transcript that
 recorded one of its models then refuses to resume, before a session starts,
 with a sentence naming the extension flags that bring the route back.
-Upgrading is the same as for any extension —
-a script needs only its declared Lemieux requirement, a bundle a compatible
-build — and `Lemieux.Extension.api_version/0` moves if this contract does.
+A script must satisfy its Lemieux requirement and any declared `extension_api`.
+A bundle needs a compatible build. `Lemieux.Extension.api_version/0` changes
+when this contract changes.
 
 [`examples/extensions/relay`](https://github.com/houllette/lemieux/blob/main/examples/extensions/relay/README.md)
 is a complete one-file route: an OpenAI-compatible server under the name
@@ -800,35 +800,18 @@ without installing the release host or the compaction extension.
 
 ## Composition, restoration and trusted code
 
-The composition contract is `Lemieux.Extension`, documented `Lemieux.Harness`
-fields/helpers, and the selected message, guard and compaction behaviours.
-Extensions assemble left to right; explicit session options beside `harness:`
-remain host constraints. Nullable `system`, `compact_at` and `reasoning_effort`
-use `:default` for absence, so an explicit `nil` keeps its public session meaning.
-A custom progress guard cannot remove the session's independent turn ceiling.
+See [the contract](#the-contract) for composition order and host constraints,
+[compatibility and lifecycle](embedding.md#compatibility-and-lifecycle) for
+initialization and supervision, and [resume](#resume) for reconstruction.
+The session's turn ceiling still applies with a custom progress guard.
 
-Initialization may read files and prepare immutable private state. Composition
-consumes that state without I/O or starting services. Host supervision owns
-service lifetime and shutdown. Descriptions must be JSON-shaped public data
-with string keys; they become durable provenance and must omit secrets.
-Invalid strategies or descriptions fail preparation rather than silently
-falling back. Individual omitted message callbacks inherit shipped defaults.
+Resume uses current host code and authorization. Past request and spending
+totals carry forward. When a package transformed the tool catalog, the
+[package checks](extension-packages.md#verification-and-recovery) compare
+its version and content hashes. The module name alone cannot establish
+which policy ran.
 
-Resume uses current host code and authorization. The inert `harness_assembly`
-record never chooses code to load or restores credentials/callbacks. Runtime
-tools and private state come from the current host. Repeated CLI reconstruction
-does not stack wrappers or append prompt additions again; a missing transforming
-extension requires an explicit replacement catalog. If a package changed
-existing tools, resume checks its recorded version and content hashes.
-Restoring the same module with different code cannot reestablish that policy.
-Old reconstruction versions
-may also require that catalog. Historical request/spend usage remains cumulative.
-
-Native bundles execute trusted code in a shared BEAM VM. Module checks and
-serialized loading prevent accidental collisions, including incompatible shared
-helpers. They do not provide dependency isolation, a sandbox or hot replacement.
-Conflicting bundles require compatible dependencies and a fresh VM. Binary
-bundles require a matching extension API and OTP major version, and must be
-built with an Elixir of the running one's major version and no newer.
-[Composition and diagnostics](embedding.md#composition-and-diagnostics)
+Native bundles share the host's BEAM VM. Collision checks cannot isolate
+dependencies or replace running code. Resolve conflicting dependencies
+and start a fresh VM. [Composition and diagnostics](embedding.md#composition-and-diagnostics)
 includes executable package-consumer and native smoke checks.

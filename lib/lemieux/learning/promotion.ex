@@ -489,8 +489,6 @@ defmodule Lemieux.Learning.Promotion do
 
   defp fresh(authority) do
     authority.()
-  rescue
-    _unavailable -> {:error, :current_host_authority_required}
   catch
     _kind, _unavailable -> {:error, :current_host_authority_required}
   end

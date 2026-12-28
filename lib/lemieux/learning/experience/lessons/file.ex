@@ -53,16 +53,11 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
 
   @impl true
   def read(state, id) do
-    with {:ok, path} <- path(state, id, ".json"),
-         :ok <- not_pruned(state, id),
-         {:ok, bytes} <- read_bytes(path, @limit),
-         {:ok, lesson} <- Lesson.decode(bytes),
-         true <- lesson.id == id,
-         :ok <- scoped(state, lesson.scope) do
-      {:ok, lesson}
-    else
-      false -> {:error, :lesson_identity_mismatch}
+    case fetch(state, id, @limit) do
+      {:ok, {:retained, lesson}, _size} -> {:ok, lesson}
+      {:ok, {:pruned, _metadata}, _size} -> {:error, :pruned}
       {:error, :enoent} -> {:error, :not_found}
+      {:error, :source_bytes_limit} -> {:error, :lesson_too_large}
       error -> error
     end
   end
@@ -70,7 +65,7 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
   @impl true
   def history(state) do
     with {:ok, ids} <- inventory(state) do
-      Enum.reduce_while(ids, {:ok, []}, &collect_summary(state, &1, &2))
+      Lemieux.Result.traverse(ids, &summary(state, &1))
     end
   end
 
@@ -123,13 +118,6 @@ defmodule Lemieux.Learning.Experience.Lessons.File do
     do: {:error, :source_bytes_limit}
 
   defp fetch_tombstone(error, _state, _id, _max_bytes), do: error
-
-  defp collect_summary(state, id, {:ok, summaries}) do
-    case summary(state, id) do
-      {:ok, summary} -> {:cont, {:ok, summaries ++ [summary]}}
-      error -> {:halt, error}
-    end
-  end
 
   @impl true
   def prune(state, id, reason, %DateTime{} = at) do

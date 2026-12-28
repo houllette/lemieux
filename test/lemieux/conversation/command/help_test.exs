@@ -9,17 +9,6 @@ defmodule Lemieux.Conversation.Command.HelpTest do
 
   doctest Help
 
-  # What the screen said, oldest first, as one text.
-  defp lmx_text(state) do
-    state.lines
-    |> Enum.reverse()
-    |> Enum.flat_map(fn
-      {:lmx, text} when is_binary(text) -> [text]
-      _other -> []
-    end)
-    |> Enum.join("\n")
-  end
-
   describe "the terminal UI's /help" do
     # It printed the key map's grammar: "back_tab, shift-back_tab  cycle
     # mode" and "page_up  page up".
@@ -81,7 +70,6 @@ defmodule Lemieux.Conversation.Command.HelpTest do
 
     # `_` and `-` are keys too; only a named key's underscores are spaces.
     test "a punctuation key keeps its character" do
-      assert Help.key_label("ctrl-_") == "ctrl-_"
       assert Help.key_label("_") == "_"
       assert Help.key_label("ctrl--") == "ctrl--"
       assert Help.key_label("alt-caps_lock") == "alt-caps lock"

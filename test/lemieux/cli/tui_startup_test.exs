@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
   alias Lemieux.TUI
+  alias LemieuxTest.Sync
   import Lemieux.TUI.TestSupport, only: [screen: 1]
 
   @moduletag :tmp_dir
@@ -55,9 +56,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
   test "a stale picker can finish after the composer is ready", %{tmp_dir: dir} do
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
-    runtime = :"lmx_history_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     store = JSONL.new(Path.join(dir, "sessions"))
 
     :ok =
@@ -79,7 +78,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
       )
 
     assert_receive {:reading_history, reader}
-    assert :ok = LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
+    assert :ok = Sync.state(app, &(&1.user_state.resume.startup_status == :ready))
     ready = :sys.get_state(app).user_state
     assert ready.resume.sessions == []
 
@@ -87,7 +86,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
              Enum.find(ready.terminal.boot.steps, &(&1.id == :catalog))
 
     assert :ok =
-             LemieuxTest.Sync.state(
+             Sync.state(
                app,
                fn state ->
                  match?([%{id: "HISTORY"}], state.user_state.resume.sessions)
@@ -103,9 +102,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
     {:ok, options} = Options.parse(["--config", "none", "-c"], command: :tui)
     provider = Scripted.new([])
     File.mkdir!(Path.join(dir, "BAD.jsonl"))
-    runtime = :"lmx_continue_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     opts = [provider: provider, cwd: dir, store: JSONL.new(dir), supervisor: runtime]
     assert {:error, message} = Host.prepare_start(options, opts, self(), tasks)
     assert message =~ "could not read session history"
@@ -118,9 +115,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
   } do
     File.mkdir_p!(Path.join(dir, ".git"))
     {:ok, options} = Options.parse(["--config", "none", "--model", "test:model", "--no-delegate"])
-    runtime = :"lmx_startup_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
     owner = self()
     provider = Scripted.new([])
 
@@ -157,7 +152,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
     # task is released first, the app can enter hydration and leave the
     # system message that installs the observer waiting behind it.
     :ok =
-      LemieuxTest.Sync.state(app, &(&1.user_state.resume.startup_status == :ready), fn ->
+      Sync.state(app, &(&1.user_state.resume.startup_status == :ready), fn ->
         send(task, :continue)
       end)
 
@@ -173,8 +168,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
   test "--base-url without --model preserves the configured model instead of switching to remembered or Ollama",
        %{tmp_dir: dir} do
-    config_dir = Path.join(dir, "lmx")
-    File.mkdir_p!(config_dir)
+    config_dir = LemieuxTest.Paths.directory!(dir, "lmx")
     config = Path.join(config_dir, "config.json")
     File.write!(config, JSON.encode!(%{"version" => 1}))
     File.chmod!(config, 0o600)
@@ -189,9 +183,7 @@ defmodule Lemieux.CLI.TUIStartupTest do
 
     options = put_in(options.host.state_dir, config_dir)
 
-    runtime = :"lmx_base_url_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    tasks = Lemieux.Supervisor.task_supervisor(runtime)
+    {runtime, tasks} = start_runtime()
 
     ollama = [
       get: fn _url ->
@@ -221,11 +213,16 @@ defmodule Lemieux.CLI.TUIStartupTest do
     Runtime.stop_sessions(runtime)
   end
 
+  defp start_runtime do
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
+    {runtime, Lemieux.Supervisor.task_supervisor(runtime)}
+  end
+
   defp assert_initializing(app, id) do
     assert_receive {:initializing, task}
 
     assert :ok =
-             LemieuxTest.Sync.state(app, fn state ->
+             Sync.state(app, fn state ->
                Enum.any?(
                  state.user_state.terminal.boot.steps,
                  &(&1.id == id and &1.status == "busy")

@@ -166,7 +166,6 @@ defmodule Lemieux.Learning.Discovery.Digest do
   defp causal_status(%Evaluation{observations: observations}),
     do: causal_status_for(observations["finish_reason"])
 
-  defp causal_status_for(nil), do: "unknown"
   defp causal_status_for(":end_turn"), do: "end_turn"
   defp causal_status_for(":stop"), do: "end_turn"
   defp causal_status_for(":length"), do: "output_limit"
@@ -230,16 +229,13 @@ defmodule Lemieux.Learning.Discovery.Digest do
   # agent trusting its own claim; that is the most common shape of a failed
   # grader after a confident answer.
   defp unverified_change?(payloads) do
-    names = Enum.map(payloads, & &1["name"])
-
-    case Enum.find_index(Enum.reverse(names), &(&1 in ["write", "edit"])) do
-      nil ->
-        false
-
-      from_end ->
-        from_end == 0 or
-          not Enum.any?(Enum.take(Enum.reverse(names), from_end), &(&1 in ["bash", "read"]))
-    end
+    Enum.reduce(payloads, false, fn payload, unverified ->
+      case payload["name"] do
+        name when name in ["write", "edit"] -> true
+        name when name in ["bash", "read"] -> false
+        _other -> unverified
+      end
+    end)
   end
 
   defp tally(signatures, key) do

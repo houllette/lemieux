@@ -57,9 +57,9 @@ defmodule Lemieux.CLI.Extensions do
   — and options kept only in the manifest were wiped by every
   `mix lmx.extension.build`.
 
-  A script extension compiles in the running VM, so its manifest names only
-  the Lemieux it was written for, as a version (`"1.0.0"`, meaning that
-  release line) or a requirement (`"~> 1.0"`):
+  A script extension compiles in the running VM. Its manifest names the
+  Lemieux version (`"1.0.0"`, meaning that release line) or requirement
+  (`"~> 1.0"`) and can also specify an `"extension_api"`.
 
       {
         "schema_version": 1,
@@ -98,9 +98,9 @@ defmodule Lemieux.CLI.Extensions do
 
   What "cannot run on" means depends on the form:
 
-    * a **script** needs the running Lemieux to satisfy the version or
-      requirement its manifest names — nothing else, because it is compiled
-      here, by this Elixir, against this OTP;
+    * a **script** needs the running Lemieux to satisfy its version or
+      requirement. If the manifest declares `"extension_api"` it must also
+      match `Lemieux.Extension.api_version/0`.
     * a **compiled bundle** with an `"extension_api"` needs the same
       `Lemieux.Extension.api_version/0`, the same OTP major (a beam from
       another OTP may not load at all, and the failure is a crash in the code
@@ -525,22 +525,22 @@ defmodule Lemieux.CLI.Extensions do
   @doc false
   @spec inspect_manifest(directory :: Path.t()) :: {:ok, map()} | {:error, String.t()}
   def inspect_manifest(directory) do
+    with {:ok, manifest, _bytes} <- checked_manifest(directory), do: {:ok, manifest}
+  end
+
+  defp checked_manifest(directory) do
     with :ok <- directory?(directory),
          {:ok, bytes} <- read_manifest(directory),
          {:ok, manifest} <- decode(bytes, directory),
          :ok <- validate(manifest, directory),
          :ok <- compatible(manifest, directory),
-         do: {:ok, manifest}
+         do: {:ok, manifest, bytes}
   end
 
   defp do_load(directory) do
     directory = Path.expand(directory)
 
-    with :ok <- directory?(directory),
-         {:ok, bytes} <- read_manifest(directory),
-         {:ok, manifest} <- decode(bytes, directory),
-         :ok <- validate(manifest, directory),
-         :ok <- compatible(manifest, directory),
+    with {:ok, manifest, bytes} <- checked_manifest(directory),
          {:ok, code} <- load_code(manifest, directory),
          {:ok, module, contracts} <- extension_module(manifest, directory, code) do
       options = Map.get(manifest, "options", %{})
@@ -629,9 +629,8 @@ defmodule Lemieux.CLI.Extensions do
 
   defp one_loader?(_manifest), do: false
 
-  # A script is compiled here, so only the Lemieux it was written for is
-  # its manifest's business; a compiled bundle carries beams, and the
-  # runtime they were compiled on is part of whether they load.
+  # Scripts compile on this VM. Only precompiled bundles need build-time
+  # Elixir and OTP versions in the manifest.
   defp valid_versions?(%{"script" => _script, "versions" => %{"lemieux" => lemieux}}),
     do: is_binary(lemieux)
 
@@ -775,14 +774,13 @@ defmodule Lemieux.CLI.Extensions do
   defp describe(versions),
     do: "lemieux #{versions["lemieux"]}, Elixir #{versions["elixir"]} and OTP #{versions["otp"]}"
 
-  # The ebin form: every directory on the path, and every beam's md5 read
-  # from the file — not from a loaded module, because a dependency's modules
-  # are loaded lazily and may never be. A module the beams do not define is
-  # refused before anything goes on the path.
+  # Installation checks the entry module before adding paths and returns
+  # the identities read from every beam in the bundle.
   defp load_code(%{"ebin" => ebins, "module" => name}, directory) do
     with {:ok, paths} <- inside_all(directory, ebins, :directory),
-         {:ok, beams} <- __MODULE__.Code.install(paths, name),
-         {:ok, module_digest} <- own_digest(beams, name, directory) do
+         {:ok, beams} <- __MODULE__.Code.install(paths, name) do
+      {^name, module_digest} = List.keyfind(beams, name, 0)
+
       {:ok,
        %{
          "ebin" => ebins,
@@ -834,12 +832,7 @@ defmodule Lemieux.CLI.Extensions do
   end
 
   defp inside_all(directory, paths, kind) do
-    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, found} ->
-      case inside(directory, path, kind) do
-        {:ok, absolute} -> {:cont, {:ok, found ++ [absolute]}}
-        {:error, message} -> {:halt, {:error, message}}
-      end
-    end)
+    Lemieux.Result.traverse(paths, &inside(directory, &1, kind))
   end
 
   # A manifest path is a canonical relative path — no `.`, no `..`, not
@@ -904,13 +897,6 @@ defmodule Lemieux.CLI.Extensions do
     end
   end
 
-  defp own_digest(beams, name, directory) do
-    case List.keyfind(beams, name, 0) do
-      {^name, digest} -> {:ok, digest}
-      nil -> {:error, "#{name} is not defined by the code in #{directory}"}
-    end
-  end
-
   # One digest over the sorted `Module:md5` pairs, so a dependency that
   # changed still changes the record although no dependency is named in it.
   defp beams_sha256(beams) do
@@ -960,7 +946,6 @@ defmodule Lemieux.CLI.Extensions do
     end
   end
 
-  # Which of the two contracts the module speaks; neither is nothing to load.
   defp exports_contract(module) do
     contracts = %{
       apply?: function_exported?(module, :apply, 2),

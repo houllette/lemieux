@@ -5,7 +5,7 @@ defmodule Lemieux.Extensions.VerifyEnvironmentTest do
   alias Lemieux.Extensions.Verify.Discovery
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -94,10 +94,9 @@ defmodule Lemieux.Extensions.VerifyEnvironmentTest do
   end
 
   test "local discovery refuses a convention linked outside the workspace", %{tmp_dir: root} do
-    cwd = Path.join(root, "work")
-    File.mkdir_p!(cwd)
-    outside = Path.join(root, "outside.exs")
-    File.write!(outside, "host-only contents")
+    cwd = Paths.directory!(root, "work")
+
+    outside = Paths.file!(root, "outside.exs", "host-only contents")
     File.ln_s!(outside, Path.join(cwd, "mix.exs"))
     assert :none = Discovery.discover(cwd)
   end
@@ -116,18 +115,20 @@ defmodule Lemieux.Extensions.VerifyEnvironmentTest do
   end
 
   test "a session discovers and checks in its effective environment", %{tmp_dir: root} do
-    cwd = Path.join(root, "work")
-    File.mkdir_p!(cwd)
+    cwd = Paths.directory!(root, "work")
+
     File.write!(Path.join(cwd, "mix.exs"), "host project")
     environment = {Remote, {self(), %{"Makefile" => "test:\n\ttrue\n"}}}
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(root, "sessions"))
+
     {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, []}])
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        store: JSONL.new(Path.join(root, "sessions")),
+        store: store,
         provider:
           Scripted.new([
             Scripted.tool_call("write", "write", %{"path" => "new.txt", "content" => "remote"}),

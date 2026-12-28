@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.ConfigEnvironmentTest do
   use ExUnit.Case, async: false
 
+  import LemieuxTest.Paths, only: [write_config: 2]
+
   alias Lemieux.Benchmark.Judging
   alias Lemieux.CLI.Errors
   alias Lemieux.CLI.Ollama
@@ -15,16 +17,12 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
   @variables ~w(LMX_CONFIG LMX_MODEL LMX_ROUTER LMX_IXWAY_URL LMX_BASE_URL IXWAY_API_KEY CODEX_POOLER_API_KEY OPENAI_API_KEY ANTHROPIC_API_KEY ZAI_API_KEY OLLAMA_API_KEY)
 
   setup do
-    original = Map.new(@variables, &{&1, System.get_env(&1)})
+    LemieuxTest.GlobalState.preserve_env(@variables)
     Enum.each(@variables -- ["LMX_CONFIG"], &System.delete_env/1)
     app_key = Application.get_env(:req_llm, :openai_api_key)
     Application.delete_env(:req_llm, :openai_api_key)
 
     on_exit(fn ->
-      Enum.each(original, fn {name, value} ->
-        if value, do: System.put_env(name, value), else: System.delete_env(name)
-      end)
-
       if app_key,
         do: Application.put_env(:req_llm, :openai_api_key, app_key),
         else: Application.delete_env(:req_llm, :openai_api_key)
@@ -35,7 +33,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "environment overrides file settings and flags override the environment", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "ixway" => %{
           "enabled" => true,
@@ -79,7 +77,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "disabled Ixway is saved without becoming active and config none skips it", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "ixway" => %{
           "enabled" => false,
@@ -100,7 +98,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     tmp_dir: dir
   } do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{
           "codex_pooler" => %{"base_url" => "https://pool.example/v1", "api_key" => "file-key"}
         }
@@ -129,25 +127,13 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
       parent = self()
 
-      {endpoint, listener, server} =
-        HTTPFixture.server(fn headers, _body, _socket ->
+      endpoint =
+        HTTPFixture.chat_completion(fn _path, headers, _body ->
           send(parent, {:authorization, headers["authorization"]})
-
-          %{
-            status: 200,
-            headers: [{"content-type", "text/event-stream"}],
-            body:
-              "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-          }
         end)
 
-      on_exit(fn ->
-        Process.exit(server, :kill)
-        :gen_tcp.close(listener)
-      end)
-
       path =
-        config(dir, %{
+        write_config(dir, %{
           "model" => "openai:gpt-4o-mini",
           "base_url" => endpoint <> "/v1",
           "providers" => %{"openai" => %{"api_key" => "file-key"}}
@@ -168,25 +154,13 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     System.put_env("OPENAI_API_KEY", "ambient-openai-key")
     parent = self()
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, _body, _socket ->
+    url =
+      HTTPFixture.chat_completion(fn path, headers, _body ->
         send(parent, {:authorization, path, headers["authorization"]})
-
-        %{
-          status: 200,
-          headers: [{"content-type", "text/event-stream"}],
-          body:
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
-        }
       end)
 
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
     path =
-      config(dir, %{
+      write_config(dir, %{
         "model" => "vllm:configured-model",
         "providers" => %{"vllm" => %{"api_key" => "vllm-fixture-key", "base_url" => url <> "/v1"}}
       })
@@ -200,7 +174,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "an empty ambient key disables a saved credential", %{tmp_dir: dir} do
     System.put_env("OPENAI_API_KEY", "")
-    path = config(dir, %{"providers" => %{"openai" => %{"api_key" => "file-key"}}})
+    path = write_config(dir, %{"providers" => %{"openai" => %{"api_key" => "file-key"}}})
     assert {:ok, options} = Options.parse(["--config", path])
 
     provider = Runtime.provider(options)
@@ -213,7 +187,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "the TUI includes saved Ixway and direct credentials in one session", %{tmp_dir: dir} do
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{"openai" => %{"api_key" => "direct-key"}},
         "ixway" => %{
           "enabled" => true,
@@ -250,7 +224,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     System.put_env("ANTHROPIC_API_KEY", "independent-key")
 
     path =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{"zai_coding_plan" => %{"api_key" => "coding-plan-key"}},
         "ixway" => %{
           "enabled" => true,
@@ -284,7 +258,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
     assert Provider.available_models(direct_provider, scope: :anthropic) != []
 
     explicit =
-      config(dir, %{
+      write_config(dir, %{
         "providers" => %{
           "zai_coding_plan" => %{"api_key" => "coding-plan-key"},
           "zai_coder" => %{"api_key" => "coder-key"}
@@ -299,7 +273,7 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
 
   test "an empty Ollama key prevents cloud discovery from using a saved key", %{tmp_dir: dir} do
     System.put_env("OLLAMA_API_KEY", "")
-    path = config(dir, %{"providers" => %{"ollama_cloud" => %{"api_key" => "file-key"}}})
+    path = write_config(dir, %{"providers" => %{"ollama_cloud" => %{"api_key" => "file-key"}}})
     assert {:ok, options} = Options.parse(["--config", path])
 
     assert Ollama.models(options,
@@ -308,12 +282,5 @@ defmodule Lemieux.CLI.ConfigEnvironmentTest do
                {:error, :offline}
              end
            ) == []
-  end
-
-  defp config(dir, data) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(data))
-    File.chmod!(path, 0o600)
-    path
   end
 end

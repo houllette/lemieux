@@ -111,14 +111,7 @@ defmodule Lemieux.Contribution.Runtime do
   end
 
   @impl true
-  def handle_continue({:open, context}, state) do
-    state =
-      if context[:environment],
-        do: Enum.reduce(state.names, state, &open(&2, &1, context)),
-        else: state
-
-    {:noreply, state}
-  end
+  def handle_continue({:open, context}, state), do: {:noreply, open_all(state, context)}
 
   @impl true
   def handle_call(:names, _from, state), do: {:reply, state.names, state}
@@ -214,8 +207,6 @@ defmodule Lemieux.Contribution.Runtime do
           result =
             try do
               work.()
-            rescue
-              _error -> {:error, :callback_failed}
             catch
               _kind, _reason -> {:error, :callback_failed}
             end
@@ -355,6 +346,10 @@ defmodule Lemieux.Contribution.Runtime do
 
     state = %{state | environment: context[:environment], entries: entries, jobs: %{}}
 
+    open_all(state, context)
+  end
+
+  defp open_all(state, context) do
     if context[:environment],
       do: Enum.reduce(state.names, state, &open(&2, &1, context)),
       else: state

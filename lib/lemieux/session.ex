@@ -88,12 +88,11 @@ defmodule Lemieux.Session do
       even `overhead` is over the compaction threshold, the threshold is not
       tried: no summary could get under it.
     * `{:compaction_ineffective, %{input_tokens:, threshold:, window:, retry_in:}}` —
-      the request built after an automatic compaction was still over the
-      threshold, so the summary made no room. The threshold is not tried
-      again for `retry_in` requests, the longest step of the failure backoff;
-      `compact/2` is always available. A successful summary, `clear/1`, a
-      model change or a new window the endpoint reports serving forgets the
-      wait; a window learned from a refusal does not.
+      the request built after an automatic compaction still met or exceeded
+      the threshold. Automatic threshold checks pause for `retry_in` requests,
+      the longest step of the failure backoff. `compact/2` remains available.
+      A successful summary, `clear/1`, a model change or a new served window
+      resets the wait. A window learned from a refusal does not.
     * `{:provider_retry, %{attempt:, max:, delay_ms:, category:, reason:, after_output:}}` —
       the request failed with a failure the provider may not repeat (a 5xx,
       a rate limit, a stalled stream), and the session will send it again
@@ -1357,14 +1356,10 @@ defmodule Lemieux.Session do
   and nothing else, in the same session, with the same model, tools and
   transcript file.
 
-  This is compaction with the summary left out, and it is the same mechanism
-  for the same reason — it **appends**. A `:compaction` entry whose cut point
-  is the last entry on the transcript makes `Lemieux.Compaction.applied/1`
-  return nothing before it, and a `nil` summary means nothing stands in for
-  what was dropped. Everything said so far is still on disk, so `lmx log`, a
-  fork and a replay all still show the whole session; only what is *sent* is
-  reset. Deleting the entries instead would make "clear the context" and
-  "destroy the record of this session" the same button.
+  This **appends** a `:compaction` entry that cuts through the last entry
+  in the model-facing history. Audit records can follow that cut on disk.
+  A `nil` summary replaces any previous summary. The full session stays
+  available to `lmx log`, fork and replay.
 
   Unlike `compact/2` this costs no request, so it does not take a timeout.
   `{:error, :nothing_to_do}` when nothing is being sent yet; `{:error, :busy}`

@@ -31,8 +31,7 @@ defmodule Lemieux.CLI.Learning.StudyPlanningTest do
   } do
     output = Path.join(dir, "plan")
     allowance = Path.join(dir, "allowance")
-    bin = Path.join(dir, "bin")
-    File.mkdir!(bin)
+    bin = LemieuxTest.Paths.new_directory!(dir, "bin")
     File.write!(Path.join(bin, "docker"), "#!/bin/sh\nexit 99\n")
     File.chmod!(Path.join(bin, "docker"), 0o755)
 

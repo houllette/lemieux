@@ -38,31 +38,16 @@ defmodule LemieuxTest.HTTPAgent do
       ])
 
     {:ok, port} = :inet.port(listen)
-    owner = self()
-
-    spawn_link(fn ->
-      # Linked to the test, so it dies with it and leaves no listener behind.
-      Process.flag(:trap_exit, true)
-      send(owner, :listening)
-
-      accept(listen, handler)
-    end)
-
-    receive do
-      :listening -> "http://127.0.0.1:#{port}"
-    after
-      5_000 -> raise "the test server never started listening"
-    end
+    # The test owns the listening socket. Closing it also wakes the acceptor.
+    spawn_link(fn -> accept(listen, handler) end)
+    "http://127.0.0.1:#{port}"
   end
 
   defp accept(listen, handler) do
-    case :gen_tcp.accept(listen, 5_000) do
+    case :gen_tcp.accept(listen) do
       {:ok, socket} ->
         spawn(fn -> serve(socket, handler) end)
 
-        accept(listen, handler)
-
-      {:error, :timeout} ->
         accept(listen, handler)
 
       {:error, :closed} ->
@@ -109,8 +94,7 @@ defmodule LemieuxTest.HTTPAgent do
         ])
 
       {status, content_type, chunks, delay} ->
-        body = IO.iodata_to_binary(chunks)
-        :gen_tcp.send(socket, response_head(status, byte_size(body), content_type))
+        :gen_tcp.send(socket, response_head(status, IO.iodata_length(chunks), content_type))
 
         Enum.each(chunks, &send_chunk(socket, &1, delay))
     end
@@ -155,7 +139,7 @@ defmodule LemieuxTest.HTTPAgent do
   # asking the socket for more is a five-second wait for bytes that already
   # arrived, ending in an empty body and a parse error blamed on the client.
   defp read_request(socket) do
-    with {:ok, head, rest} <- read_head(socket, "") do
+    with {:ok, head, rest} <- LemieuxTest.HTTPFixture.read_head(socket, 5_000) do
       [request_line | header_lines] = head |> String.split("\r\n") |> Enum.reject(&(&1 == ""))
       [method, target | _version] = String.split(request_line, " ")
       headers = Map.new(header_lines, &header/1)
@@ -169,19 +153,6 @@ defmodule LemieuxTest.HTTPAgent do
          headers: headers,
          body: read_body(socket, length, rest)
        }}
-    end
-  end
-
-  defp read_head(socket, so_far) do
-    if String.contains?(so_far, "\r\n\r\n") do
-      [head, rest] = String.split(so_far, "\r\n\r\n", parts: 2)
-
-      {:ok, head, rest}
-    else
-      case :gen_tcp.recv(socket, 0, 5_000) do
-        {:ok, more} -> read_head(socket, so_far <> more)
-        {:error, reason} -> {:error, reason}
-      end
     end
   end
 

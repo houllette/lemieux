@@ -31,12 +31,10 @@ defmodule ResearchExtension.Baseline do
     end
   end
 
-  defp plain_answer(raw) when is_binary(raw) do
+  defp plain_answer(raw) do
     case JSON.decode(String.trim(raw)) do
       {:ok, %{"answer" => answer}} when is_binary(answer) -> answer
       _other -> raw
     end
   end
-
-  defp plain_answer(_raw), do: ""
 end

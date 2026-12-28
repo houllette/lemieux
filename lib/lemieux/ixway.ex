@@ -253,9 +253,7 @@ defmodule Lemieux.Ixway do
   @doc "Resolves an explicit model or the authenticated default; never guesses a profile."
   @spec select_model(connection :: t(), spec :: String.t()) ::
           {:ok, String.t()} | {:error, term()}
-  def select_model(connection, "ixway:@default") do
-    with {:ok, connection} <- ready(connection), do: default_model(connection)
-  end
+  def select_model(connection, "ixway:@default"), do: default_model(connection)
 
   def select_model(connection, spec) do
     with {:ok, _entry} <- entry(connection, spec), do: {:ok, spec}
@@ -536,16 +534,8 @@ defmodule Lemieux.Ixway do
       |> Capacity.normalize()
       |> attach_disclosure(disclosure)
 
-    unless match?({:ok, _}, finished), do: drain_receipt(reference)
+    unless match?({:ok, _}, finished), do: Route.drain_receipt(reference)
     finished
-  end
-
-  defp drain_receipt(reference) do
-    receive do
-      {^reference, :receipt, _receipt} -> drain_receipt(reference)
-    after
-      0 -> :ok
-    end
   end
 
   @impl Lemieux.Provider.Route

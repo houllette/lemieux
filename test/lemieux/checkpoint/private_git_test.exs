@@ -8,34 +8,17 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   # line-ending settings that decide what a file hashes to.
   use ExUnit.Case, async: true
 
+  import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
+    work = LemieuxTest.Paths.directory!(tmp_dir, "work")
     %{tmp_dir: tmp_dir, work: work, store: Path.join(tmp_dir, "checkpoints")}
-  end
-
-  defp git(dir, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"] ++
-          args,
-        cd: dir,
-        stderr_to_stdout: true
-      )
-
-    output
-  end
-
-  defp put(dir, name, contents) do
-    path = Path.join(dir, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
   end
 
   defp commit_all(dir) do
@@ -55,7 +38,7 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
   test "a linked worktree, whose .git is a file naming its git directory", ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, "a.txt", "v0\n")
+    write(ctx.work, "a.txt", "v0\n")
     commit_all(ctx.work)
     linked = Path.join(ctx.tmp_dir, "linked")
     git(ctx.work, ["worktree", "add", "-q", linked])
@@ -63,8 +46,8 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
     assert {:ok, %{restored: ["a.txt"], deleted: ["b.txt"]}} =
              undo_command(ctx.store, linked, fn ->
-               put(linked, "a.txt", "by a command\n")
-               put(linked, "b.txt", "made\n")
+               write(linked, "a.txt", "by a command\n")
+               write(linked, "b.txt", "made\n")
              end)
 
     assert File.read!(Path.join(linked, "a.txt")) == "v0\n"
@@ -77,11 +60,11 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
            stderr_to_stdout: true
          ) do
       {_output, 0} ->
-        put(ctx.work, "a.txt", "v0\n")
+        write(ctx.work, "a.txt", "v0\n")
         commit_all(ctx.work)
 
         assert {:ok, %{restored: ["a.txt"]}} =
-                 undo_command(ctx.store, ctx.work, fn -> put(ctx.work, "a.txt", "changed\n") end)
+                 undo_command(ctx.store, ctx.work, fn -> write(ctx.work, "a.txt", "changed\n") end)
 
         assert File.read!(Path.join(ctx.work, "a.txt")) == "v0\n"
 
@@ -93,13 +76,13 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
   test "a split index, read with its shared part", ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, "a.txt", "v0\n")
+    write(ctx.work, "a.txt", "v0\n")
     commit_all(ctx.work)
     git(ctx.work, ["update-index", "--split-index"])
     assert Path.wildcard(Path.join(ctx.work, ".git/sharedindex.*")) != []
 
     assert {:ok, %{restored: ["a.txt"]}} =
-             undo_command(ctx.store, ctx.work, fn -> put(ctx.work, "a.txt", "changed\n") end)
+             undo_command(ctx.store, ctx.work, fn -> write(ctx.work, "a.txt", "changed\n") end)
 
     assert File.read!(Path.join(ctx.work, "a.txt")) == "v0\n"
   end
@@ -107,18 +90,17 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   test "the repository's info/exclude is honoured while repo-local core.excludesFile is ignored",
        ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, "tracked.txt", "v0\n")
+    write(ctx.work, "tracked.txt", "v0\n")
     commit_all(ctx.work)
-    put(ctx.work, ".git/info/exclude", "local.log\n")
-    repo_local = Path.join(ctx.tmp_dir, "repo-local-ignore")
-    File.write!(repo_local, "*.swp\n")
+    write(ctx.work, ".git/info/exclude", "local.log\n")
+    repo_local = LemieuxTest.Paths.file!(ctx.tmp_dir, "repo-local-ignore", "*.swp\n")
     git(ctx.work, ["config", "core.excludesFile", repo_local])
 
     {:ok, report} =
       undo_command(ctx.store, ctx.work, fn ->
-        put(ctx.work, "local.log", "a log\n")
-        put(ctx.work, "notes.txt.swp", "an editor's\n")
-        put(ctx.work, "kept.txt", "new\n")
+        write(ctx.work, "local.log", "a log\n")
+        write(ctx.work, "notes.txt.swp", "an editor's\n")
+        write(ctx.work, "kept.txt", "new\n")
       end)
 
     # info/exclude is copied and honoured; repo-local core.excludesFile is never
@@ -133,8 +115,8 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
   test "a file checked out with CRLF line endings goes back byte for byte", ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, ".gitattributes", "*.bat text eol=crlf\n")
-    put(ctx.work, "run.bat", "echo one\r\necho two\r\n")
+    write(ctx.work, ".gitattributes", "*.bat text eol=crlf\n")
+    write(ctx.work, "run.bat", "echo one\r\necho two\r\n")
     commit_all(ctx.work)
     # Checked out again, as git writes it: CRLF in the work tree, LF stored.
     File.rm!(Path.join(ctx.work, "run.bat"))
@@ -144,7 +126,7 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
     assert {:ok, %{restored: ["run.bat"], conflicts: []}} =
              undo_command(ctx.store, ctx.work, fn ->
-               put(ctx.work, "run.bat", "echo changed\r\n")
+               write(ctx.work, "run.bat", "echo changed\r\n")
              end)
 
     assert File.read!(Path.join(ctx.work, "run.bat")) == original
@@ -156,18 +138,17 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   # startup status of a `--depth 1` clone with a commit of its own read "not
   # a repository".
   test "a shallow clone's status, a commit ahead of its upstream", ctx do
-    upstream = Path.join(ctx.tmp_dir, "upstream")
-    File.mkdir_p!(upstream)
+    upstream = LemieuxTest.Paths.directory!(ctx.tmp_dir, "upstream")
     git(upstream, ["init", "-q"])
 
     for version <- 1..3 do
-      put(upstream, "a.txt", "v#{version}\n")
+      write(upstream, "a.txt", "v#{version}\n")
       commit_all(upstream)
     end
 
     git(ctx.tmp_dir, ["clone", "-q", "--depth", "1", "file://" <> upstream, ctx.work])
     assert File.regular?(Path.join(ctx.work, ".git/shallow"))
-    put(ctx.work, "b.txt", "mine\n")
+    write(ctx.work, "b.txt", "mine\n")
     commit_all(ctx.work)
 
     assert {:ok, status} = Git.status(ctx.work)
@@ -181,17 +162,17 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   # `nowhere`, so the fixture's own commits run nothing either.)
   test "a file whose filter attribute names no driver is undone like any other", ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, ".gitattributes", "*.txt filter=nowhere\nunset.txt -filter\nset.txt filter\n")
-    put(ctx.work, "unset.txt", "unset v0\n")
-    put(ctx.work, "set.txt", "set v0\n")
-    put(ctx.work, "named.txt", "named v0\n")
+    write(ctx.work, ".gitattributes", "*.txt filter=nowhere\nunset.txt -filter\nset.txt filter\n")
+    write(ctx.work, "unset.txt", "unset v0\n")
+    write(ctx.work, "set.txt", "set v0\n")
+    write(ctx.work, "named.txt", "named v0\n")
     commit_all(ctx.work)
 
     {:ok, report} =
       undo_command(ctx.store, ctx.work, fn ->
-        put(ctx.work, "unset.txt", "unset by a command\n")
-        put(ctx.work, "set.txt", "set by a command\n")
-        put(ctx.work, "named.txt", "named by a command\n")
+        write(ctx.work, "unset.txt", "unset by a command\n")
+        write(ctx.work, "set.txt", "set by a command\n")
+        write(ctx.work, "named.txt", "named by a command\n")
       end)
 
     assert Enum.sort(report.restored) == ["set.txt", "unset.txt"]
@@ -207,11 +188,11 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
   # Cover both the driverless list and the unfiltered list on older Git.
   test "a driverless file outside a sparse checkout is left as the index has it", ctx do
     git(ctx.work, ["init", "-q"])
-    put(ctx.work, ".gitattributes", "*.txt filter=nowhere\nout/*.txt -filter\n")
-    put(ctx.work, "in/named.txt", "named v0\n")
-    put(ctx.work, "in/plain[1].md", "plain v0\n")
-    put(ctx.work, "out/unset.txt", "unset v0\n")
-    put(ctx.work, "out/plain.md", "outside\n")
+    write(ctx.work, ".gitattributes", "*.txt filter=nowhere\nout/*.txt -filter\n")
+    write(ctx.work, "in/named.txt", "named v0\n")
+    write(ctx.work, "in/plain[1].md", "plain v0\n")
+    write(ctx.work, "out/unset.txt", "unset v0\n")
+    write(ctx.work, "out/plain.md", "outside\n")
     commit_all(ctx.work)
     git(ctx.work, ["sparse-checkout", "set", "in"])
     refute File.exists?(Path.join(ctx.work, "out/unset.txt"))
@@ -219,7 +200,7 @@ defmodule Lemieux.Checkpoint.PrivateGitTest do
 
     assert {:ok, %{restored: ["in/plain[1].md"]}} =
              undo_command(ctx.store, ctx.work, fn ->
-               put(ctx.work, "in/plain[1].md", "plain by a command\n")
+               write(ctx.work, "in/plain[1].md", "plain by a command\n")
              end)
 
     assert File.read!(Path.join(ctx.work, "in/plain[1].md")) == "plain v0\n"

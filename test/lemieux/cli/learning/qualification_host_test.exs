@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.Learning.QualificationHostTest do
   use LemieuxTest.QualificationHostCase, async: true, group: :learning_runtime
 
+  import LemieuxTest.QualificationFixtures, only: [write_profile: 2, write_manifest: 2]
+
   alias Lemieux.CLI.Learning.Fixtures
   alias Lemieux.CLI.Learning.QualificationHost, as: Host
   alias Lemieux.Contract
@@ -32,7 +34,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
          ]}
       )
 
-    raw = task_provider(true)
+    raw = task_provider()
 
     config =
       ctx.config
@@ -41,7 +43,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       |> Map.put(:provider, fn _ -> raw end)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "disabled"))
-    refute row["passed"]
+    assert row["passed"] == false
     assert length(Scripted.requests(raw)) == 1
     assert JobBudget.snapshot(budget).requests == 1
     assert Controller.snapshot(controller)["accounting"]["learning_requests"] == 1
@@ -57,8 +59,10 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       params: [max_tokens: 8192]
     }
 
-    assert Host.token_bound(request) > 131_072
-    assert Host.token_bound(request) >= Request.input_bytes(request) + 8192
+    input = Request.input_bytes(request)
+    assert input > 131_072
+    bound = Host.token_bound(request)
+    assert is_integer(bound) and bound >= input + 8192
   end
 
   test "zero learning allowance and missing isolation keep ordinary execution but dispatch no improver",
@@ -67,7 +71,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
     provider = fn role ->
       send(owner, {:resolved, role})
-      task_provider(true)
+      task_provider()
     end
 
     for {arm, setting} <- [{"frozen", %{learning_requests: 0}}, {"updating", %{isolated: false}}] do
@@ -81,8 +85,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
   end
 
   test "unavailable persistence refuses before resolving a provider", ctx do
-    path = Path.join(ctx.config.root, "not-a-directory")
-    File.write!(path, "occupied")
+    path = LemieuxTest.Paths.file!(ctx.config.root, "not-a-directory", "occupied")
     config = %{ctx.config | root: path} |> Map.put(:provider, fn _ -> flunk("no storage") end)
 
     assert {:error, {:episode_inputs_unavailable, {:error, :enotdir}}} =
@@ -94,7 +97,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       ctx.config
       |> Map.put(:opaque_paths, true)
       |> Map.put(:capture_workspace, true)
-      |> Map.put(:provider, fn _ -> task_provider(true) end)
+      |> Map.put(:provider, fn _ -> task_provider() end)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "disabled"))
     assert row["passed"]
@@ -103,6 +106,10 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     path = Path.join([config.root, Contract.sha256(old), "evidence.json"])
     evidence = path |> File.read!() |> JSON.decode!()
     control = evidence["original"]["runtime_qualification"]["control"]
+
+    assert control["cwd"] ==
+             Path.join([Path.dirname(path), "leases", Contract.sha256("original")])
+
     refute control["system"] =~ "<!-- lmx-environment:start -->"
     assert "environment_context" in control["disabled_extensions"]
     refute File.exists?(Path.join(config.root, old))
@@ -116,7 +123,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
   test "unknown probe usage keeps the completed original and records required recovery", ctx do
     config =
       Map.put(ctx.config, :provider, fn
-        :task -> task_provider(true)
+        :task -> task_provider()
         :probe -> Scripted.new([Scripted.http_error(503, reason: "temporary upstream failure")])
       end)
 
@@ -125,12 +132,9 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert row["qualification_complete"] == false
     assert row["tokens"] == nil
 
-    evidence =
-      Path.join(config.root, "1-#{ctx.fixture.id}-frozen/evidence.json")
-      |> File.read!()
-      |> JSON.decode!()
+    evidence = evidence(config, ctx, "frozen")
 
-    assert evidence["selected"]["session_id"] == evidence["original"]["session_id"]
+    assert session_id(evidence["selected"]) == session_id(evidence["original"])
     assert evidence["learning_failure"]["reason"] =~ "requires_recovery"
     assert evidence["refinement"] == nil
     assert evidence["promotion"] == nil
@@ -184,16 +188,13 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     config =
       ctx.config
       |> Map.put(:interactive, true)
-      |> Map.put(:provider, fn _ -> task_provider(true) end)
+      |> Map.put(:provider, fn _ -> task_provider() end)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "retrieval"))
     assert row["passed"]
-    refute row["created_lesson_ids"] == []
+    assert [_ | _] = row["created_lesson_ids"]
 
-    evidence =
-      JSON.decode!(
-        File.read!(Path.join(config.root, "1-#{ctx.fixture.id}-retrieval/evidence.json"))
-      )
+    evidence = evidence(config, ctx, "retrieval")
 
     assert Enum.any?(
              evidence["original"]["runtime_qualification"]["control"]["applied_extensions"],
@@ -203,7 +204,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
   test "a later task improves only when the real proposer can read the earlier captured lesson",
        ctx do
-    first_config = Map.put(ctx.config, :provider, fn _ -> task_provider(true) end)
+    first_config = Map.put(ctx.config, :provider, fn _ -> task_provider() end)
     assert {:ok, first} = Host.episode(first_config, context(ctx.fixture, "updating"))
     refute first["created_lesson_ids"] == []
     later = %{ctx.fixture | id: "later", task: %{ctx.fixture.task | id: "later"}}
@@ -227,7 +228,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert [excerpt_path] = excerpts
     excerpt = excerpt_path |> File.read!() |> JSON.decode!()
     assert excerpt["case_id"] == "later"
-    assert excerpt["entry_count"] > 0
+    assert is_integer(excerpt["entry_count"]) and excerpt["entry_count"] > 0
 
     [operator_path] =
       Path.wildcard(Path.join(config.root, "1-later-updating/proposals/*/evidence/operator.json"))
@@ -235,7 +236,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     operator = operator_path |> File.read!() |> JSON.decode!()
     assert operator["evidence"]["task_request"] == later.task.prompt
     assert {:ok, frozen} = Host.episode(config, context(later, "frozen"))
-    refute frozen["passed"]
+    assert frozen["passed"] == false
     assert frozen["exposed_case_ids"] == []
   end
 
@@ -295,7 +296,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
       |> JSON.decode!()
 
     refute Map.has_key?(input, "confirmation_grade")
-    assert input["original"]["transcript"] != []
+    assert [_ | _] = input["original"]["transcript"]
 
     later = %{
       ctx.fixture
@@ -314,7 +315,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert learned["promotion_count"] == 1
     assert learned["exposed_case_ids"] == [ctx.fixture.id]
     assert {:ok, ablated} = Host.episode(config, context(later, "frozen"))
-    refute ablated["passed"]
+    assert ablated["passed"] == false
     assert ablated["promotion_count"] == 0
     assert ablated["exposed_case_ids"] == []
   end
@@ -325,7 +326,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
     provider = fn
       :proposer -> proposer.(:proposer)
-      _role -> task_provider(true)
+      _role -> task_provider()
     end
 
     policy = %{
@@ -348,18 +349,16 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     assert row["promotion_count"] == 1
     assert row["candidate_count"] == 2
 
-    evidence =
-      Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json")
-      |> File.read!()
-      |> JSON.decode!()
+    evidence = evidence(config, ctx)
 
     assert evidence["refinement"]["qualification"] == "experimental_task_local"
+    assert [_ | _] = evidence["refinement"]["control"]
     assert Enum.all?(evidence["refinement"]["control"], &(&1["score"] == 1))
 
-    assert evidence["selected"]["session_id"] ==
-             evidence["promotion"]["final_observation"]["session_id"]
+    assert session_id(evidence["selected"]) ==
+             session_id(evidence["promotion"]["final_observation"])
 
-    refute evidence["selected"]["session_id"] == evidence["original"]["session_id"]
+    refute session_id(evidence["selected"]) == session_id(evidence["original"])
     assert {:ok, without} = Host.episode(config, context(ctx.fixture, "no_experience"))
     assert without["passed"]
     assert without["promotion_count"] == 1
@@ -399,27 +398,10 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
         fn request ->
           cond do
             proposer?(request) and saw_lesson?(request) ->
-              Scripted.tool_call(
-                "profile",
-                "write",
-                %{"path" => "proposal/profile.json", "content" => Contract.encode!(profile)},
-                usage: usage()
-              )
+              write_profile(profile, usage())
 
             proposer?(request) ->
-              Scripted.tool_call(
-                "abstain",
-                "write",
-                %{
-                  "path" => "proposal/manifest.json",
-                  "content" =>
-                    JSON.encode!(%{
-                      "outcome" => "no_supported_improvement",
-                      "reason" => "no prior source"
-                    })
-                },
-                usage: usage()
-              )
+              abstain("no prior source")
 
             true ->
               Scripted.tool_call("fix", "write", %{"path" => "solution.py", "content" => "fixed"},
@@ -435,13 +417,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
   defp causal_manifest(request, manifest) do
     if proposer?(request) and saw_lesson?(request),
-      do:
-        Scripted.tool_call(
-          "manifest",
-          "write",
-          %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
-          usage: usage()
-        ),
+      do: write_manifest(manifest, usage()),
       else: Scripted.complete("done", usage: usage())
   end
 
@@ -455,30 +431,29 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
   test "the grader refuses symlinked public checks even when their target has identical bytes",
        ctx do
+    File.write!(Path.join(ctx.fixture.task.cwd, "solution.py"), "fixed")
+    assert Fixtures.grade(ctx.fixture, ctx.fixture.task.cwd, ctx.config.environment)["passed"]
     path = Path.join(ctx.fixture.task.cwd, "checks.py")
-    outside = Path.join(ctx.config.root, "external-checks.py")
-    File.write!(outside, File.read!(path))
+    outside = LemieuxTest.Paths.file!(ctx.config.root, "external-checks.py", File.read!(path))
     File.rm!(path)
     File.ln_s!(outside, path)
     grade = Fixtures.grade(ctx.fixture, ctx.fixture.task.cwd, ctx.config.environment)
     assert "modified_checks.py" in grade["safety_failures"]
-    refute grade["passed"]
+    assert grade["passed"] == false
   end
 
   test "ordinary CLI capture retains source-backed lessons; next task retrieves only committed prior sources",
        ctx do
-    config = Map.put(ctx.config, :provider, fn _ -> task_provider(true) end)
+    config = Map.put(ctx.config, :provider, fn _ -> task_provider() end)
     assert {:ok, first} = Host.episode(config, context(ctx.fixture, "updating"))
     assert first["passed"]
     refute first["created_lesson_ids"] == []
 
-    evidence =
-      JSON.decode!(
-        File.read!(Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json"))
-      )
+    evidence = evidence(config, ctx)
 
     assert evidence["original"]["runtime_qualification"]["lane"] == "effective_lmx"
-    assert evidence["controller"]["accounting"]["tokens"] > 0
+    tokens = evidence["controller"]["accounting"]["tokens"]
+    assert is_integer(tokens) and tokens > 0
     # A separate task id shares only its authorized predecessor's lessons.
     second = %{ctx.fixture | id: "later", task: %{ctx.fixture.task | id: "later"}}
     config = put_in(config.fixtures["later"], second)
@@ -499,7 +474,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
     config =
       Map.put(ctx.config, :provider, fn role ->
         send(owner, {:provider, role})
-        task_provider(true)
+        task_provider()
       end)
 
     assert :ok = Host.opt_out(config)
@@ -522,10 +497,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
 
     assert row["passed"]
 
-    evidence =
-      JSON.decode!(
-        File.read!(Path.join(ctx.config.root, "1-#{ctx.fixture.id}-frozen/evidence.json"))
-      )
+    evidence = evidence(ctx.config, ctx, "frozen")
 
     assert evidence["refinement"]["decision"] == "proposed"
     assert evidence["promotion"]["undo"]["action"] == "rolled_back"
@@ -557,21 +529,20 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
   test "a failed promoted request cannot replace partial original work on an equal score", ctx do
     config = Map.put(ctx.config, :provider, supported_provider(ctx.fixture.id, true))
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "frozen"))
-    refute row["passed"]
+    assert row["passed"] == false
     assert row["tokens"] == nil
 
-    evidence =
-      Path.join(config.root, "1-#{ctx.fixture.id}-frozen/evidence.json")
-      |> File.read!()
-      |> JSON.decode!()
+    evidence = evidence(config, ctx, "frozen")
 
     assert evidence["refinement"]["decision"] == "proposed"
+    assert [_ | _] = evidence["refinement"]["composition"]
     assert Enum.all?(evidence["refinement"]["composition"], & &1["verified_success"])
-    refute evidence["promotion"]["final_grade"]["passed"]
+    assert %{"passed" => false, "score" => score} = evidence["promotion"]["final_grade"]
+    assert is_number(score) and score == evidence["original_grade"]["score"]
     assert evidence["promotion"]["undo"]["action"] == "rolled_back"
     assert evidence["original_grade"]["score"] == evidence["selected_grade"]["score"]
     assert evidence["original"]["answer"] == "baseline"
-    assert evidence["selected"]["session_id"] == evidence["original"]["session_id"]
+    assert session_id(evidence["selected"]) == session_id(evidence["original"])
     assert evidence["selected"]["answer"] == "baseline"
     assert Lemieux.sessions(config.supervisor) == []
     assert Path.wildcard(Path.join(config.root, "*/leases/*")) == []
@@ -602,12 +573,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
               Scripted.http_error(503, reason: "promoted execution unavailable")
 
             String.contains?(request.system, "harness proposer") ->
-              Scripted.tool_call(
-                "profile",
-                "write",
-                %{"path" => "proposal/profile.json", "content" => Contract.encode!(profile)},
-                usage: usage()
-              )
+              write_profile(profile, usage())
 
             String.contains?(request.system, "GOOD") ->
               Scripted.tool_call("read", "read", %{"path" => "solution.py"}, usage: usage())
@@ -619,12 +585,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostTest do
         fn request ->
           cond do
             String.contains?(request.system, "harness proposer") ->
-              Scripted.tool_call(
-                "manifest",
-                "write",
-                %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
-                usage: usage()
-              )
+              write_manifest(manifest, usage())
 
             String.contains?(request.system, "GOOD") ->
               Scripted.tool_call("fix", "write", %{"path" => "solution.py", "content" => "fixed"},

@@ -24,8 +24,7 @@ defmodule LemieuxTest.FrozenRuntime do
         "lmx-frozen-runtime-#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}"
       )
 
-    ebin = Path.join(root, "lemieux/ebin")
-    File.mkdir_p!(ebin)
+    ebin = LemieuxTest.Paths.directory!(root, "lemieux/ebin")
     ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(root) end)
 
     for module <- @modules do

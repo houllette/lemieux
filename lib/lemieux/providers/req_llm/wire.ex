@@ -33,9 +33,7 @@ defmodule Lemieux.Providers.ReqLLM.Wire do
       get_in(params, [:provider_options, :persistent_reasoning]) == true
   end
 
-  # Claude, spoken in Anthropic's own wire format: directly, or through a cloud
-  # that hosts it. ReqLLM accepts the caching options for exactly these; any
-  # other provider would reject them as unknown options.
+  # PromptCache determines cache eligibility separately for each route.
   @doc "Recognizes native and cloud-hosted Claude message formats."
   @spec claude_wire?(target :: ReqLLM.model_input()) :: boolean()
   def claude_wire?(target) do

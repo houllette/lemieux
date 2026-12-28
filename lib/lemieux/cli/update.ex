@@ -47,30 +47,20 @@ defmodule Lemieux.CLI.Update do
     end
   end
 
-  # The installed host's factory takes the parsed options for one thing,
-  # whether extensions are selected (`Lmx.Update.host/1`); this command
-  # parses none and installs on request regardless, so it hands the factory
-  # an empty selection. A factory that answers `nil` is an `lmx` nothing
-  # installed — an archive unpacked by hand, a release script run directly.
-  # No option at all is a source checkout (`mix lmx update`), which updates
-  # through Git as its screen's `/update` does.
+  # An absent host option selects Git updates. A factory returning nil means
+  # no installation was found. A manually unpacked release supplies a host
+  # that reports :manual_install when asked to stage an update.
   defp host(opts) do
     case Keyword.fetch(opts, :updates) do
       {:ok, factory} when is_function(factory, 1) -> factory.(%{extensions: []})
       {:ok, host} -> host
-      :error -> source_host(opts)
+      :error -> UpdateCheck.host(nil, opts)
     end
-  end
-
-  defp source_host(opts) do
-    {:ok, tasks} = Task.Supervisor.start_link()
-    UpdateCheck.host(tasks, opts)
   end
 
   defp update(_check?, nil, _opts), do: fail(not_installed())
 
-  # A host that checks and cannot install (an unpacked archive, Windows)
-  # answers the question it can, whatever was asked.
+  # Check-only hosts can still report whether an update exists.
   defp update(_check?, %{install?: false} = host, opts),
     do: update(true, Map.delete(host, :install?), opts)
 
@@ -176,8 +166,6 @@ defmodule Lemieux.CLI.Update do
 
   defp check_failed(reason), do: "The update check failed (#{describe(reason)})."
 
-  # The wording the installed host does not supply itself; `Lemieux.TUI.Updates`
-  # says the same things in the notice box.
   defp install_failed(_host, version, :manual_install) do
     "This lmx cannot install updates itself. Download lmx v#{version} from #{@releases} and " <>
       "restart lmx. On macOS and Linux, install lmx with install.sh to get lmx update."

@@ -29,7 +29,9 @@ defmodule Lmx.NoticesTest do
 
   test "every license the crate notices use has its text" do
     for id <- @crates |> Notices.field("Licenses") |> String.split(", ") do
-      assert File.regular?("notices/licenses/#{id}.txt"), "no notices/licenses/#{id}.txt"
+      path = "notices/licenses/#{id}.txt"
+      assert File.regular?(path), "no #{path}"
+      assert String.trim(File.read!(path)) != "", "empty #{path}"
     end
   end
 
@@ -140,24 +142,26 @@ defmodule Lmx.NoticesTest do
       assert Notices.openssl_linkage(dir) == :unknown
     end
 
-    # The running Erlang/OTP's own NIF, under a release-shaped path. Which
-    # answer is right depends on how this OTP was built; on a Unix host with
-    # otool or readelf it must be an answer, and a dynamic one must name
-    # OpenSSL.
+    # The host's OTP may link OpenSSL either way. Its own report lets us
+    # check the classification against the actual build.
+    @tag :unix
     test "answers for this host's crypto NIF", %{tmp_dir: dir} do
       nif = Path.join(:code.priv_dir(:crypto), "lib/crypto.so")
       tool = if match?({:unix, :darwin}, :os.type()), do: "otool", else: "readelf"
+      assert File.regular?(nif), "missing #{nif}"
+      assert System.find_executable(tool), "missing #{tool}"
 
-      if File.regular?(nif) and System.find_executable(tool) do
-        copy = Path.join(dir, "lib/crypto-0.0.0/priv/lib/crypto.so")
-        File.mkdir_p!(Path.dirname(copy))
-        File.cp!(nif, copy)
+      copy = Path.join(dir, "lib/crypto-0.0.0/priv/lib/crypto.so")
+      File.mkdir_p!(Path.dirname(copy))
+      File.cp!(nif, copy)
 
-        linkage = Notices.openssl_linkage(dir)
+      case :crypto.info().link_type do
+        :static ->
+          assert Notices.openssl_linkage(dir) == :static
 
-        assert linkage == :static or match?({:dynamic, "libcrypto" <> _}, linkage) or
-                 match?({:dynamic, "libssl" <> _}, linkage),
-               "unexpected linkage #{inspect(linkage)}"
+        :dynamic ->
+          assert {:dynamic, library} = Notices.openssl_linkage(dir)
+          assert String.starts_with?(library, ["libcrypto", "libssl"])
       end
     end
 
@@ -225,36 +229,20 @@ defmodule Lmx.NoticesTest do
   end
 
   test "identical license files are printed once" do
-    inventory = %{
-      version: "0.1.0",
-      target: "linux",
-      otp: %{version: "29.0.2", erts: "17.0.2"},
-      otp_apps: [kernel: "11.0.2"],
-      elixir: %{version: "1.20.2"},
-      elixir_apps: [elixir: "1.20.2"],
-      openssl: "OpenSSL 3.5.7",
-      packages: [
-        %{
-          name: "one",
-          version: "1.0.0",
-          licenses: ["MIT"],
-          link: nil,
-          texts: [{"LICENSE", "same"}]
-        },
-        %{
-          name: "two",
-          version: "2.0.0",
-          licenses: ["MIT"],
-          link: nil,
-          texts: [{"LICENSE", "same"}]
-        }
-      ],
-      crates: nil,
-      odu?: false
+    body = "fixture license body"
+
+    first = %{
+      name: "one",
+      version: "1.0.0",
+      licenses: ["MIT"],
+      link: nil,
+      texts: [{"LICENSE", body}]
     }
 
-    text = Notices.render(inventory)
-    assert text =~ "--- LICENSE ---\n\nsame\n"
+    packages = [first, %{first | name: "two", version: "2.0.0"}]
+    text = Notices.render(%{minimal_inventory() | packages: packages})
+    assert text =~ "--- LICENSE ---\n\n#{body}\n"
+    assert length(:binary.matches(text, body)) == 1
     assert text =~ "--- LICENSE: identical to the text shown for one 1.0.0 ---"
     refute text =~ "Rust crates"
     refute text =~ "Go runtime"

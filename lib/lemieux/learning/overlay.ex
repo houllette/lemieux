@@ -37,8 +37,8 @@ defmodule Lemieux.Learning.Overlay do
   """
 
   alias Lemieux.Contract
+  alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Candidate
-  alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Tool
   alias Lemieux.Tool.Override
 
@@ -152,12 +152,13 @@ defmodule Lemieux.Learning.Overlay do
           {:ok, t()} | {:error, term()}
   def from_archive(archive_dir, candidate_id)
       when is_binary(archive_dir) and is_binary(candidate_id) do
-    with {:ok, plan} <- read_plan(archive_dir),
+    with {:ok, plan} <- Campaign.read_plan(archive_dir),
          {:ok, candidate} <- read_candidate(archive_dir, plan, candidate_id),
-         {:ok, content} <- artifact(archive_dir, Candidate.content_sha256(candidate)),
+         {:ok, content} <-
+           Campaign.read_artifact(archive_dir, Candidate.content_sha256(candidate)),
          {:ok, seed} <- File.read(Path.join(archive_dir, "seed/profile.json")),
-         {:ok, profile} <- decode(content),
-         {:ok, seed_profile} <- decode(seed) do
+         {:ok, profile} <- Contract.decode(content, :profile_not_json),
+         {:ok, seed_profile} <- Contract.decode(seed, :profile_not_json) do
       confirmation = read_confirmation(archive_dir, candidate_id)
 
       {suffix, mode} =
@@ -331,10 +332,6 @@ defmodule Lemieux.Learning.Overlay do
     end
   end
 
-  defp read_plan(dir) do
-    with {:ok, bytes} <- File.read(Path.join(dir, "plan.json")), do: Plan.decode(bytes)
-  end
-
   defp read_candidate(dir, plan, id) do
     path = Path.join([dir, "candidates", safe(id) <> ".json"])
 
@@ -342,21 +339,6 @@ defmodule Lemieux.Learning.Overlay do
       {:ok, bytes} -> Candidate.decode(plan, bytes)
       {:error, :enoent} -> {:error, {:unknown_candidate, id}}
       {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp artifact(dir, sha256) do
-    case File.read(Path.join([dir, "artifacts", sha256])) do
-      {:ok, bytes} -> {:ok, bytes}
-      {:error, :enoent} -> {:error, {:candidate_content_missing, sha256}}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp decode(bytes) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _invalid -> {:error, :profile_not_json}
     end
   end
 

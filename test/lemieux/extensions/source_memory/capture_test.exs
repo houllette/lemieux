@@ -23,8 +23,8 @@ defmodule Lemieux.Extensions.SourceMemory.CaptureTest do
     end
 
     capture = start_supervised!({Capture, store: store, index: index, approve: approve})
-    runtime = :"source_capture_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     %{index: index, store: store, capture: capture, runtime: runtime}
   end
 

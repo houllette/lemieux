@@ -4,9 +4,7 @@ defmodule Lemieux.MCP.ConfigTest do
   @moduletag :tmp_dir
 
   defp write(dir, contents) do
-    path = Path.join(dir, "mcp.json")
-    File.write!(path, contents)
-    path
+    LemieuxTest.Paths.file!(dir, "mcp.json", contents)
   end
 
   test "reads the shape other clients already use", %{tmp_dir: dir} do
@@ -195,8 +193,7 @@ defmodule Lemieux.MCP.ConfigTest do
     end
 
     test "a Codex file this reader cannot parse is an error, not a guess", %{tmp_dir: dir} do
-      path = Path.join(dir, "config.toml")
-      File.write!(path, "[mcp_servers.x]\ncommand = = 1\n")
+      path = LemieuxTest.Paths.file!(dir, "config.toml", "[mcp_servers.x]\ncommand = = 1\n")
 
       assert {:error, message} = Config.codex(path)
       assert message =~ "line 2"

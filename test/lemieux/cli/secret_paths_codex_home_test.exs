@@ -4,37 +4,24 @@ defmodule Lemieux.CLI.SecretPathsCodexHomeTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime.SecretPaths
   alias Lemieux.Environment.Sandbox
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup do
-    original = System.get_env("CODEX_HOME")
-
-    on_exit(fn ->
-      if original,
-        do: System.put_env("CODEX_HOME", original),
-        else: System.delete_env("CODEX_HOME")
-    end)
-
-    :ok
+    LemieuxTest.GlobalState.preserve_env(["CODEX_HOME"])
   end
 
   test "blank CODEX_HOME is treated as unset instead of hiding cwd/auth.json", %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    other = Path.join(tmp_dir, "other")
-    config_dir = Path.join(tmp_dir, "lmx")
-    File.mkdir_p!(work)
-    File.mkdir_p!(other)
-    File.mkdir_p!(config_dir)
+    work = Paths.directory!(tmp_dir, "work")
+    other = Paths.directory!(tmp_dir, "other")
+    config_dir = Paths.directory!(tmp_dir, "lmx")
 
-    auth = Path.join(other, "auth.json")
-    File.write!(auth, "{}")
+    auth = Paths.file!(other, "auth.json", "{}")
     # Another file keeps `other` from being treated as an lmx-only directory.
     File.write!(Path.join(other, "unrelated.txt"), "keep")
 
-    config = Path.join(config_dir, "config.json")
-    File.write!(config, JSON.encode!(%{"version" => 1}))
-    File.chmod!(config, 0o600)
+    config = Paths.write_config(config_dir, %{"version" => 1})
 
     {:ok, options} =
       Options.parse([

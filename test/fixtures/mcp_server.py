@@ -45,6 +45,9 @@ OAUTH_MODES = ("oauth", "oauth_short", "oauth_cimd", "oauth_bare")
 DUPLEX_MODES = ("duplex", "legacy_duplex")
 MODERN_MODES = ("modern", "empty", "picky", "sse", "mrtr", "duplex") + OAUTH_MODES
 SESSION_ID = "fixture-session-1"
+CAPABILITIES = {"tools": {}}
+if MODE in DUPLEX_MODES:
+    CAPABILITIES = {"tools": {"listChanged": True}, "prompts": {}, "resources": {}}
 
 # What the duplex modes remember: requests the client withdrew, whether the
 # tool list has changed, and replies to the requests this server sent.
@@ -62,8 +65,6 @@ DUPLEX_TOOLS = [
             "type": "object",
             "properties": {
                 "seconds": {"type": "number"},
-                "progress": {"type": "boolean"},
-                "interval": {"type": "number"},
                 "control_port": {"type": "integer"},
                 "split_reply": {"type": "boolean"},
                 "reply_after_cancellation": {"type": "boolean"},
@@ -124,7 +125,7 @@ RESOURCES = [
 ]
 
 # The authorization server's memory. A dict is enough: one process, one test.
-STATE = {"codes": {}, "tokens": {}, "clients": {}, "issued": 0}
+STATE = {"codes": {}, "tokens": {}, "issued": 0}
 
 TOOLS = [
     {
@@ -218,7 +219,7 @@ def dispatch(request, headers=None):
             return err(request_id, -32020, "Header mismatch: Mcp-Method")
 
     if method == "server/discover":
-        if MODE == "legacy":
+        if MODE in ("legacy", "legacy_duplex"):
             return err(request_id, -32601, "Method not found")
         if MODE == "picky":
             return err(
@@ -227,16 +228,11 @@ def dispatch(request, headers=None):
                 "Unsupported protocol version",
                 {"supported": ["1900-01-01"], "requested": "2026-07-28"},
             )
-        if MODE == "legacy_duplex":
-            return err(request_id, -32601, "Method not found")
-        capabilities = {"tools": {}}
-        if MODE in DUPLEX_MODES:
-            capabilities = {"tools": {"listChanged": True}, "prompts": {}, "resources": {}}
         return ok(
             request_id,
             {
                 "supportedVersions": ["2026-07-28"],
-                "capabilities": capabilities,
+                "capabilities": CAPABILITIES,
                 "_meta": {
                     "io.modelcontextprotocol/serverInfo": {
                         "name": "fixture",
@@ -249,14 +245,11 @@ def dispatch(request, headers=None):
     if method == "initialize":
         if modern:
             return err(request_id, -32601, "this server is modern; use per-request _meta")
-        capabilities = {"tools": {}}
-        if MODE in DUPLEX_MODES:
-            capabilities = {"tools": {"listChanged": True}, "prompts": {}, "resources": {}}
         return ok(
             request_id,
             {
                 "protocolVersion": "2025-11-25",
-                "capabilities": capabilities,
+                "capabilities": CAPABILITIES,
                 "serverInfo": {"name": "fixture", "version": "1.0.0"},
             },
             modern=False,
@@ -328,7 +321,7 @@ def dispatch(request, headers=None):
 
         if MODE == "sse" and name == "change":
             STATE["changed"] = True
-            return ok(request_id, {"content": [{"type": "text", "text": "changed"}]}, modern=modern)
+            return text(request_id, "changed", modern)
 
         if MODE == "mrtr" and name == "echo":
             responses = params.get("inputResponses") or {}
@@ -367,9 +360,7 @@ def dispatch(request, headers=None):
                           modern=modern)
 
             who = (reply.get("content") or {}).get("name")
-            return ok(request_id,
-                      {"content": [{"type": "text", "text": "hello " + str(who)}]},
-                      modern=modern)
+            return text(request_id, "hello " + str(who), modern)
 
         if name == "echo":
             echoed = "echo: " + str(arguments.get("text"))
@@ -384,19 +375,10 @@ def dispatch(request, headers=None):
 
         if name == "routed":
             # Reports back what the client mirrored, so the test can see it.
-            return ok(
-                request_id,
-                {"content": [{"type": "text",
-                              "text": "region header: " + str(headers.get("mcp-param-region"))}]},
-                modern=modern,
-            )
+            return text(request_id, "region header: " + str(headers.get("mcp-param-region")), modern)
 
         if name == "privileged":
-            return ok(
-                request_id,
-                {"content": [{"type": "text", "text": "you may write"}]},
-                modern=modern,
-            )
+            return text(request_id, "you may write", modern)
 
         if name == "explode":
             return ok(
@@ -414,9 +396,9 @@ def text(request_id, value, modern):
     return ok(request_id, {"content": [{"type": "text", "text": value}]}, modern=modern)
 
 
-def report_progress(token, progress=1, total=1):
+def report_progress(token):
     write({"jsonrpc": "2.0", "method": "notifications/progress",
-           "params": {"progressToken": token, "progress": progress, "total": total}})
+           "params": {"progressToken": token, "progress": 1, "total": 1}})
 
 
 def duplex_tool(request_id, name, arguments, params, modern):
@@ -457,8 +439,7 @@ def duplex_tool(request_id, name, arguments, params, modern):
             return text(request_id, "released", modern)
 
         seconds = float(arguments.get("seconds", 1))
-        interval = float(arguments.get("interval", 0.05))
-        report = bool(arguments.get("progress"))
+        interval = 0.05
         waited = 0.0
         while waited < seconds:
             with DUPLEX["lock"]:
@@ -467,8 +448,6 @@ def duplex_tool(request_id, name, arguments, params, modern):
                     return None
             time.sleep(interval)
             waited += interval
-            if report and token is not None:
-                report_progress(token, waited, seconds)
         return text(request_id, "slept %s" % seconds, modern)
 
     if name == "fast":
@@ -550,7 +529,8 @@ def serve_stdio():
         if "method" not in request and "id" in request:
             with DUPLEX["lock"]:
                 event = DUPLEX["replies"].pop(request.get("id"), None)
-            if event is not None:
+            if (event is not None and request.get("jsonrpc") == "2.0"
+                    and request.get("result") == {} and "error" not in request):
                 event.set()
             continue
 
@@ -594,10 +574,6 @@ def token_lifetime():
     return 1 if MODE == "oauth_short" else 3600
 
 
-def scopes_of(token):
-    return (STATE["tokens"].get(token) or {}).get("scope", "").split()
-
-
 def authorize(handler, query):
     """The authorization endpoint. No user to ask, so consent is automatic."""
     required = ["client_id", "redirect_uri", "state", "code_challenge", "resource"]
@@ -615,7 +591,6 @@ def authorize(handler, query):
         "redirect_uri": query["redirect_uri"][0],
         "resource": query["resource"][0],
         "scope": query.get("scope", [""])[0],
-        "client_id": query["client_id"][0],
     }
 
     location = query["redirect_uri"][0] + "?" + urllib.parse.urlencode({
@@ -690,7 +665,7 @@ def refuse(handler, resource_metadata):
 
 
 def authorized(handler, request):
-    """None when the request may proceed, or a response that has been sent."""
+    """Return True if a refusal was sent and the caller must stop."""
     header = handler.headers.get("Authorization", "")
     token = header[7:] if header.lower().startswith("bearer ") else None
     resource = base_url(handler) + "/mcp"
@@ -794,7 +769,6 @@ class Handler(BaseHTTPRequestHandler):
         if MODE in OAUTH_MODES and path == "/register":
             body = json.loads(raw)
             client_id = issue("client")
-            STATE["clients"][client_id] = body
             return self._send(201, json.dumps({
                 "client_id": client_id,
                 "redirect_uris": body.get("redirect_uris", []),
@@ -811,9 +785,15 @@ class Handler(BaseHTTPRequestHandler):
 
         legacy = MODE == "legacy"
 
-        # A legacy server insists on its session id after initialize.
-        if legacy and request.get("method") not in ("initialize", "notifications/initialized"):
+        # The final handshake message is a notification. Require it here, since
+        # ignoring its HTTP status would otherwise let a broken handshake pass.
+        if legacy and request.get("method") != "initialize":
             if headers.get("mcp-session-id") != SESSION_ID:
+                self._send(400, "")
+                return
+            if request.get("method") == "notifications/initialized" and "id" not in request:
+                STATE["initialized"] = True
+            elif not STATE.get("initialized"):
                 self._send(400, "")
                 return
 

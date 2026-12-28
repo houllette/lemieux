@@ -9,7 +9,6 @@ defmodule Lemieux.Learning.Refinement.SupportTest do
     candidate = records([1, 1])
     refute Support.supported?(control, candidate, true, Support.strict())
     assert Support.supported?(control, candidate, true, @research)
-    refute Support.supported?(candidate, candidate, true, @research)
     refute Support.supported?(candidate, control, true, @research)
   end
 

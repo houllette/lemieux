@@ -1394,12 +1394,12 @@ item and press its priority number (1–6); each item needs a unique number
 before Enter continues. Press **n** on a single-choice suggestion to add a
 note to that choice; for checkbox and ranking questions, **n** adds a note to
 the whole question. Esc leaves note editing; Esc again cancels the
-questionnaire. Review places each answer on a coloured line below its
-question; move to a row and press Enter to edit it, or choose **Submit
-answers** to send the whole set. Esc outside note editing, or Ctrl-C, closes
-the panel and cancels the current turn. A draft in the input box returns after
-submission or cancellation, and the panel is restored when a screen attaches
-to a session that is already waiting.
+questionnaire. Review shows each question and answer on a single line.
+The submitted answers keep their original line breaks. Move to a row and
+press Enter to edit it, or choose **Submit answers** to send the whole set.
+Pressing Esc outside note editing or Ctrl-C closes the panel and cancels
+the turn. Your draft returns after submission or cancellation. Attaching to
+a session that is already waiting restores the panel.
 
 Tool activity is drawn as a compact operation transcript rather than raw
 JSON. Related reads are grouped under `Explored`; shell commands use `Ran`

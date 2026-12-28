@@ -4,31 +4,16 @@ defmodule Lemieux.Session.DocumentRequestTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @usage %{"input_tokens" => 10, "output_tokens" => 3, "cost_usd" => 0.002}
 
   defp start(dir, script, opts \\ []) do
-    runtime = :"document_request_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    provider = Scripted.new(script, estimated_cost_usd: 0.002)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: runtime,
-            provider: provider,
-            model: "test:model",
-            store: JSONL.new(dir),
-            tools: []
-          ],
-          opts
-        )
-      )
-
-    {session, provider, runtime}
+    context = SessionFixtures.runtime(dir)
+    opts = Keyword.merge([tools: [], estimated_cost_usd: 0.002, subscriber: nil], opts)
+    {session, provider} = SessionFixtures.start_session(context, script, opts)
+    {session, provider, context}
   end
 
   defp request,
@@ -43,7 +28,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
   defp build({:error, _reason}), do: %{"failed" => true}
 
   test "refuses stale revisions and cost ceilings before contacting the provider", %{tmp_dir: dir} do
-    {session, provider, _runtime} = start(dir, [], max_cost_usd: 0.001)
+    {session, provider, _context} = start(dir, [], max_cost_usd: 0.001)
 
     assert {:error, :conflict} =
              Session.generate_document(session, "label", 1, request(), &build/1)
@@ -60,7 +45,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
   test "assembled text wins, tools are removed, and one request is durably counted", %{
     tmp_dir: dir
   } do
-    {session, provider, _runtime} =
+    {session, provider, _context} =
       start(dir, [
         [
           {:text_delta, "draft"},
@@ -87,10 +72,10 @@ defmodule Lemieux.Session.DocumentRequestTest do
     refute Enum.any?(entries, &(&1.type in [:user, :assistant]))
   end
 
-  test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do
+  defp held_request(dir) do
     parent = self()
 
-    {session, _provider, runtime} =
+    {session, _provider, context} =
       start(dir, [
         fn _request ->
           send(parent, {:started, self()})
@@ -102,43 +87,29 @@ defmodule Lemieux.Session.DocumentRequestTest do
       Task.async(fn -> Session.generate_document(session, "label", 0, request(), &build/1) end)
 
     assert_receive {:started, provider_pid}
+    {session, context, task, provider_pid}
+  end
+
+  test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do
+    {session, context, task, provider_pid} = held_request(dir)
     monitor = Process.monitor(provider_pid)
     assert {:error, :busy} = Session.prompt(session, "next")
     assert :ok = Session.cancel(session)
     assert {:ok, %{value: %{"failed" => true}}} = Task.await(task)
     assert_receive {:DOWN, ^monitor, :process, ^provider_pid, _reason}
     assert Session.budget(session).spent_usd == nil
-    id = Session.id(session)
-    GenServer.stop(session)
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(dir),
-        resume: id
-      )
+    id = SessionFixtures.stop(context, session)
+    {resumed, _provider} = SessionFixtures.resume(context, id, script: [], subscriber: nil)
 
     assert %{requests: 1, spent_usd: nil} = Session.budget(resumed)
   end
 
   test "timeout releases the session and cannot publish a late answer", %{tmp_dir: dir} do
-    parent = self()
-
-    {session, _provider, _runtime} =
-      start(dir, [
-        fn _request ->
-          send(parent, :started)
-          Scripted.delayed(60_000, Scripted.complete("late"))
-        end
-      ])
-
-    task =
-      Task.async(fn -> Session.generate_document(session, "label", 0, request(), &build/1) end)
-
-    assert_receive :started
+    {session, _context, task, provider_pid} = held_request(dir)
+    monitor = Process.monitor(provider_pid)
     %{document_request: %{ref: ref}} = :sys.get_state(session)
     send(session, {:document_timeout, ref})
+    assert_receive {:DOWN, ^monitor, :process, ^provider_pid, _reason}
     assert {:ok, %{value: %{"failed" => true}}} = Task.await(task)
     assert Session.info(session).status == :idle
     send(session, {:document_event, ref, {:text_delta, "late"}})
@@ -148,7 +119,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
   test "a killed session also stops its document provider task", %{tmp_dir: dir} do
     parent = self()
 
-    {session, _provider, _runtime} =
+    {session, _provider, _context} =
       start(dir, [
         fn _request ->
           send(parent, {:started, self()})
@@ -177,7 +148,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
 
   @tag :capture_log
   test "a document provider crash leaves the session usable and spend unknown", %{tmp_dir: dir} do
-    {session, _provider, _runtime} =
+    {session, _provider, _context} =
       start(dir, [fn _request -> exit(:document_provider_crashed) end, Scripted.complete("next")])
 
     assert {:ok, %{value: %{"failed" => true}}} =
@@ -190,7 +161,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
   test "a competing writer wins and usage is counted once", %{tmp_dir: dir} do
     parent = self()
 
-    {session, _provider, _runtime} =
+    {session, _provider, _context} =
       start(dir, [
         fn _request ->
           send(parent, {:started, self()})

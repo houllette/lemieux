@@ -194,9 +194,7 @@ defmodule Lemieux.Session.DocumentRequest do
   end
 
   defp checkpoint({:ok, value}, %{revision: revision}, %{revision: revision} = pending),
-    do:
-      {{:ok, %{revision: revision + 1, value: value}},
-       payload(pending.namespace, revision + 1, value)}
+    do: Document.checkpoint(pending.namespace, revision, revision, value)
 
   defp checkpoint(_value, current, pending) do
     error = if current.revision != pending.revision, do: :conflict, else: :invalid_document
@@ -215,8 +213,6 @@ defmodule Lemieux.Session.DocumentRequest do
       :ok -> {:ok, value}
       {:error, _reason} = error -> error
     end
-  rescue
-    _exception -> {:error, :invalid_document}
   catch
     _kind, _reason -> {:error, :invalid_document}
   end

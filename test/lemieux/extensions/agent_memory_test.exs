@@ -8,6 +8,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   alias Lemieux.Session
   alias Lemieux.Store
   alias Lemieux.Transcript
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @old "Prepare nightly exports with quartz."
@@ -15,8 +16,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   @key "export.format"
 
   setup %{tmp_dir: dir} do
-    runtime = :"agent_mem_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
     %{
       dir: dir,
@@ -138,7 +138,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     {:ok, session} = Lemieux.start_session(opts(c, provider, mode: :session))
     {:ok, writer} = Session.await(session, @old)
     id = result(writer)["recorded"]["entry_id"]
-    assert is_binary(id)
+    assert %{id: ^id} = Enum.find(writer.entries, &(&1.type == :user))
     refute Enum.any?(Scripted.requests(provider), &has_injection?/1)
 
     for pass <- 1..2 do
@@ -153,24 +153,30 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
       assert Session.summarized_entry_ids(session, [id]) == [id]
     end
 
-    session_id = Session.id(session)
-    GenServer.stop(session)
+    session_id = SessionFixtures.stop_and_return_id(session)
 
     {:ok, fork} = Transcript.fork(c.store, session_id)
 
-    for {origin, should_read?} <- [{session_id, true}, {fork, false}] do
-      provider = Scripted.new([memory("recall", "session"), done()])
+    [parent, child] =
+      for origin <- [session_id, fork] do
+        provider = Scripted.new([memory("recall", "session"), done()])
+        options = [resume: origin] ++ opts(c, provider, mode: :session)
+        {:ok, resumed} = Lemieux.resume_session(options)
+        {:ok, outcome} = Session.await(resumed, "Restore setting")
+        GenServer.stop(resumed)
+        tool_result(outcome)
+      end
 
-      {:ok, resumed} =
-        Lemieux.resume_session([resume: origin] ++ opts(c, provider, mode: :session))
-
-      {:ok, outcome} = Session.await(resumed, "Restore setting")
-      assert result(outcome) != nil == should_read?
-      GenServer.stop(resumed)
-    end
+    assert %{"error" => false, "structured_content" => recalled} = parent
+    assert %{"entry_id" => ^id, "excerpt" => @old} = recalled["historical_evidence"]
 
     {fresh, _} = run(c, "Restore", [memory("recall", "session"), done()], mode: :session)
-    assert tool_result(fresh)["error"]
+
+    for missing <- [child, tool_result(fresh)] do
+      assert %{"error" => true, "output" => "agent_memory: not_found"} = missing
+      assert is_nil(missing["structured_content"])
+    end
+
     refute File.exists?(c.index)
   end
 
@@ -195,13 +201,13 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   test "only a quoted successful read is a session observation and it requires explicit recall",
        c do
     File.write!(Path.join(c.dir, "report.txt"), @old)
-    read = Scripted.tool_call("read-a", "read", %{"path" => "report.txt"})
 
     provider =
       Scripted.new([
-        read,
+        Scripted.tool_call("read-a", "read", %{"path" => "report.txt"}),
         memory("record", "session", excerpt: @old, source: "observation"),
         done(),
+        Scripted.tool_call("read-b", "read", %{"path" => "report.txt"}),
         memory("record", "project", excerpt: @old, source: "observation"),
         done(),
         memory("recall", "session"),
@@ -211,8 +217,14 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     {:ok, session} = Lemieux.start_session(opts(c, provider, tools: [Lemieux.Tools.Read]))
     assert {:ok, saved} = Session.await(session, "Inspect the report file")
     assert %{"recorded" => %{"kind" => "observation"}} = result(saved)
+
     {:ok, denied} = Session.await(session, "Keep the report setting")
-    assert tool_result(denied)["error"]
+    assert [read, rejected] = Enum.filter(denied.entries, &(&1.type == :tool_result))
+    assert %{"call_id" => "read-b", "error" => false} = read.payload
+    assert read.payload["output"] =~ @old
+    assert %{"name" => "agent_memory", "error" => true, "output" => reason} = rejected.payload
+    assert reason =~ "read observations can only be stored for this session"
+
     {:ok, observed} = Session.await(session, "Read the saved setting")
 
     assert %{
@@ -303,19 +315,22 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     assert :ok = Session.deliver_notification(session, event, follow_up: true)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert tool_result(Session.snapshot(session))["error"]
+    assert [first, second] = Scripted.requests(provider)
 
-    for request <- Scripted.requests(provider) do
+    for request <- [first, second] do
       refute has_injection?(request)
       refute Enum.any?(request.tools, &(Lemieux.Tool.name(&1) == "agent_memory"))
-      refute (request.system || "") =~ "session memory"
+      assert is_nil(request.system)
     end
   end
 
-  test "automatic lookup honors a denied, rewritten, or approval-required recall", c do
+  test "pinned lookup honors a denied, rewritten, or approval-required recall", c do
+    parent = self()
     run(c, @old, [memory("record", "project", excerpt: @old), done()])
 
     for decision <- [{:deny, "private"}, :pending, {:rewrite, %{"key" => "other"}}] do
-      policy = fn %{name: "agent_memory", arguments: %{"action" => "recall"}}, _ctx ->
+      policy = fn %{name: "agent_memory", arguments: %{"action" => "recall"} = args}, _ctx ->
+        send(parent, {:recall, args["key"], decision})
         decision
       end
 
@@ -324,8 +339,8 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
       h = Harness.append_hooks(opts[:harness], before_tool_call: policy)
       {:ok, result} = Lemieux.run("Prepare the export", Keyword.put(opts, :harness, h))
       assert result.stop_reason == :stop
-      assert [request] = Scripted.requests(provider)
-      refute has_injection?(request)
+      assert_received {:recall, @key, ^decision}
+      assert_withheld({result, Scripted.requests(provider)}, "unauthorized")
     end
   end
 
@@ -359,12 +374,18 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
   end
 
   test "delegated runs cannot read their root's durable memory", c do
-    run(c, @old, [memory("record", "project", excerpt: @old), done()])
+    {writer, _} = run(c, @old, [memory("record", "project", excerpt: @old), done()])
+    assert %{"recorded" => %{"key" => @key}} = result(writer)
     provider = Scripted.new([memory("recall", "project"), done()])
     opts = [root_session_id: "other-root"] ++ opts(c, provider, recall_keys: [@key])
     assert {:ok, result} = Lemieux.run("Look up the export", opts)
     assert tool_result(result)["error"]
-    assert Enum.all?(Scripted.requests(provider), &(&1.tools == [] and is_nil(&1.system)))
+    assert [first, second] = Scripted.requests(provider)
+
+    for request <- [first, second] do
+      assert %{tools: [], system: nil} = request
+      refute has_injection?(request)
+    end
   end
 
   test "historically visible quotes cannot be saved from later turns or across clear", c do
@@ -379,11 +400,15 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
 
     {:ok, session} = Lemieux.start_session(opts(c, provider, mode: :session))
     assert {:ok, _} = Session.await(session, @old)
-    assert {:ok, result} = Session.await(session, "Remember a historical quote")
-    assert tool_result(result)["error"]
+    assert {:ok, historical} = Session.await(session, "Remember a historical quote")
     assert {:ok, _} = Session.clear(session)
-    assert {:ok, result} = Session.await(session, "Remember a cleared quote")
-    assert tool_result(result)["error"]
+    assert {:ok, cleared} = Session.await(session, "Remember a cleared quote")
+
+    for turn <- [historical, cleared] do
+      assert %{"name" => "agent_memory", "error" => true, "output" => reason} = tool_result(turn)
+      assert reason =~ "no eligible source matched that exact quote"
+    end
+
     assert {:error, :not_found} = Storage.recall({:session, session}, @key)
   end
 
@@ -694,14 +719,8 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     provider = Scripted.new([Scripted.stream_timeout(), done()])
     {:ok, index} = SourceMemory.Index.start_link()
 
-    :ok =
-      SourceMemory.Index.put(
-        index,
-        "host",
-        "writer",
-        Lemieux.Entry.new(:user, %{"text" => "A4"}),
-        %{key: "size", excerpt: "A4"}
-      )
+    host = Lemieux.Entry.new(:user, %{"text" => "A4"})
+    :ok = SourceMemory.Index.put(index, "host", "writer", host, %{key: "size", excerpt: "A4"})
 
     policy =
       {SourceMemory,
@@ -712,21 +731,21 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     options = opts(c, provider, recall_keys: [@key])
     {:ok, harness} = Harness.assemble(options[:harness], [policy])
 
-    {:ok, result} =
-      Lemieux.run(
-        "export",
-        Keyword.merge(options,
-          harness: harness,
-          provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-        )
-      )
+    retry_opts = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+    options = Keyword.merge(options, harness: harness, provider_retry: retry_opts)
+    assert {:ok, %{stop_reason: :stop}} = Lemieux.run("export", options)
 
-    assert result.stop_reason == :stop
-    assert [first, retry] = Scripted.requests(provider)
+    [first, retry] =
+      for request <- Scripted.requests(provider) do
+        for entry <- request.entries, entry.payload["source"] == "source_memory" do
+          [_header, json] = String.split(entry.payload["text"], "\n", parts: 2)
+          [%{"key" => key, "excerpt" => excerpt}] = JSON.decode!(json)
+          {key, excerpt, entry.id, entry.payload}
+        end
+      end
 
-    for req <- [first, retry] do
-      assert 2 == Enum.count(req.entries, &(&1.payload["source"] == "source_memory"))
-    end
+    assert [{@key, @old, _, _}, {"size", "A4", _, _}] = Enum.sort(first)
+    assert retry == first
 
     GenServer.stop(index)
   end
@@ -780,7 +799,7 @@ defmodule Lemieux.Extensions.AgentMemoryTest do
     id = Session.id(session)
     assert {:ok, [row]} = Memory.recall(reader, [@key])
     assert row["entry_id"] == source.id
-    assert row["expires_at"] > System.os_time(:second)
+    assert row["expires_at"] == DateTime.to_unix(source.at) + 60
     assert {:error, :not_found} = Memory.recall(other, [@key])
     attrs = %{key: "blocked", excerpt: @old}
     assert {:error, :unauthorized} = Memory.record(memory, {id, source}, attrs)

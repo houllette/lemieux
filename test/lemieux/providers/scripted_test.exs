@@ -11,15 +11,7 @@ defmodule Lemieux.Providers.ScriptedTest do
     parent = self()
     :ok = Provider.run(provider, request, &send(parent, {:event, &1}))
 
-    drain([])
-  end
-
-  defp drain(acc) do
-    receive do
-      {:event, event} -> drain([event | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
+    LemieuxTest.ProviderEvents.drain()
   end
 
   test "replays its script in order" do

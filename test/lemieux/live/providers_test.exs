@@ -68,7 +68,7 @@ defmodule Lemieux.Live.ProvidersTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: context.runtime,
-        provider: configured_provider(provider),
+        provider: ReqLLMProvider.new(),
         store: context.store,
         model: model_for(provider),
         subscriber: self(),
@@ -81,17 +81,10 @@ defmodule Lemieux.Live.ProvidersTest do
     session
   end
 
-  defp configured_provider(_provider), do: ReqLLMProvider.new()
-
   # A provider is available when whatever it needs is there: a key for a hosted
   # one, a server for a local one. Neither is a failure — these run on whatever
   # the person running them happens to have.
-  defp available?(%{key: key}) do
-    case System.get_env(key) do
-      value when is_binary(value) and value != "" -> true
-      _otherwise -> false
-    end
-  end
+  defp available?(%{key: key}), do: System.get_env(key) not in [nil, ""]
 
   defp available?(%{url: url}) do
     match?({:ok, %{status: 200}}, Req.get(url, retry: false, receive_timeout: 2_000))
@@ -246,7 +239,7 @@ defmodule Lemieux.Live.ProvidersTest do
         {:ok, resumed} =
           Lemieux.resume_session(
             supervisor: context.runtime,
-            provider: configured_provider(second),
+            provider: ReqLLMProvider.new(),
             store: context.store,
             subscriber: self(),
             model: model_for(second),

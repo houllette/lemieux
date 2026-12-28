@@ -125,22 +125,7 @@ defmodule Lemieux.Tools.WebSearch do
   def schema(%__MODULE__{}), do: schema()
 
   @impl Lemieux.Tool
-  def metadata do
-    %{
-      effects: %{
-        class: "external",
-        resource_types: ["public_web"],
-        external_cost: "unknown",
-        idempotent: true,
-        retryable: true
-      },
-      runtime: %{
-        timeout_ms: 30_000,
-        max_output_bytes: @default_output_bytes,
-        concurrency: %{class: "parallel"}
-      }
-    }
-  end
+  def metadata, do: metadata("unknown", @default_output_bytes)
 
   @impl Lemieux.Tool.Configured
   def metadata(%__MODULE__{} = tool) do
@@ -149,6 +134,10 @@ defmodule Lemieux.Tools.WebSearch do
         do: %{"maximum_usd" => tool.max_cost_usd},
         else: "unknown"
 
+    metadata(external_cost, tool.max_output_bytes)
+  end
+
+  defp metadata(external_cost, max_output_bytes) do
     %{
       effects: %{
         class: "external",
@@ -159,7 +148,7 @@ defmodule Lemieux.Tools.WebSearch do
       },
       runtime: %{
         timeout_ms: 30_000,
-        max_output_bytes: tool.max_output_bytes,
+        max_output_bytes: max_output_bytes,
         concurrency: %{class: "parallel"}
       }
     }
@@ -209,8 +198,6 @@ defmodule Lemieux.Tools.WebSearch do
       {:error, message} when is_binary(message) ->
         {:error, message}
     end
-  rescue
-    _error -> {:error, "web search failed: backend error"}
   catch
     _kind, _reason -> {:error, "web search failed: backend error"}
   end
@@ -218,7 +205,7 @@ defmodule Lemieux.Tools.WebSearch do
   def run(%__MODULE__{}, _args, _context), do: {:error, "web_search needs an argument object"}
 
   defp query(%{"query" => query}) when is_binary(query) do
-    query = query |> sanitize() |> String.trim()
+    query = query |> Tool.sanitize_web() |> String.trim()
 
     cond do
       query == "" ->
@@ -260,7 +247,11 @@ defmodule Lemieux.Tools.WebSearch do
 
   defp normalize_domain(domain) when is_binary(domain) do
     domain =
-      domain |> sanitize() |> String.trim() |> String.downcase() |> String.trim_trailing(".")
+      domain
+      |> Tool.sanitize_web()
+      |> String.trim()
+      |> String.downcase()
+      |> String.trim_trailing(".")
 
     valid? =
       domain != "" and String.length(domain) <= @max_domain_chars and
@@ -368,7 +359,7 @@ defmodule Lemieux.Tools.WebSearch do
   end
 
   defp normalize_url(url) do
-    url = url |> sanitize() |> String.trim()
+    url = url |> Tool.sanitize_web() |> String.trim()
 
     with true <- String.length(url) <= @max_url_chars,
          {:ok, %URI{scheme: scheme, host: host} = uri} <- URI.new(url),
@@ -394,7 +385,7 @@ defmodule Lemieux.Tools.WebSearch do
   end
 
   defp bounded_field(value, max_chars) do
-    value = value |> sanitize() |> String.replace(~r/\s+/u, " ") |> String.trim()
+    value = value |> Tool.sanitize_web() |> String.replace(~r/\s+/u, " ") |> String.trim()
 
     if String.length(value) <= max_chars,
       do: {value, false},
@@ -457,7 +448,7 @@ defmodule Lemieux.Tools.WebSearch do
 
   defp normalize_usage(usage) when is_map(usage) do
     usage = json(usage)
-    if json_safe?(usage), do: {:ok, usage}, else: {:error, :malformed_backend_output}
+    if Tool.json_shape?(usage), do: {:ok, usage}, else: {:error, :malformed_backend_output}
   end
 
   defp normalize_usage(_usage), do: {:error, :malformed_backend_output}
@@ -468,16 +459,10 @@ defmodule Lemieux.Tools.WebSearch do
   defp cost(_usage), do: nil
 
   defp safe_backend_error(reason) when is_binary(reason) do
-    reason |> sanitize() |> String.slice(0, 300)
+    reason |> Tool.sanitize_web() |> String.slice(0, 300)
   end
 
   defp safe_backend_error(_reason), do: "backend error"
-
-  defp sanitize(value) do
-    value
-    |> String.replace_invalid()
-    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]/u, "")
-  end
 
   defp json(map) when is_map(map),
     do: Map.new(map, fn {key, value} -> {to_string(key), json(value)} end)
@@ -485,15 +470,4 @@ defmodule Lemieux.Tools.WebSearch do
   defp json(list) when is_list(list), do: Enum.map(list, &json/1)
   defp json(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
   defp json(value), do: value
-
-  defp json_safe?(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: true
-
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value),
-    do: Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
-
-  defp json_safe?(_value), do: false
 end

@@ -170,18 +170,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp mcp_statuses(state), do: Session.mcp_status(state.session)
 
-    defp conversation_input(%TUI{conversation: %{busy?: true}} = state, typed) do
-      case invoked_skill(state, typed) do
-        {:ok, _skill, _arguments} ->
-          {state.conversation, [{:say, "wait for the current turn before invoking a skill"}]}
-
-        :error ->
-          Conversation.input(state.conversation, typed)
-      end
-    end
-
     defp conversation_input(state, typed) do
       case invoked_skill(state, typed) do
+        {:ok, _skill, _arguments} when state.conversation.busy? ->
+          {state.conversation, [{:say, "wait for the current turn before invoking a skill"}]}
+
         {:ok, skill, arguments} ->
           {state.conversation, [{:load_skill, skill, arguments}]}
 

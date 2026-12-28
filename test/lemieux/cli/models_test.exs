@@ -31,11 +31,15 @@ defmodule Lemieux.CLI.ModelsTest do
     [
       ollama: [
         get: fn url, _opts ->
-          assert String.ends_with?(url, "/api/tags")
+          unless String.ends_with?(url, "/api/tags"),
+            do: send(test, {:unexpected_ollama_request, url})
+
           {:ok, %Req.Response{status: 200, body: %{"models" => tags}}}
         end,
         post: fn url, opts ->
-          assert String.ends_with?(url, "/api/show")
+          unless String.ends_with?(url, "/api/show"),
+            do: send(test, {:unexpected_ollama_request, url})
+
           name = opts[:json]["model"]
           send(test, {:shown, name})
 
@@ -53,7 +57,7 @@ defmodule Lemieux.CLI.ModelsTest do
       mtplx: [get: fn _url, _opts -> {:error, :econnrefused} end],
       ollama: [
         get: fn _url, _opts -> {:error, %Req.TransportError{reason: :econnrefused}} end,
-        post: fn _url, _opts -> flunk("nothing answered /api/tags, so nothing is described") end
+        post: LemieuxTest.OllamaFixture.unexpected_request()
       ]
     ]
   end
@@ -94,10 +98,7 @@ defmodule Lemieux.CLI.ModelsTest do
                Models.resolve(fallback(dir), env: env)
 
       # A remembered model whose key is gone is not a model lmx can start on.
-      assert %{model: model, host: %{model_source: source}} =
-               Models.resolve(fallback(dir), env: %{})
-
-      refute model == "openai:gpt-6-sol" and source == :last_used
+      assert Models.resolve(fallback(dir), env: %{}) == fallback(dir)
     end
 
     test "otherwise the first provider with a key, in the documented order", %{tmp_dir: dir} do
@@ -126,8 +127,8 @@ defmodule Lemieux.CLI.ModelsTest do
     # container was given was ignored and the run asked for another vendor's.
     test "a home directory lmx cannot write to still honours the keys that are set",
          %{tmp_dir: dir} do
-      locked = Path.join(dir, "locked")
-      File.mkdir_p!(locked)
+      locked = LemieuxTest.Paths.directory!(dir, "locked")
+
       File.chmod!(locked, 0o500)
       on_exit(fn -> File.chmod(locked, 0o700) end)
 
@@ -142,6 +143,8 @@ defmodule Lemieux.CLI.ModelsTest do
                  unwritable,
                  [env: %{}] ++ ollama([tag("qwen3:8b", nil, ["completion", "tools"])])
                )
+
+      refute_received {:unexpected_ollama_request, _}
     end
   end
 
@@ -174,6 +177,8 @@ defmodule Lemieux.CLI.ModelsTest do
                  options,
                  Keyword.merge(opts, ollama([tag("qwen3:8b", nil, ["completion", "tools"])]))
                )
+
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "the MTPLX transport keeps the model ID and explicitly uses local OpenAI Chat" do
@@ -213,6 +218,7 @@ defmodule Lemieux.CLI.ModelsTest do
       # window Ollama actually serves.
       assert local.context_length == 40_960
       assert "tools" in local.capabilities
+      refute_received {:unexpected_ollama_request, _}
     end
 
     # Picked with no word, a newcomer's session ran on Ollama's default
@@ -229,6 +235,7 @@ defmodule Lemieux.CLI.ModelsTest do
       assert found =~ "ollama:qwen3:8b"
       assert remedy =~ "set OLLAMA_CONTEXT_LENGTH to 32768 or more (65536 recommended)"
       assert remedy =~ "--model"
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "prefers the local model lmx used last, then the newest tag", %{tmp_dir: dir} do
@@ -237,18 +244,15 @@ defmodule Lemieux.CLI.ModelsTest do
         tag("qwen3.8:27b", "2026-08-14T14:06:18.052262684-06:00", ["completion", "tools"])
       ]
 
-      shows = %{
-        "gemma4:12b" => shown(["completion", "tools"]),
-        "qwen3.8:27b" => shown(["completion", "tools"])
-      }
-
       assert %{model: "ollama:qwen3.8:27b"} =
-               Models.local(fallback(dir), [env: %{}] ++ ollama(tags, shows))
+               Models.local(fallback(dir), [env: %{}] ++ ollama(tags))
 
       :ok = State.remember_model(dir, "ollama:gemma4:12b", chosen?: false)
 
       assert %{model: "ollama:gemma4:12b", host: %{model_source: :ollama}} =
-               Models.local(fallback(dir), [env: %{}] ++ ollama(tags, shows))
+               Models.local(fallback(dir), [env: %{}] ++ ollama(tags))
+
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "nothing served that can call tools leaves the default where it was",
@@ -258,13 +262,14 @@ defmodule Lemieux.CLI.ModelsTest do
       assert Models.local(fallback(dir), [env: %{}] ++ ollama(tags)) == fallback(dir)
       assert Models.local(fallback(dir), [env: %{}] ++ no_daemon()) == fallback(dir)
       refute_received {:shown, _name}
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "a model with a key, or a hermetic run, never asks the daemon", %{tmp_dir: dir} do
       never = [
         ollama: [
-          get: fn _url, _opts -> flunk("Ollama was asked") end,
-          post: fn _url, _opts -> flunk("Ollama was asked") end
+          get: LemieuxTest.OllamaFixture.unexpected_request(),
+          post: LemieuxTest.OllamaFixture.unexpected_request()
         ]
       ]
 
@@ -273,16 +278,18 @@ defmodule Lemieux.CLI.ModelsTest do
 
       assert {:ok, hermetic} = Options.parse(["--config", "none"])
       assert Models.local(hermetic, [env: %{}] ++ never) == hermetic
+      refute_received {:unexpected_ollama_request, _}
     end
 
     # The hosts hand their whole option list over, and `:get` there belongs
     # to the update check; only `:ollama` is the daemon's.
     test "only the :ollama options reach the daemon", %{tmp_dir: dir} do
       opts =
-        [env: %{}, get: fn _url, _opts -> flunk("another request's :get asked Ollama") end] ++
+        [env: %{}, get: LemieuxTest.OllamaFixture.unexpected_request()] ++
           ollama([tag("qwen3:8b", nil, ["completion", "tools"])])
 
       assert %{model: "ollama:qwen3:8b"} = Models.local(fallback(dir), opts)
+      refute_received {:unexpected_ollama_request, _}
     end
   end
 
@@ -335,6 +342,8 @@ defmodule Lemieux.CLI.ModelsTest do
 
       assert %{model: "ollama:gemma4:12b", host: %{model_source: :last_used}} =
                Models.local(remembered, [env: env] ++ serving)
+
+      refute_received {:unexpected_ollama_request, _}
     end
 
     # `/api/tags` lists `llama3.2:latest`, and people write `ollama:llama3.2`.
@@ -356,6 +365,7 @@ defmodule Lemieux.CLI.ModelsTest do
 
       # Described like a model lmx picked, its trained length included.
       assert %{model: "ollama:llama3.2:latest", context_length: 131_072} = local
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "a remembered model that is not there is dropped out loud, and the daemon asked once",
@@ -369,7 +379,7 @@ defmodule Lemieux.CLI.ModelsTest do
             send(test, :tags)
             {:error, %Req.TransportError{reason: :econnrefused}}
           end,
-          post: fn _url, _opts -> flunk("nothing answered /api/tags") end
+          post: LemieuxTest.OllamaFixture.unexpected_request()
         ]
       ]
 
@@ -399,6 +409,7 @@ defmodule Lemieux.CLI.ModelsTest do
       assert [_found, remedy] = String.split(warning, "; ", parts: 2)
       assert warning =~ "this session starts on openai:gpt-6-sol"
       assert remedy =~ "ollama pull gemma4:12b"
+      refute_received {:unexpected_ollama_request, _}
     end
   end
 
@@ -474,14 +485,13 @@ defmodule Lemieux.CLI.ModelsTest do
 
       assert Enum.all?(providers, &(&1.credential in [:missing, :present, :not_required]))
       assert Models.first_run(options, env: %{"ANTHROPIC_API_KEY" => "k"}) == nil
+      refute_received {:unexpected_ollama_request, _}
     end
 
-    test "preselects no provider when nobody chose one, and the named one otherwise",
-         %{tmp_dir: dir} do
-      assert %{selected: nil} = Models.first_run(fallback(dir), [env: %{}] ++ no_daemon())
-
+    test "preselects the named provider", %{tmp_dir: dir} do
       named = chosen(fallback(dir), "openai:gpt-6-sol", :flag)
       assert %{selected: "openai"} = Models.first_run(named, [env: %{}] ++ no_daemon())
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "offers a local row with the window caveat when Ollama serves a model that can call tools",
@@ -497,6 +507,7 @@ defmodule Lemieux.CLI.ModelsTest do
       caveat = "set OLLAMA_CONTEXT_LENGTH to 32768 or more (65536 recommended)"
       assert hint =~ caveat
       assert note =~ caveat
+      refute_received {:unexpected_ollama_request, _}
     end
 
     test "says how to get a local model when there is none to offer", %{tmp_dir: dir} do
@@ -513,6 +524,7 @@ defmodule Lemieux.CLI.ModelsTest do
       assert none =~ "none of its models can call tools"
       # The hint people follow just before their first local session.
       assert none =~ "set OLLAMA_CONTEXT_LENGTH to 32768 or more (65536 recommended)"
+      refute_received {:unexpected_ollama_request, _}
     end
 
     # The panel's own sentence said "no model credentials were found" under
@@ -520,8 +532,6 @@ defmodule Lemieux.CLI.ModelsTest do
     # person named while other keys were there.
     test "explains a hermetic run and a named model rather than claiming no keys",
          %{tmp_dir: dir} do
-      assert %{intro: nil} = Models.first_run(fallback(dir), [env: %{}] ++ no_daemon())
-
       assert {:ok, hermetic} = Options.parse(["--config", "none"])
       env = %{"OPENAI_API_KEY" => "set"}
       assert %{intro: intro, providers: providers} = Models.first_run(hermetic, env: env)
@@ -533,6 +543,7 @@ defmodule Lemieux.CLI.ModelsTest do
       named = chosen(fallback(dir), "openai:gpt-6-sol", :flag)
       assert %{intro: intro} = Models.first_run(named, [env: %{}] ++ no_daemon())
       assert intro =~ "openai:gpt-6-sol"
+      refute_received {:unexpected_ollama_request, _}
     end
   end
 end

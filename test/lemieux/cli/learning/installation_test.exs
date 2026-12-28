@@ -4,36 +4,30 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
   alias Lemieux.Contract
   @moduletag :tmp_dir
 
+  defp hold(owner) do
+    send(owner, {:held, self()})
+
+    receive do
+      :never -> :ok
+    end
+  end
+
   test "process death after intent or external install restores exact prior pointer before serving",
        %{tmp_dir: dir} do
     for failpoint <- [:after_intent, :after_install, :after_commit] do
-      root = Path.join(dir, Atom.to_string(failpoint))
-      File.mkdir_p!(root)
-      pointer = Path.join(root, "pointer")
+      root = LemieuxTest.Paths.directory!(dir, Atom.to_string(failpoint))
       journal = Path.join(root, "intent.json")
       prior = %{"id" => "old", "sha256" => Contract.sha256("old")}
       target = %{"id" => "new", "sha256" => Contract.sha256("new")}
-      File.write!(pointer, JSON.encode!(prior))
+      pointer = LemieuxTest.Paths.file!(root, "pointer", JSON.encode!(prior))
       owner = self()
 
       install = fn reference ->
-        if reference == target and failpoint == :after_intent do
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
-        end
+        if reference == target and failpoint == :after_intent, do: hold(owner)
 
         File.write!(pointer, JSON.encode!(reference))
 
-        if reference == target and failpoint == :after_install do
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
-        end
+        if reference == target and failpoint == :after_install, do: hold(owner)
 
         :ok
       end
@@ -50,17 +44,11 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                      fn -> :ok end
                    )
 
-          send(owner, {:held, self()})
-
-          receive do
-            :never -> :ok
-          end
+          hold(owner)
         end)
 
       assert_receive {:held, ^worker}
-      monitor = Process.monitor(worker)
-      Process.exit(worker, :kill)
-      assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+      LemieuxTest.Sync.kill_and_wait(worker)
 
       assert {:error, :installation_requires_recovery} =
                Installation.run(
@@ -95,15 +83,23 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                fn -> :ok end
              )
 
+    intent = File.read!(path)
+    assert %{"state" => "intent", "prior" => ^prior} = JSON.decode!(intent)
+
     assert {:error, :installation_recovery_blocked} =
              Installation.recover(path, fn _ -> flunk("no authority") end, fn ->
                {:error, :revoked}
              end)
 
-    assert File.exists?(path)
+    assert File.read!(path) == intent
 
     assert {:error, :installation_recovery_blocked} =
              Installation.recover(path, fn _ -> {:error, :unknown} end, fn -> :ok end)
+
+    assert File.read!(path) == intent
+
+    assert {:ok, ^prior} = Installation.recover(path, fn ^prior -> :ok end, fn -> :ok end)
+    assert JSON.decode!(File.read!(path))["state"] == "restored"
   end
 
   test "authority revoked between install and commit rolls back instead of committing", %{
@@ -125,8 +121,9 @@ defmodule Lemieux.CLI.Learning.InstallationTest do
                fn -> {:error, :revoked} end
              )
 
-    assert_receive {:installed, %{"id" => "new"}}
-    assert_receive {:installed, %{"id" => "old"}}
-    refute_receive {:installed, _}, 30
+    assert_received {:installed, first}
+    assert_received {:installed, second}
+    assert [first, second] == [%{"id" => "new"}, %{"id" => "old"}]
+    refute_received {:installed, _}
   end
 end

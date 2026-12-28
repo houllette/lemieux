@@ -137,8 +137,7 @@ defmodule Lemieux.ReviewChatExampleTest do
     assert {:ok, reply} = Channel.handle(binding, ctx.first, :job1)
     body = Slack.body(reply)
     assert body["text"] == "hello &lt;!channel&gt; &amp; &lt;@U3&gt;"
-    refute body["mrkdwn"]
-    refute body["unfurl_links"]
+    assert %{"mrkdwn" => false, "unfurl_links" => false} = body
     dir = Path.join(ctx.tmp_dir, "outbox")
 
     assert {:error, :uncertain} =

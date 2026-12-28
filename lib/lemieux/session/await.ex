@@ -179,7 +179,7 @@ defmodule Lemieux.Session.Await do
 
     %{
       session_id: acc.id,
-      text: answer(entries),
+      text: answer(acc.entries),
       stop_reason: stop_reason,
       error: acc.error,
       usage: entries |> Enum.map(& &1.usage) |> Enum.filter(&is_map/1) |> Usage.sum(),
@@ -192,16 +192,12 @@ defmodule Lemieux.Session.Await do
   # the retry said.
   defp answer(entries) do
     entries
-    |> Enum.reverse()
     |> Enum.find(&(&1.type == :assistant and &1.payload["partial"] != true))
     |> text()
   end
 
-  defp text(%Entry{payload: %{"content" => content}}) when is_list(content) do
-    content
-    |> Enum.filter(&(Map.get(&1, "type") == "text"))
-    |> Enum.map_join(&Map.get(&1, "text", ""))
-  end
+  defp text(%Entry{payload: %{"content" => content}}) when is_list(content),
+    do: Entry.content_text(content)
 
   defp text(_entry), do: ""
 end

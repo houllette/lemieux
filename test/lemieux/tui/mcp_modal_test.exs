@@ -20,12 +20,10 @@ defmodule Lemieux.TUI.MCPModalTest do
     assert Map.has_key?(state.tools.mcp_flow, :confirm_delete)
     assert Map.has_key?(state.tools.mcp_flow, :questionnaire)
 
-    # Stale reply from another session is ignored.
     stale = {:mcp_ui_result, other_session, make_ref(), {:mcp_remove, "default"}, :ok, [], []}
     assert {:noreply, ignored} = TUI.handle_info(stale, state)
     assert ignored.tools.mcp_flow == state.tools.mcp_flow
 
-    # Same-session late reply succeeds cleanly without KeyError.
     late =
       {:mcp_ui_result, session, make_ref(), {:mcp_reconnect, "default"}, :ok,
        [%{name: "default", transport: "http", tool_count: 2, enabled?: true, error: nil}], []}

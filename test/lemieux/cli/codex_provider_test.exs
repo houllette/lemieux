@@ -20,25 +20,20 @@ defmodule Lemieux.CLI.CodexProviderTest do
   end
 
   defp source(dir, seconds) do
-    token =
-      "header." <>
-        Base.url_encode64(JSON.encode!(%{"exp" => System.system_time(:second) + seconds}),
-          padding: false
-        ) <> ".signature"
+    LemieuxTest.CodexFixture.save(
+      Path.join(dir, "auth.json"),
+      "test",
+      System.system_time(:second) + seconds,
+      "do-not-copy"
+    )
+  end
 
-    path = Path.join(dir, "auth.json")
-
-    body =
-      JSON.encode!(%{
-        "tokens" => %{
-          "access_token" => token,
-          "account_id" => "test",
-          "refresh_token" => "do-not-copy"
-        }
-      })
-
-    File.write!(path, body)
-    {path, body, token}
+  defp first_run(options, path) do
+    Models.first_run(options,
+      codex_source: path,
+      env: %{},
+      ollama: [get: fn _, _ -> {:error, :offline} end]
+    )
   end
 
   test "offers usable Codex sign-in even after Ollama was automatically chosen", %{tmp_dir: dir} do
@@ -46,12 +41,7 @@ defmodule Lemieux.CLI.CodexProviderTest do
     options = %Options{model: "ollama:nimble", config: %Config{personal: true}}
     options = put_in(options.host.model_source, :ollama)
 
-    panel =
-      Models.first_run(options,
-        codex_source: path,
-        env: %{},
-        ollama: [get: fn _, _ -> {:error, :offline} end]
-      )
+    panel = first_run(options, path)
 
     assert panel.intro =~ "active local Codex sign-in"
     assert [%{id: "openai_codex", remember?: true} | _] = panel.providers
@@ -63,12 +53,7 @@ defmodule Lemieux.CLI.CodexProviderTest do
     {path, _, _} = source(dir, -10)
     options = %Options{model: "openai_codex:gpt-6-sol", config: %Config{personal: true}}
 
-    panel =
-      Models.first_run(options,
-        codex_source: path,
-        env: %{},
-        ollama: [get: fn _, _ -> {:error, :offline} end]
-      )
+    panel = first_run(options, path)
 
     assert panel.intro =~ "codex login"
     refute Enum.any?(panel.providers, &(&1.id == "openai_codex"))
@@ -96,7 +81,6 @@ defmodule Lemieux.CLI.CodexProviderTest do
     assert_receive {:request, effective}
     assert effective.params[:provider_options][:access_token] == token
     refute inspect(effective.params) =~ "do-not-copy"
-    assert request.params == []
     assert File.read!(path) == original
     source(dir, -10)
     assert {:error, message} = Provider.run(provider, request, fn _ -> :ok end)

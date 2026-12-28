@@ -136,10 +136,9 @@ defmodule Lemieux.Agent.Session do
   defp result(observation), do: {:ok, observation}
 
   defp required(opts, key) do
-    case Keyword.fetch(opts, key) do
-      {:ok, nil} -> {:error, {key, :required}}
-      {:ok, value} -> {:ok, value}
-      :error -> {:error, {key, :required}}
+    case Keyword.get(opts, key) do
+      nil -> {:error, {key, :required}}
+      value -> {:ok, value}
     end
   end
 
@@ -185,16 +184,12 @@ defmodule Lemieux.Agent.Session do
       provider: provider,
       store: Keyword.get(opts, :store, JSONL.new(sessions_dir)),
       model: model,
-      subscriber: owner,
-      cwd: task.cwd,
-      # Inherit the shipped session retry policy (#54). Retry events and the
-      # effective harness snapshot expose network recovery to the lane, while
-      # a host owning its own retry scheduler can opt out in session_options.
       # The deadline `execute/4` enforces, for the session to report: a model
       # is told how long it has only if the session knows (#35).
       deadline_ms: Keyword.get(opts, :timeout_ms, task.timeout_ms)
     ]
 
+    # Inherit the shipped provider_retry policy unless the host overrides it (#54).
     session_opts =
       base
       |> Keyword.merge(Keyword.get(opts, :session_options, []))
@@ -243,7 +238,7 @@ defmodule Lemieux.Agent.Session do
 
     try do
       case Session.prompt(session, task.prompt) do
-        :ok -> await(session, id, monitor, bound, [], [], empty_retries())
+        :ok -> await(session, id, monitor, bound, {[], [], empty_retries()})
         {:error, reason} -> {:error, {:prompt, reason}}
       end
     after
@@ -265,61 +260,22 @@ defmodule Lemieux.Agent.Session do
     end
   end
 
-  defp await(
-         session,
-         id,
-         monitor,
-         {deadline, timeout_reason, cursor, supervisor} = bound,
-         direct_usages,
-         delegated_usages,
-         retries
-       ) do
+  defp await(session, id, monitor, {deadline, timeout_reason, cursor, supervisor} = bound, totals) do
     receive do
-      {:lemieux, ^id, {:usage, usage}} ->
-        await(session, id, monitor, bound, [usage | direct_usages], delegated_usages, retries)
-
-      {:lemieux, ^id, {:subagent, _path, {:usage, usage}}} ->
-        await(session, id, monitor, bound, direct_usages, [usage | delegated_usages], retries)
-
-      {:lemieux, ^id, {:provider_retry, retry}} ->
-        await(
-          session,
-          id,
-          monitor,
-          bound,
-          direct_usages,
-          delegated_usages,
-          count_retry(retries, retry, false)
-        )
-
-      {:lemieux, ^id, {:subagent, _path, {:provider_retry, retry}}} ->
-        await(
-          session,
-          id,
-          monitor,
-          bound,
-          direct_usages,
-          delegated_usages,
-          count_retry(retries, retry, true)
-        )
-
       {:lemieux, ^id, {:finished, :stop}} ->
         case Completion.settle(session) do
-          :waiting ->
-            await(session, id, monitor, bound, direct_usages, delegated_usages, retries)
-
-          :done ->
-            observation(session, id, :stop, direct_usages, delegated_usages, retries, cursor)
+          :waiting -> await(session, id, monitor, bound, totals)
+          :done -> observation(session, id, :stop, totals, cursor)
         end
 
       {:background_cancelled, ^id} ->
-        observation(session, id, :cancelled, direct_usages, delegated_usages, retries, cursor)
+        observation(session, id, :cancelled, totals, cursor)
 
       {:lemieux, ^id, {:finished, reason}} ->
-        observation(session, id, reason, direct_usages, delegated_usages, retries, cursor)
+        observation(session, id, reason, totals, cursor)
 
-      {:lemieux, ^id, _event} ->
-        await(session, id, monitor, bound, direct_usages, delegated_usages, retries)
+      {:lemieux, ^id, event} ->
+        await(session, id, monitor, bound, account(event, totals))
 
       {:DOWN, ^monitor, :process, _pid, reason} ->
         {:error, {:session_died, reason}}
@@ -330,31 +286,31 @@ defmodule Lemieux.Agent.Session do
         # cancel/2 is synchronous: the session checkpoints partial work before
         # replying. Drain usage it emitted before that reply, then snapshot it
         # before execute/4 terminates the session.
-        {direct, delegated, retries} = drain_events(id, direct_usages, delegated_usages, retries)
-        observation(session, id, timeout_reason, direct, delegated, retries, cursor)
+        observation(session, id, timeout_reason, drain_events(id, totals), cursor)
     end
   end
 
-  defp drain_events(id, direct, delegated, retries) do
+  defp drain_events(id, totals) do
     receive do
-      {:lemieux, ^id, {:usage, usage}} ->
-        drain_events(id, [usage | direct], delegated, retries)
-
-      {:lemieux, ^id, {:subagent, _path, {:usage, usage}}} ->
-        drain_events(id, direct, [usage | delegated], retries)
-
-      {:lemieux, ^id, {:provider_retry, retry}} ->
-        drain_events(id, direct, delegated, count_retry(retries, retry, false))
-
-      {:lemieux, ^id, {:subagent, _path, {:provider_retry, retry}}} ->
-        drain_events(id, direct, delegated, count_retry(retries, retry, true))
-
-      {:lemieux, ^id, _event} ->
-        drain_events(id, direct, delegated, retries)
+      {:lemieux, ^id, event} -> drain_events(id, account(event, totals))
     after
-      0 -> {direct, delegated, retries}
+      0 -> totals
     end
   end
+
+  defp account({:usage, usage}, {direct, delegated, retries}),
+    do: {[usage | direct], delegated, retries}
+
+  defp account({:subagent, _path, {:usage, usage}}, {direct, delegated, retries}),
+    do: {direct, [usage | delegated], retries}
+
+  defp account({:provider_retry, retry}, {direct, delegated, retries}),
+    do: {direct, delegated, count_retry(retries, retry, false)}
+
+  defp account({:subagent, _path, {:provider_retry, retry}}, {direct, delegated, retries}),
+    do: {direct, delegated, count_retry(retries, retry, true)}
+
+  defp account(_event, totals), do: totals
 
   defp empty_retries do
     %{
@@ -378,9 +334,10 @@ defmodule Lemieux.Agent.Session do
     |> Map.update!("categories", &Map.update(&1, category, 1, fn count -> count + 1 end))
   end
 
-  defp observation(session, id, reason, direct, delegated, retries, cursor) do
+  defp observation(session, id, reason, {direct, delegated, retries}, cursor) do
     snapshot = Session.snapshot(session)
     current = Enum.drop(snapshot.entries, cursor)
+    newest_first = Enum.reverse(current)
     metrics = tool_metrics(current)
     measured = usage(direct, delegated)
 
@@ -398,14 +355,14 @@ defmodule Lemieux.Agent.Session do
     {:ok,
      %{
        "status" => if(reason in [:stop, :end_turn], do: "completed", else: "failed"),
-       "answer" => answer(current),
+       "answer" => answer(newest_first),
        "finish_reason" => inspect(reason),
        "session_id" => id,
        "usage" => measured,
        "resources" => Resources.from_entries(current),
        "tool_metrics" => metrics,
-       "provider_error" => provider_error(current),
-       "harness_error" => harness_error(current),
+       "provider_error" => provider_error(newest_first),
+       "harness_error" => harness_error(newest_first),
        "provider_retries" => retries,
        "transcript" => Enum.map(snapshot.entries, &entry/1)
      }}
@@ -423,7 +380,6 @@ defmodule Lemieux.Agent.Session do
   # `"refused"` attempt says which policy refused it (#32).
   defp provider_error(entries) do
     entries
-    |> Enum.reverse()
     |> Enum.find(&(&1.type == :error and &1.payload["source"] != "harness"))
     |> case do
       nil ->
@@ -441,7 +397,6 @@ defmodule Lemieux.Agent.Session do
 
   defp harness_error(entries) do
     entries
-    |> Enum.reverse()
     |> Enum.find(&(&1.type == :error and &1.payload["source"] == "harness"))
     |> case do
       nil -> nil
@@ -451,7 +406,6 @@ defmodule Lemieux.Agent.Session do
 
   defp answer(entries) do
     entries
-    |> Enum.reverse()
     |> Enum.find(&(&1.type == :assistant))
     |> case do
       nil -> ""
@@ -459,11 +413,7 @@ defmodule Lemieux.Agent.Session do
     end
   end
 
-  defp assistant_text(%{"content" => parts}) when is_list(parts) do
-    parts
-    |> Enum.filter(&(Map.get(&1, "type") == "text"))
-    |> Enum.map_join(&Map.get(&1, "text", ""))
-  end
+  defp assistant_text(%{"content" => parts}) when is_list(parts), do: Entry.content_text(parts)
 
   defp assistant_text(_payload), do: ""
 
@@ -497,12 +447,7 @@ defmodule Lemieux.Agent.Session do
       "requests" => length(requests),
       "catalog_bytes" => sum_payload(requests, ["catalog", "bytes"]),
       "catalog_tokens" => known_sum(token_counts),
-      "tokenizers" =>
-        requests
-        |> Enum.map(&get_in(&1.payload, ["catalog", "tokenizer"]))
-        |> Enum.filter(&is_binary/1)
-        |> Enum.uniq()
-        |> Enum.sort(),
+      "tokenizers" => string_values(requests, ["catalog", "tokenizer"]),
       "calls" => length(results),
       "errors" => Enum.count(results, &(&1.payload["error"] == true)),
       "denied" => Enum.count(results, &(&1.payload["outcome"] == "denied")),
@@ -510,19 +455,17 @@ defmodule Lemieux.Agent.Session do
       "timeouts" => Enum.count(results, &(&1.payload["outcome"] == "timeout")),
       "output_bytes" => sum_payload(results, ["output_bytes"]),
       "external_cost_usd" => known_sum(costs),
-      "descriptor_digests" =>
-        results
-        |> Enum.map(& &1.payload["descriptor_digest"])
-        |> Enum.filter(&is_binary/1)
-        |> Enum.uniq()
-        |> Enum.sort(),
-      "profile_ids" =>
-        requests
-        |> Enum.map(&get_in(&1.payload, ["catalog", "profile", "id"]))
-        |> Enum.filter(&is_binary/1)
-        |> Enum.uniq()
-        |> Enum.sort()
+      "descriptor_digests" => string_values(results, ["descriptor_digest"]),
+      "profile_ids" => string_values(requests, ["catalog", "profile", "id"])
     }
+  end
+
+  defp string_values(entries, path) do
+    entries
+    |> Enum.map(&get_in(&1.payload, path))
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   defp sum_payload(entries, path) do

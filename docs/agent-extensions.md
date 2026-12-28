@@ -425,10 +425,6 @@ Broad empirical qualification of its recipe remains
 
 ## Confirmation and qualified export
 
-Start with the [extension guide](agent-extensions.md). Use ordinary unassessed
-export when you need distribution without a performance qualification claim.
-
-
 The confirmation workflow provides `Lemieux.Learning.Extension.Build`, `Lemieux.Learning.Extension.Confirmation`, and
 three explicit CLI steps. The workbench remains development-only; confirmation
 is a separate, private evaluation directory after one candidate is selected.

@@ -4,7 +4,6 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias ExRatatui.CellSession
   alias ExRatatui.Event.Mouse
   alias ExRatatui.Frame
   alias ExRatatui.Widgets.Block.Title, as: BlockTitle
@@ -172,7 +171,7 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
                TUI.handle_info({:open_link_result, {:error, {:opener_failed, 1}}}, state)
 
       assert status_row(failed) =~ "could not open link · opener exited 1"
-      refute screen(failed) =~ "could not open link:"
+      assert failed.lines == state.lines
 
       assert {:noreply, cleared} =
                TUI.handle_info({:feedback_expired, failed.terminal.feedback.token}, failed)
@@ -190,15 +189,6 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
 
     defp release(state, {x, y}),
       do: TUI.handle_event(%Mouse{kind: "up", button: "left", x: x, y: y}, state)
-
-    defp copying do
-      owner = self()
-
-      fn text ->
-        send(owner, {:copied, text})
-        :ok
-      end
-    end
 
     defp selectable(lines) do
       sized(tui(lines: lines, clipboard: copying()))
@@ -244,10 +234,7 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
       assert_receive {:copied, "界bc\nde"}
 
       for state <- [drag, released] do
-        canvas = CellSession.new(80, 24)
-        :ok = CellSession.draw(canvas, TUI.render(state, @frame))
-        cells = CellSession.take_cells(canvas).cells
-        :ok = CellSession.close(canvas)
+        cells = painted_cells(state)
         selected = cells |> Enum.slice(80, 160) |> Enum.filter(&(:reversed in &1.modifiers))
         assert Enum.map_join(selected, & &1.symbol) == "界bcde"
       end
@@ -300,7 +287,7 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
     test "a drag outside the transcript selects nothing" do
       state = selectable([{:lmx, "a line"}])
 
-      # Row 21 is the status line; row 22 is inside the input box.
+      # Both points are below the transcript, in the composer.
       untouched = picked(state, {4, 21}, {10, 22})
 
       refute untouched.selection
@@ -409,14 +396,7 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
 
       call = %{id: "bash-1", name: "bash", arguments: %{"command" => "mix test"}}
 
-      result =
-        Entry.new(:tool_result, %{
-          "call_id" => "bash-1",
-          "name" => "bash",
-          "arguments" => call.arguments,
-          "output" => "ok",
-          "error" => false
-        })
+      result = successful_result(call, "ok")
 
       # The announcement alone only appends, so the selection survives that.
       announced = info(selected, {:tool_call, call})
@@ -537,7 +517,7 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
 
       assert {:noreply, paged} = TUI.handle_event(key("page_up"), state)
       assert paged.scroll > 0
-      assert is_binary(screen(paged))
+      assert screen(paged) =~ "↓ #{paged.scroll} lines below · click for latest"
 
       # And back down again, and past the beginning, without ever measuring a
       # row the pane would not draw.
@@ -647,10 +627,8 @@ defmodule Lemieux.TUI.TranscriptSelectionTest do
       cleared = TUI.Lifecycle.cleared(spliced)
       assert cleared.terminal.row_cache == nil
 
-      session = fake_session(snapshot("01HYDRATE"))
-
       details = %{
-        session: session,
+        session: self(),
         snapshot: snapshot("01HYDRATE"),
         models: [],
         providers: [],

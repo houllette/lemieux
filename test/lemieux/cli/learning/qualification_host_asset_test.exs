@@ -9,17 +9,62 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
   alias Lemieux.Learning.Asset.Source
   alias Lemieux.Providers.Scripted
 
+  @configuration %{
+    "kind" => "configuration",
+    "payload" => %{"extension" => "search", "glob_after_requests" => 0},
+    "requires_tools" => ["glob"],
+    "files" => %{},
+    "triggers" => []
+  }
+
+  @description %{
+    "kind" => "tool_description",
+    "payload" => %{"read" => "Inspect current source before repair."},
+    "requires_tools" => ["read"],
+    "triggers" => [],
+    "files" => %{}
+  }
+
+  defp experiment(ctx, provider, overrides \\ []) do
+    settings = %{
+      asset_search: true,
+      profile_search: false,
+      asset_tokens: 1_000_000,
+      provider: provider,
+      support_policy: %{
+        "id" => "experimental_mean/v2",
+        "verified_ties" => true,
+        "minimum_gain" => 0.1,
+        "minimum_repetitions" => 2
+      }
+    }
+
+    ctx.config |> Map.merge(settings) |> Map.merge(Map.new(overrides))
+  end
+
+  defp propose(assets) do
+    Scripted.new([Scripted.complete(JSON.encode!(%{"assets" => assets}), usage: usage())])
+  end
+
+  defp user_input(request) do
+    user = request.entries |> Enum.filter(&(&1.type == :user)) |> List.last()
+    JSON.decode!(user.payload["text"])
+  end
+
+  defp critic(reason, before_approval \\ fn -> :ok end) do
+    Scripted.new([
+      fn request ->
+        %{"asset_sha256" => digest} = user_input(request)
+        before_approval.()
+        approval = %{"asset_sha256" => digest, "decision" => "approve", "reason" => reason}
+        Scripted.complete(JSON.encode!(approval), usage: usage())
+      end
+    ])
+  end
+
   test "a reviewed typed setting reaches real isolated requests and its evidence rejects tampered transcripts",
        ctx do
     drafts = start_supervised!({Agent, fn -> 0 end})
-
-    attrs = %{
-      "kind" => "configuration",
-      "payload" => %{"extension" => "search", "glob_after_requests" => 0},
-      "requires_tools" => ["glob"],
-      "files" => %{},
-      "triggers" => []
-    }
 
     provider = fn
       :asset_proposer ->
@@ -29,49 +74,21 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
 
             submitted =
               if ordinal == 0,
-                do: put_in(attrs, ["payload", "description"], "misplaced metadata"),
-                else: attrs
+                do: put_in(@configuration, ["payload", "description"], "misplaced metadata"),
+                else: @configuration
 
             Scripted.complete(JSON.encode!(%{"assets" => [submitted]}), usage: usage())
           end
         ])
 
       :asset_critic ->
-        Scripted.new([
-          fn request ->
-            user = request.entries |> Enum.filter(&(&1.type == :user)) |> List.last()
-            input = JSON.decode!(user.payload["text"])
-
-            Scripted.complete(
-              JSON.encode!(%{
-                "asset_sha256" => input["asset_sha256"],
-                "decision" => "approve",
-                "reason" => "Only the shipped disclosure parameter changes."
-              }),
-              usage: usage()
-            )
-          end
-        ])
+        critic("Only the shipped disclosure parameter changes.")
 
       _ ->
-        task_provider(true)
+        task_provider()
     end
 
-    config =
-      Map.merge(ctx.config, %{
-        asset_search: true,
-        terminal_rule: :artifact_outcome,
-        task_requests: 3,
-        asset_tokens: 1_000_000,
-        profile_search: false,
-        provider: provider,
-        support_policy: %{
-          "id" => "experimental_mean/v2",
-          "verified_ties" => true,
-          "minimum_gain" => 0.1,
-          "minimum_repetitions" => 2
-        }
-      })
+    config = experiment(ctx, provider, terminal_rule: :artifact_outcome, task_requests: 3)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["passed"]
@@ -86,8 +103,8 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     evidence = path |> File.read!() |> JSON.decode!()
     assert Agent.get(drafts, & &1) == 2
 
-    assert evidence["asset_search"]["proposal"]["structural_repair"]["original"]["session_id"] !=
-             evidence["asset_search"]["proposal"]["session_id"]
+    proposal = evidence["asset_search"]["proposal"]
+    refute session_id(proposal["structural_repair"]["original"]) == session_id(proposal)
 
     observation = evidence["asset_application"]["final_observation"]
     sha = hd(evidence["asset_search"]["selected_asset_sha256"])
@@ -152,35 +169,13 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
       }
     }
 
-    description = %{
-      "kind" => "tool_description",
-      "payload" => %{"read" => "Inspect current source before repair."},
-      "requires_tools" => ["read"],
-      "triggers" => [],
-      "files" => %{}
-    }
-
-    for attrs <- [skill, description] do
+    for attrs <- [skill, @description] do
       provider = fn
         :asset_proposer ->
-          Scripted.new([Scripted.complete(JSON.encode!(%{"assets" => [attrs]}), usage: usage())])
+          propose([attrs])
 
         :asset_critic ->
-          Scripted.new([
-            fn request ->
-              user = request.entries |> Enum.filter(&(&1.type == :user)) |> List.last()
-              input = JSON.decode!(user.payload["text"])
-
-              Scripted.complete(
-                JSON.encode!(%{
-                  "asset_sha256" => input["asset_sha256"],
-                  "decision" => "approve",
-                  "reason" => "A bounded non-executable workflow hypothesis."
-                }),
-                usage: usage()
-              )
-            end
-          ])
+          critic("A bounded non-executable workflow hypothesis.")
 
         _task_or_probe ->
           Scripted.new([
@@ -204,23 +199,13 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
       end
 
       config =
-        Map.merge(ctx.config, %{
+        experiment(ctx, provider,
           root: Path.join(ctx.config.root, attrs["kind"]),
-          asset_search: true,
           asset_kinds: [attrs["kind"]],
           asset_helper_extensions: [],
-          profile_search: false,
           terminal_rule: :artifact_outcome,
-          task_requests: 3,
-          asset_tokens: 1_000_000,
-          provider: provider,
-          support_policy: %{
-            "id" => "experimental_mean/v2",
-            "verified_ties" => true,
-            "minimum_gain" => 0.1,
-            "minimum_repetitions" => 2
-          }
-        })
+          task_requests: 3
+        )
 
       File.mkdir!(config.root)
       assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
@@ -228,10 +213,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
       assert row["asset_application_count"] == 1
       assert row["asset_restoration_count"] == 1
 
-      evidence =
-        Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json")
-        |> File.read!()
-        |> JSON.decode!()
+      evidence = evidence(config, ctx)
 
       [digest] = evidence["asset_search"]["selected_asset_sha256"]
       assert row["asset_kind_evidence"][attrs["kind"]] == [digest]
@@ -252,118 +234,50 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
 
     provider = fn
       :asset_proposer ->
-        Scripted.new([
-          Scripted.complete(
-            JSON.encode!(%{
-              "assets" => [
-                %{
-                  "kind" => "configuration",
-                  "payload" => %{"extension" => "search", "glob_after_requests" => 0},
-                  "requires_tools" => ["glob"],
-                  "files" => %{},
-                  "triggers" => []
-                }
-              ]
-            }),
-            usage: usage()
-          )
-        ])
+        propose([@configuration])
 
       :asset_critic ->
-        Scripted.new([
-          fn request ->
-            user = request.entries |> Enum.filter(&(&1.type == :user)) |> List.last()
-            input = JSON.decode!(user.payload["text"])
-            File.write!(obstruction, "preserve existing bytes")
-
-            Scripted.complete(
-              JSON.encode!(%{
-                "asset_sha256" => input["asset_sha256"],
-                "decision" => "approve",
-                "reason" => "Bounded disclosure setting."
-              }),
-              usage: usage()
-            )
-          end
-        ])
+        critic("Bounded disclosure setting.", fn ->
+          File.write!(obstruction, "preserve existing bytes")
+        end)
 
       _role ->
-        task_provider(true)
+        task_provider()
     end
 
-    config =
-      Map.merge(ctx.config, %{
-        asset_search: true,
-        profile_search: false,
-        terminal_rule: :artifact_outcome,
-        task_requests: 3,
-        asset_tokens: 1_000_000,
-        provider: provider,
-        support_policy: %{
-          "id" => "experimental_mean/v2",
-          "verified_ties" => true,
-          "minimum_gain" => 0.1,
-          "minimum_repetitions" => 2
-        }
-      })
+    config = experiment(ctx, provider, terminal_rule: :artifact_outcome, task_requests: 3)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["passed"]
-    refute row["qualification_complete"]
+    assert row["qualification_complete"] == false
     assert row["asset_application_count"] == 0
     assert row["asset_restoration_count"] == 0
     assert row["asset_candidate_count"] == 1
-    assert is_integer(row["tokens"])
+    assert row["tokens"] == 92
     assert File.read!(obstruction) == "preserve existing bytes"
     failure = obstruction |> Path.dirname() |> Path.join("incomplete.json") |> File.read!()
     assert failure =~ "eexist"
     receipt = obstruction |> Path.dirname() |> Path.join("receipt.json") |> File.read!()
-    assert JSON.decode!(receipt)["decision"] == "selected"
+
+    assert %{"decision" => "selected", "accounting" => %{"usage" => %{"tokens" => 80}}} =
+             JSON.decode!(receipt)
+
     assert Lemieux.sessions(config.supervisor) == []
   end
 
   test "a text-skill-only scope rejects configuration before critic or task probes", ctx do
     provider = fn
       :asset_proposer ->
-        Scripted.new([
-          Scripted.complete(
-            JSON.encode!(%{
-              "assets" => [
-                %{
-                  "kind" => "configuration",
-                  "payload" => %{"extension" => "search", "glob_after_requests" => 0},
-                  "requires_tools" => ["glob"],
-                  "files" => %{},
-                  "triggers" => []
-                }
-              ]
-            }),
-            usage: usage()
-          )
-        ])
+        propose([@configuration])
 
       role when role in [:asset_critic, :probe] ->
         flunk("excluded kinds must not reach critic or task probes")
 
       _role ->
-        task_provider(true)
+        task_provider()
     end
 
-    config =
-      Map.merge(ctx.config, %{
-        asset_search: true,
-        profile_search: false,
-        asset_kinds: ["skill"],
-        asset_helper_extensions: [],
-        asset_tokens: 1_000_000,
-        provider: provider,
-        support_policy: %{
-          "id" => "experimental_mean/v2",
-          "verified_ties" => true,
-          "minimum_gain" => 0.1,
-          "minimum_repetitions" => 2
-        }
-      })
+    config = experiment(ctx, provider, asset_kinds: ["skill"], asset_helper_extensions: [])
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["passed"] and row["qualification_complete"]
@@ -375,21 +289,15 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
   test "invalid asset formatting receives only one metered repair and never reaches critic or activation",
        ctx do
     owner = self()
+    draft = ~s({"assets":[{"kind":"unknown"}]})
+    reason = "invalid_asset_schema_or_literal_trigger_or_complete_loader_tree"
 
     provider = fn
       :asset_proposer ->
         Scripted.new([
           fn request ->
-            send(
-              owner,
-              {:draft,
-               Enum.any?(
-                 request.entries,
-                 &(&1.type == :user and String.contains?(&1.payload["text"], "format_repair_only"))
-               )}
-            )
-
-            Scripted.complete(~s({"assets":[{"kind":"unknown"}]}), usage: usage())
+            send(owner, {:draft, user_input(request)})
+            Scripted.complete(draft, usage: usage())
           end
         ])
 
@@ -397,22 +305,10 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
         flunk("invalid draft must never reach a paid critic")
 
       _role ->
-        task_provider(true)
+        task_provider()
     end
 
-    config =
-      Map.merge(ctx.config, %{
-        asset_search: true,
-        profile_search: false,
-        asset_tokens: 1_000_000,
-        provider: provider,
-        support_policy: %{
-          "id" => "experimental_mean/v2",
-          "verified_ties" => true,
-          "minimum_gain" => 0.1,
-          "minimum_repetitions" => 2
-        }
-      })
+    config = experiment(ctx, provider)
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["passed"] and row["qualification_complete"]
@@ -420,22 +316,26 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert row["asset_application_count"] == 0
     # episode/2 joins the probes. All provider callbacks have returned,
     # so the mailbox now contains the complete sequence for this episode.
-    assert_received {:draft, false}
-    assert_received {:draft, true}
+    assert_received {:draft, original}
+    refute Map.has_key?(original, "format_repair_only")
+
+    assert_received {:draft,
+                     %{
+                       "format_repair_only" => true,
+                       "original_answer" => ^draft,
+                       "validation_error" => ^reason
+                     }}
+
     refute_received {:draft, _}
 
-    evidence =
-      Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json")
-      |> File.read!()
-      |> JSON.decode!()
-
-    assert evidence["asset_search"]["proposal"]["rejected"] ==
-             "invalid_asset_schema_or_literal_trigger_or_complete_loader_tree"
+    search = evidence(config, ctx)["asset_search"]
+    assert search["accounting"]["usage"]["tokens"] == 8
+    assert search["proposal"]["rejected"] == reason
   end
 
   test "selective assets abstain on a verified baseline without resolving an improver", ctx do
     provider = fn
-      :task -> task_provider(true)
+      :task -> task_provider()
       role -> flunk("passing baseline must not resolve #{role}")
     end
 
@@ -444,7 +344,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert row["passed"] and row["qualification_complete"]
     assert row["asset_candidate_count"] == 0
     assert row["asset_application_count"] == 0
-    search = selective_evidence(config, ctx)["asset_search"]
+    search = evidence(config, ctx)["asset_search"]
     assert search["admission"]["reason"] == "verified_baseline_has_no_quality_headroom"
     assert search["accounting"]["requests"] == 0
   end
@@ -453,10 +353,10 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     provider = selective_provider(self(), :ignore)
     config = selective_config(ctx, provider)
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
-    refute row["passed"]
+    assert row["passed"] == false
     assert row["qualification_complete"]
     assert row["asset_application_count"] == 0
-    search = selective_evidence(config, ctx)["asset_search"]
+    search = evidence(config, ctx)["asset_search"]
     assert search["control"] == []
     assert search["composition"] == []
     assert search["selected_asset_sha256"] == []
@@ -475,7 +375,7 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     assert row["passed"] and row["qualification_complete"]
     assert row["asset_application_count"] == row["asset_restoration_count"]
     assert row["asset_application_count"] == 1
-    search = selective_evidence(config, ctx)["asset_search"]
+    search = evidence(config, ctx)["asset_search"]
     assert [candidate] = search["candidates"]
     assert search["composition"] == candidate["evaluations"]
     assert length(search["control"]) == 2
@@ -508,10 +408,9 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
 
     assert {:ok, row} = Host.episode(config, context(ctx.fixture, "updating"))
     assert row["passed"] and row["qualification_complete"]
-    search = selective_evidence(config, ctx)["asset_search"]
+    search = evidence(config, ctx)["asset_search"]
     assert search["plan"]["protocol"]["id"] == "reviewed_assets/v5"
     assert length(search["selected_asset_sha256"]) == 2
-    assert length(search["composition"]) == 2
 
     assert Enum.all?(
              search["composition"],
@@ -520,11 +419,17 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
            )
 
     individual = Enum.flat_map(search["candidates"], & &1["evaluations"])
-    refute Enum.any?(search["composition"], &(&1 in individual))
+    earlier = Enum.map(search["control"] ++ individual, &Map.fetch!(&1, "observation_sha256"))
+
+    assert [first, second] =
+             Enum.map(search["composition"], &Map.fetch!(&1, "observation_sha256"))
+
+    assert is_binary(first) and is_binary(second) and first != second
+    refute first in earlier or second in earlier
     for _ <- 1..8, do: assert_received(:selective_probe)
     refute_received :selective_probe
-    assert row["asset_kind_evidence"]["skill"] != []
-    assert row["asset_kind_evidence"]["tool_description"] != []
+    assert [_ | _] = row["asset_kind_evidence"]["skill"]
+    assert [_ | _] = row["asset_kind_evidence"]["tool_description"]
   end
 
   defp selective_config(ctx, provider) do
@@ -548,12 +453,6 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
     })
   end
 
-  defp selective_evidence(config, ctx),
-    do:
-      Path.join(config.root, "1-#{ctx.fixture.id}-updating/evidence.json")
-      |> File.read!()
-      |> JSON.decode!()
-
   defp selective_provider(owner, mode, description? \\ false) do
     fn
       :asset_proposer ->
@@ -568,64 +467,29 @@ defmodule Lemieux.CLI.Learning.QualificationHostAssetTest do
           }
         }
 
-        components =
-          if description?,
-            do: [
-              attrs,
-              %{
-                "kind" => "tool_description",
-                "payload" => %{"read" => "Inspect current source before repair."},
-                "requires_tools" => ["read"],
-                "triggers" => [],
-                "files" => %{}
-              }
-            ],
-            else: [attrs]
-
-        Scripted.new([Scripted.complete(JSON.encode!(%{"assets" => components}), usage: usage())])
+        propose(if(description?, do: [attrs, @description], else: [attrs]))
 
       :asset_critic ->
-        Scripted.new([
-          fn request ->
-            user = request.entries |> Enum.filter(&(&1.type == :user)) |> List.last()
-            input = JSON.decode!(user.payload["text"])
-
-            Scripted.complete(
-              JSON.encode!(%{
-                "asset_sha256" => input["asset_sha256"],
-                "decision" => "approve",
-                "reason" => "A bounded workflow for the public task."
-              }),
-              usage: usage()
-            )
-          end
-        ])
+        critic("A bounded workflow for the public task.")
 
       role ->
         if role == :probe, do: send(owner, :selective_probe)
+
+        fix =
+          Scripted.tool_call("fix", "write", %{"path" => "solution.py", "content" => "fixed"},
+            usage: usage()
+          )
 
         Scripted.new([
           &selective_start(&1, mode),
           fn request ->
             if mode == :use and Enum.any?(request.tools, &(Lemieux.Tool.name(&1) == "skill")),
               do: Scripted.tool_call("read", "read", %{"path" => "solution.py"}, usage: usage()),
-              else:
-                Scripted.tool_call(
-                  "fix",
-                  "write",
-                  %{"path" => "solution.py", "content" => "fixed"},
-                  usage: usage()
-                )
+              else: fix
           end,
           fn request ->
             if mode == :use and Enum.any?(request.tools, &(Lemieux.Tool.name(&1) == "skill")),
-              do:
-                Scripted.tool_call(
-                  "fix",
-                  "write",
-                  %{"path" => "solution.py", "content" => "fixed"},
-                  usage: usage()
-                ),
+              do: fix,
               else: Scripted.complete("procedure declined", usage: usage())
           end,
           Scripted.complete("done", usage: usage())

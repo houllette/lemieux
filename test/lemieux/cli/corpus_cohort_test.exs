@@ -4,17 +4,15 @@ defmodule Lemieux.CLI.CorpusCohortTest do
   import ExUnit.CaptureIO
   alias Lemieux.CLI.Corpus
   alias Lemieux.Contract
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    registration = Path.join(dir, "registration.json")
-    ledger = Path.join(dir, "decisions.json")
-    feedback = Path.join(dir, "feedback")
-    File.mkdir!(feedback)
+    feedback = Paths.new_directory!(dir, "feedback")
     body = JSON.encode!(%{"start" => "2026-12-15T00:00:00Z", "source" => "PRIVATE"})
-    File.write!(registration, body)
-    File.write!(ledger, "[]")
+    registration = Paths.file!(dir, "registration.json", body)
+    ledger = Paths.file!(dir, "decisions.json", "[]")
 
     %{
       args: ["cohort", registration, ledger, "--feedback-dir", feedback],

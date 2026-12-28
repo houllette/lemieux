@@ -202,13 +202,7 @@ defmodule Lemieux.Subagent.ResultTest do
   # findings and coverage the schema is for. The answer gives; the rest stays.
   test "a structured body with an over-long answer keeps its findings and is clipped" do
     long = String.duplicate("b", 40 * 1024)
-    body = body(long)
-
-    entries = [
-      Entry.new(:assistant, %{"content" => [%{"type" => "text", "text" => JSON.encode!(body)}]})
-    ]
-
-    result = Result.from_session("child-1", definition(), :ok, entries, %{})
+    result = Result.from_session("child-1", definition(), :ok, entries(long), %{})
 
     assert result.format == :structured
     assert byte_size(result.answer) == 32 * 1024

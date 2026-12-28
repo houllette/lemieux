@@ -40,21 +40,11 @@ defmodule Lemieux.Conversation.Command.MCP do
   @impl Lemieux.Conversation.Command
   def parse("", _conversation), do: [:mcp_status]
 
-  def parse(command, %Conversation{busy?: true}) do
-    if mutation?(command), do: Command.wait(), else: mcp(command)
-  end
+  def parse(command, conversation) do
+    busy? = match?(%Conversation{busy?: true}, conversation)
 
-  def parse(command, _conversation), do: mcp(command)
-
-  defp mutation?(command) do
-    command
-    |> String.trim()
-    |> String.split(~r/\s+/, parts: 2)
-    |> then(&match?([action | _rest] when action in ["add", "remove", "reconnect"], &1))
-  end
-
-  defp mcp(command) do
     case String.split(String.trim(command), ~r/\s+/, parts: 2, trim: true) do
+      [verb | _] when busy? and verb in ["add", "remove", "reconnect"] -> Command.wait()
       ["list"] -> [:mcp_status]
       ["add", path] -> [{:mcp_add, path}]
       ["remove", name] -> [{:mcp_remove, name}]

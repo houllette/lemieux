@@ -122,11 +122,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          ),
          do: phase(state, :verification, %{command: command})
 
-    defp sync_event(state, {:question_continuation, :started}),
-      do:
-        state
-        |> put_in([Access.key!(:conversation), Access.key!(:busy?)], true)
-        |> Turn.start_processing()
+    defp sync_event(state, {:question_continuation, :started}), do: Turn.started(state)
 
     # A deferred notification was persisted for the next prompt. No new
     # turn started, so its :finished event must not summarize a fresh timer.
@@ -178,7 +174,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sync_event(%TUI{turn: %{started_at: started}} = state, {:tool_call, call})
          when is_integer(started) do
-      name = field(call, :name, "name", "tool")
+      name = ToolText.field(call, :name, "tool")
 
       state
       |> update_in([Access.key!(:turn), :usage, :tool_calls], &(&1 + 1))
@@ -223,8 +219,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       if id in ids, do: Submission.settle_steer(state, :not_sent), else: state
     end
 
-    # The prompt is waiting a bounded moment for MCP servers still
-    # connecting; the live row says which, so the pause is not a mystery.
+    # Name the MCP servers still connecting while the prompt waits.
     defp sync_event(
            %TUI{turn: %{started_at: started}} = state,
            {:waiting_for_mcp, %{servers: servers}}
@@ -262,7 +257,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # arrives first — and says `running` again once it has.
     defp sync_event(%TUI{turn: %{started_at: started}} = state, {:tool_approval, call})
          when is_integer(started) and is_map(call),
-         do: phase(state, :approval, %{name: field(call, :name, "name", "a tool")})
+         do: phase(state, :approval, %{name: ToolText.field(call, :name, "a tool")})
 
     defp sync_event(
            %TUI{turn: %{started_at: started}} = state,
@@ -333,7 +328,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp announced_name(state, id) do
       case Map.get(state.tools.calls, id) do
         nil -> "a tool"
-        call -> field(call, :name, "name", "a tool")
+        call -> ToolText.field(call, :name, "a tool")
       end
     end
 
@@ -405,11 +400,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: {Transcript.say(state, :lmx, "error: " <> Diagnostic.message(diagnostic)), effects}
 
     defp present_event(%{turn: %{compacting: %{}}} = state, {:compacted, _data}, effects) do
-      report =
-        Enum.find_value(effects, fn
-          {:say, text} -> text
-          _other -> nil
-        end)
+      report = first_say(effects)
 
       state =
         state
@@ -488,7 +479,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> announce(id, call)
         |> shell_heading(call, id, if(payload["error"], do: "Failed", else: "Ran"))
         |> present_result(id, call, payload)
-        |> Pager.remember(id, field(call, :name, "name", "tool"), output_text(payload["output"]))
+        |> Pager.remember(id, ToolText.field(call, :name, "tool"), output_text(payload["output"]))
         |> WriteDiff.request(id, call, payload)
 
       state = clear_question_flow(state, id)
@@ -532,7 +523,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state =
         state
         |> present_approval(approval_call(call))
-        |> Notify.waiting("your approval of #{field(call, :name, "name", "a tool")}")
+        |> Notify.waiting("your approval of #{ToolText.field(call, :name, "a tool")}")
 
       {state, without(effects, :say)}
     end
@@ -651,17 +642,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp present_event(state, _event, effects), do: {state, effects}
 
+    defp first_say(effects) do
+      Enum.find_value(effects, fn
+        {:say, text} -> text
+        _other -> nil
+      end)
+    end
+
     # The conversation's line as a notice row: its leading dot dropped, and
     # what to do about it — after the first ` · ` — on the row's second line,
     # where a notice keeps its remedy.
     defp conversation_notice(state, key, effects) do
-      said =
-        Enum.find_value(effects, fn
-          {:say, text} -> text
-          _other -> nil
-        end)
-
-      case said do
+      case first_say(effects) do
         nil ->
           {state, effects}
 
@@ -744,12 +736,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> Transcript.append_rows(rows)
         |> put_in([Access.key!(:tools), :approvals, id], rows)
-        |> update_in(
-          [Access.key!(:tools)],
-          &Map.update(&1, :permissions, %{id => permission}, fn known ->
-            Map.put(known, id, permission)
-          end)
-        )
+        |> put_in([Access.key!(:tools), :permissions, id], permission)
       end
     end
 
@@ -785,18 +772,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp approval_call(call) do
       %{
-        id: field(call, :id, "id", nil) || field(call, :call_id, "call_id", "tool"),
-        name: field(call, :name, "name", "tool"),
-        arguments: field(call, :arguments, "arguments", %{}),
-        permission: field(call, :permission, "permission", nil)
+        id: ToolText.field(call, :id, nil) || ToolText.field(call, :call_id, "tool"),
+        name: ToolText.field(call, :name, "tool"),
+        arguments: ToolText.field(call, :arguments, %{}),
+        permission: ToolText.field(call, :permission, nil)
       }
-    end
-
-    defp field(map, atom_key, string_key, default) do
-      case Map.fetch(map, atom_key) do
-        {:ok, value} -> value
-        :error -> Map.get(map, string_key, default)
-      end
     end
 
     defp present_result(state, id, call, payload) do
@@ -811,10 +791,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {:answer, answer} ->
             replace_answer(state, id, answer)
 
-          {:replace, rows} ->
-            Transcript.update_call(state, id, rows)
-
-          {:update, rows} ->
+          {kind, rows} when kind in [:replace, :update] ->
             Transcript.update_call(state, id, rows)
         end
 
@@ -1010,21 +987,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: TaskPanel.maybe_refresh(state)
 
     defp maybe_refresh_tasks(state, {:tool_call, call}) when is_map(call) do
-      name = field(call, :name, "name", nil)
-      args = field(call, :arguments, "arguments", %{})
+      name = ToolText.field(call, :name, nil)
+      args = ToolText.field(call, :arguments, %{})
 
-      if task_starting_tool?(name, args), do: TaskPanel.maybe_refresh(state), else: state
+      refresh_tasks_for_tool(state, name, args)
     end
 
     defp maybe_refresh_tasks(state, {:entry, %{type: :tool_result, payload: payload}})
-         when is_map(payload) do
-      name = payload["name"]
-      args = payload["arguments"] || %{}
-
-      if task_starting_tool?(name, args), do: TaskPanel.maybe_refresh(state), else: state
-    end
+         when is_map(payload),
+         do: refresh_tasks_for_tool(state, payload["name"], payload["arguments"] || %{})
 
     defp maybe_refresh_tasks(state, _event), do: state
+
+    defp refresh_tasks_for_tool(state, name, args),
+      do: if(task_starting_tool?(name, args), do: TaskPanel.maybe_refresh(state), else: state)
 
     defp task_starting_tool?("bash", %{"background" => true}), do: true
     defp task_starting_tool?("bash", %{background: true}), do: true

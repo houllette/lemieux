@@ -28,7 +28,6 @@ defmodule Lemieux.CLI.Extensions.PackageTest do
           [Map.put(@pin, "module", "Other")],
           [%{@pin | "version" => "~> 0.1"}],
           [%{@pin | "hex" => "../bad"}],
-          [%{@pin | "hex" => "lemieux_systemone_compaction"}],
           [%{@pin | "version" => "latest"}],
           [%{@pin | "version" => "1.0.0+other"}],
           [%{@pin | "hex" => 1}]

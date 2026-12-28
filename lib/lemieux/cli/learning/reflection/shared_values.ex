@@ -14,6 +14,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
   separately bounded at 8 MiB. Nothing here conveys host authority or code.
   """
 
+  alias Lemieux.CLI.Learning.Reflection.BoundedJSON
+  alias Lemieux.CLI.Learning.Reflection.CitationIndex
   alias Lemieux.CLI.Learning.Reflection.SharedText
   alias Lemieux.Contract
 
@@ -92,7 +94,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
   @doc "Indexes actual encoded entry containers and text fragments without expanding references."
   @spec citation_index(record :: map()) :: [map()]
   def citation_index(record) do
-    entries = walk(Map.drop(record, ~w(text_table schema_table)), "", record)
+    entries =
+      CitationIndex.entries(Map.drop(record, ~w(text_table schema_table)), &shape(&1, record))
 
     texts =
       (record["text_table"] || %{})
@@ -104,27 +107,6 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
     Enum.uniq_by(entries ++ texts, & &1["pointer"])
   end
 
-  defp walk(value, prefix, record) when is_map(value) do
-    item = shape(value, record)
-    entry = indexed_entry(item, prefix)
-
-    children =
-      Enum.flat_map(value, fn {key, child} ->
-        escaped = key |> String.replace("~", "~0") |> String.replace("/", "~1")
-        walk(child, prefix <> "/" <> escaped, record)
-      end)
-
-    entry ++ children
-  end
-
-  defp walk(value, prefix, record) when is_list(value),
-    do:
-      value
-      |> Enum.with_index()
-      |> Enum.flat_map(fn {child, n} -> walk(child, prefix <> "/" <> to_string(n), record) end)
-
-  defp walk(_value, _prefix, _record), do: []
-
   defp shape(%{"$value" => key}, record), do: row_shape(record["value_table"][key] || %{}, record)
   defp shape(value, record), do: row_shape(value, record)
 
@@ -134,14 +116,6 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
   end
 
   defp row_shape(value, _record), do: value
-
-  defp indexed_entry(%{"type" => type, "id" => id} = entry, prefix)
-       when is_binary(type) and is_binary(id),
-       do: [
-         %{"pointer" => prefix, "type" => type, "entry_id" => id, "original_seq" => entry["seq"]}
-       ]
-
-  defp indexed_entry(_value, _prefix), do: []
 
   defp collect(value, counts) when is_binary(value),
     do: update_in(counts.texts, &Map.update(&1, value, 1, fn n -> n + 1 end))
@@ -265,9 +239,8 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
   defp encode_pairs(pairs, schema, false),
     do: %{"$row" => [schema | Enum.map(pairs, &elem(&1, 1))]}
 
-  defp decode(%{"$text" => key} = value, tables) when map_size(value) == 1 do
-    with {:ok, text} when is_binary(text) <- Map.fetch(tables.texts, key), do: sized(text)
-  end
+  defp decode(%{"$text" => key} = value, tables) when map_size(value) == 1,
+    do: BoundedJSON.text(tables.texts[key], @maximum)
 
   defp decode(%{"$value" => key} = value, tables) when map_size(value) == 1 do
     with false <- Map.has_key?(tables.active, key),
@@ -284,7 +257,7 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
          true <- length(keys) == length(items),
          true <- Enum.all?(keys, &is_binary/1),
          true <- length(keys) == MapSet.size(MapSet.new(keys)) do
-      decode_object(Enum.zip(keys, items), tables)
+      BoundedJSON.object(Enum.zip(keys, items), @maximum, &decode(&1, tables))
     else
       _invalid -> {:error, :invalid_shared_values}
     end
@@ -298,33 +271,10 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
     end
   end
 
-  defp decode(%{"$object" => pairs} = value, tables) when map_size(value) == 1 do
-    with true <- is_list(pairs),
-         true <- Enum.all?(pairs, &match?([key, _] when is_binary(key), &1)),
-         tuples = Enum.map(pairs, fn [key, item] -> {key, item} end),
-         true <- length(tuples) == MapSet.size(MapSet.new(tuples, &elem(&1, 0))) do
-      decode_object(tuples, tables)
-    else
-      _invalid -> {:error, :invalid_shared_values}
-    end
-  end
+  defp decode(%{"$object" => pairs} = value, tables) when map_size(value) == 1,
+    do: BoundedJSON.escaped_object(pairs, @maximum, &decode(&1, tables))
 
-  defp decode(value, tables) when is_map(value), do: decode_object(Map.to_list(value), tables)
-
-  defp decode(value, tables) when is_list(value) do
-    initial = {:ok, [], 2 + max(0, length(value) - 1)}
-
-    case Enum.reduce_while(value, initial, &decode_item(&1, &2, tables)) do
-      {:ok, items, size} -> {:ok, Enum.reverse(items), size}
-      error -> error
-    end
-  end
-
-  defp decode(value, _tables)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: sized(value)
-
-  defp decode(_value, _tables), do: {:error, :invalid_shared_values}
+  defp decode(value, tables), do: BoundedJSON.decode(value, @maximum, &decode(&1, tables))
 
   defp decode_piece(piece, {:ok, texts, size}, tables) do
     with true <- is_binary(piece) or match?(%{"$text" => _}, piece),
@@ -334,33 +284,5 @@ defmodule Lemieux.CLI.Learning.Reflection.SharedValues do
     else
       _invalid -> {:halt, {:error, :invalid_shared_values}}
     end
-  end
-
-  defp decode_item(item, {:ok, items, size}, tables) do
-    with {:ok, decoded, bytes} <- decode(item, tables), true <- size + bytes <= @maximum do
-      {:cont, {:ok, [decoded | items], size + bytes}}
-    else
-      _invalid -> {:halt, {:error, :invalid_shared_values}}
-    end
-  end
-
-  defp decode_object(pairs, tables) do
-    initial = {:ok, %{}, 2 + max(0, length(pairs) - 1)}
-
-    Enum.reduce_while(pairs, initial, fn {key, item}, {:ok, values, size} ->
-      with true <- is_binary(key),
-           {:ok, decoded, bytes} <- decode(item, tables),
-           total = size + byte_size(JSON.encode!(key)) + 1 + bytes,
-           true <- total <= @maximum do
-        {:cont, {:ok, Map.put(values, key, decoded), total}}
-      else
-        _invalid -> {:halt, {:error, :invalid_shared_values}}
-      end
-    end)
-  end
-
-  defp sized(value) do
-    size = byte_size(JSON.encode!(value))
-    if size <= @maximum, do: {:ok, value, size}, else: {:error, :invalid_shared_values}
   end
 end

@@ -5,7 +5,6 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Index, Search, Status, Store, Vectors}
-  alias Lemieux.Embeddings
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Extensions.AgentMemory.Storage.Project
   alias Lemieux.Memory.Episodes
@@ -40,7 +39,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
   # It cannot see whether the individual indexing worker survived.
   test "cancelling a build frees the writer even while the original VM stays up", c do
     seed(c, 1, 1)
-    {job, worker} = hold(c.encoder)
+    {job, worker} = suspend(c, :document, &Index.reconcile/1)
     ref = Process.monitor(worker)
     assert {:error, :indexing} = :erpc.call(c.other, Index, :reconcile, [c.encoder])
     assert nil == Task.shutdown(job, :brutal_kill)
@@ -80,7 +79,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
     seed(c, 1, 1)
     {:ok, [pin]} = Episodes.search(c.grant, %{id: "item-1"})
     {:ok, row} = Storage.recall({:project, c.dir}, "rule.1")
-    {job, worker} = hold(c.encoder)
+    {job, worker} = suspend(c, :document, &Index.reconcile/1)
 
     args = [{:project, c.dir}, "rule.1", "Use A4 paper.", row["entry_id"]]
     assert {:ok, _} = :erpc.call(c.other, Storage, :set, args)
@@ -89,21 +88,19 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
              Storage.set({:project, c.dir}, "rule.1", "Use A3.", row["entry_id"])
 
     assert :ok = :erpc.call(c.other, Episodes, :forget, [c.grant, pin["episode_revision"]])
-    send(worker, :resume)
-    assert {:error, :stale} = Task.await(job)
+    assert {:error, :stale} = resume_encoding(job, worker)
     assert :missing = Vectors.read(c.dir)
 
     assert {:ok, 1} = :erpc.call(c.other, Index, :reconcile, [c.encoder])
     assert_receive {:document, ["rule.1 Use A4 paper."]}
     assert {:ok, _} = Storage.set({:project, c.dir}, "other", "Use linen.")
-    {late, pending} = hold(c.encoder)
+    {late, pending} = suspend(c, :document, &Index.reconcile/1)
 
     for enabled <- [false, true] do
       assert {:ok, _} = :erpc.call(c.other, ProjectMemory, :configure, [c.dir, enabled])
     end
 
-    send(pending, :resume)
-    assert {:error, :disabled} = Task.await(late)
+    assert {:error, :disabled} = resume_encoding(late, pending)
     assert :missing = Vectors.read(c.dir)
     assert {:error, :unauthorized} = Search.project(c.encoder, "linen", :interactive)
   end
@@ -114,7 +111,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
     assert {:ok, %{count: 3}} = Index.reindex(c.encoder)
     assert_receive {:document, [_, _, _]}
     saved = File.read!(Vectors.path(c.dir))
-    {job, worker} = hold(c.encoder, &Index.reindex/1)
+    {job, worker} = suspend(c, :document, &Index.reindex/1)
 
     assert %{"state" => "indexing", "indexed" => 3, "effective" => "search"} =
              :erpc.call(c.other, Status, :report, [c.encoder, true])
@@ -126,8 +123,7 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
 
     {:ok, [pin]} = Episodes.search(c.grant, %{id: "item-1"})
     assert :ok = :erpc.call(c.other, Episodes, :forget, [c.grant, pin["episode_revision"]])
-    send(worker, :resume)
-    assert {:error, :stale} = Task.await(job)
+    assert {:error, :stale} = resume_encoding(job, worker)
     assert saved == File.read!(Vectors.path(c.dir))
 
     assert %{"state" => "stale", "effective" => "words", "eligible" => 2} =
@@ -140,24 +136,5 @@ defmodule Lemieux.CLI.ProjectMemory.TerminalsTest do
       assert %{"state" => "ready", "indexed" => 2} = Status.report(c.encoder, true)
       assert {:ok, []} = Episodes.search(c.grant, %{id: "item-1"})
     end
-  end
-
-  defp hold(encoder, build \\ &Index.reconcile/1) do
-    owner = self()
-
-    blocked =
-      Embeddings.new(encoder.embedder.id, fn :document, texts ->
-        send(owner, {:encoding, self()})
-
-        receive do
-          :resume -> {:ok, Enum.map(texts, &vector/1)}
-        after
-          :timer.minutes(1) -> {:error, :timeout}
-        end
-      end)
-
-    job = Task.async(fn -> build.(%{encoder | embedder: blocked}) end)
-    assert_receive {:encoding, worker}
-    {job, worker}
   end
 end

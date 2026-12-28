@@ -240,8 +240,10 @@ defmodule Lemieux.Providers.PromptCacheTest do
     long = %{request | entries: request.entries ++ [answer, turn(String.duplicate("x", 40_000))]}
     warm = Provider.estimate_cost(provider, short)
     assert Provider.estimate_cost(provider, long) - warm >= 0.01249
-    assert Provider.reservation(provider, short) >= 0.125
-    assert Provider.reservation(Adapter.new(anthropic_prompt_cache_ttl: "1h"), short) >= 0.2
+    reserved = Provider.reservation(provider, short)
+    assert is_number(reserved) and reserved >= 0.125
+    hourly = Provider.reservation(Adapter.new(anthropic_prompt_cache_ttl: "1h"), short)
+    assert is_number(hourly) and hourly >= 0.2
     expired = %{answer | at: DateTime.add(answer.at, -301)}
 
     for altered <- [
@@ -249,11 +251,12 @@ defmodule Lemieux.Providers.PromptCacheTest do
           %{short | entries: [turn("changed" <> String.duplicate("z", 400_000)), answer]},
           %{short | entries: request.entries ++ [expired]}
         ] do
-      assert Provider.estimate_cost(provider, altered) > warm * 3
+      cost = Provider.estimate_cost(provider, altered)
+      assert is_number(cost) and cost > warm * 3
     end
 
-    assert Provider.estimate_cost(Adapter.new(base_url: "https://fixture.invalid"), short) >
-             warm * 3
+    uncached = Provider.estimate_cost(Adapter.new(base_url: "https://fixture.invalid"), short)
+    assert is_number(uncached) and uncached > warm * 3
 
     assert Provider.reservation(provider, %{short | context: %{single_use: true}}) < 0.11
   end

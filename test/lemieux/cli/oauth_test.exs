@@ -95,18 +95,6 @@ defmodule Lemieux.CLI.OAuthTest do
       assert_received {:opened, "https://issuer.example/authorize?x=1"}
     end
 
-    test "gives up rather than waiting forever when nobody arrives" do
-      port = port()
-
-      assert {:error, reason} =
-               redirect("https://issuer.example/authorize", callback(port),
-                 open: fn _url -> :ok end,
-                 timeout: 60
-               )
-
-      assert reason =~ "no redirect"
-    end
-
     # Bound to 127.0.0.1 specifically, which is what the listener binds: a
     # wildcard bind does not collide with it, because SO_REUSEADDR lets a
     # specific address take a port a wildcard socket already holds.
@@ -139,16 +127,18 @@ defmodule Lemieux.CLI.OAuthTest do
   end
 
   describe "the browser that gets opened" do
-    test "is the platform's opener, and the URL is printed either way" do
+    test "prints the URL and times out when no redirect arrives" do
       # Printed as well as opened, because on a machine with no browser — a
       # devbox reached over ssh — the printed URL is the whole flow.
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
-          assert {:error, _reason} =
+          assert {:error, reason} =
                    OAuth.redirect("https://issuer.example/authorize", callback(port()),
                      open: fn _url -> :ok end,
                      timeout: 60
                    )
+
+          assert reason =~ "no redirect"
         end)
 
       assert output =~ "https://issuer.example/authorize"

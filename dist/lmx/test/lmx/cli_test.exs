@@ -93,18 +93,18 @@ defmodule Lmx.CLITest do
           :ok
         end,
         native_loader: fn ->
+          assert_received :configured
           send(caller, :native_loaded)
           :ok
         end,
         runner: fn argv ->
+          assert_received :native_loaded
           send(caller, {:ran, argv})
           :ok
         end
       )
 
     assert status == 0
-    assert_received :configured
-    assert_received :native_loaded
     assert_received {:ran, ["--version"]}
   end
 
@@ -205,26 +205,24 @@ defmodule Lmx.CLITest do
 
     args = ["--resume", "exact-session", "-C", "/work space"]
     File.write!(path, JSON.encode!(args))
+    caller = self()
 
     opts = [
       configure: fn -> :ok end,
       native_loader: fn -> :ok end,
       runner: fn argv ->
-        assert File.read!(path) == ""
-        assert argv == args
+        send(caller, {:dispatched, argv, File.read!(path)})
         :ok
       end
     ]
 
     assert CLI.run(["--prompt", "do not repeat"], opts) == 0
+    assert_received {:dispatched, ^args, ""}
+    refute_received {:dispatched, _, _}
 
-    assert CLI.run(
-             ["--version"],
-             Keyword.put(opts, :runner, fn argv ->
-               assert argv == ["--version"]
-               :ok
-             end)
-           ) == 0
+    assert CLI.run(["--version"], opts) == 0
+    assert_received {:dispatched, ["--version"], ""}
+    refute_received {:dispatched, _, _}
   end
 
   test "preserves a command's non-zero status" do

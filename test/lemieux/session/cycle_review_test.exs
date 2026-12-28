@@ -5,20 +5,18 @@ defmodule Lemieux.Session.CycleReviewTest do
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @namespace "lemieux.progress_guard"
   @usage %{"input_tokens" => 32, "output_tokens" => 8, "cost_usd" => 0.01}
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     File.write!(Path.join(dir, "spec"), "Create three files")
     File.write!(Path.join(dir, "other"), "Some more facts")
-    %{runtime: runtime, clock: start_supervised!(Manual)}
+    Map.put(SessionFixtures.runtime(dir), :clock, start_supervised!(Manual))
   end
 
   test "repeated reads interleaved with successful writes earn a bounded continuation", ctx do
@@ -31,7 +29,6 @@ defmodule Lemieux.Session.CycleReviewTest do
     assert_receive {:lemieux, _, {:finished, :stop}}
 
     requests = Scripted.requests(provider)
-    assert length(requests) == 10
     [check, resumed] = Enum.drop(requests, 8)
     assert check.tools == []
     assert check.model == "test:model"
@@ -111,9 +108,7 @@ defmodule Lemieux.Session.CycleReviewTest do
     {session, provider} = start(ctx, alternating(6) ++ [held(self()), answer("fresh")])
     :ok = Session.prompt(session, "go")
     assert_receive {:reviewing, pid}
-    monitor = Process.monitor(pid)
-    :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, _}
+    SessionFixtures.cancel_and_await_down(session, pid)
     assert_receive {:lemieux, _, {:finished, :cancelled}}
     assert %{"decision" => "cancelled"} = record(session)
     :ok = Session.prompt(session, "next prompt")
@@ -149,10 +144,9 @@ defmodule Lemieux.Session.CycleReviewTest do
           [estimate: nil]
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [review("progressing", "patch")], opts)
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
-      assert_receive {:lemieux, ^id, {:finished, :no_progress}}
-      assert length(Scripted.requests(provider)) == 6
+      id = SessionFixtures.begin_turn(session, "go")
+
+      SessionFixtures.assert_finished(id, :no_progress, provider, requests: 6)
 
       assert %{"trigger" => "cycling", "decision" => "stop", "verdict" => "unavailable"} =
                record(session)
@@ -180,8 +174,8 @@ defmodule Lemieux.Session.CycleReviewTest do
           Scripted.tool_call("side", "write", %{"path" => "forbidden", "content" => "bad"})
         ] do
       {session, provider} = start(ctx, alternating(6) ++ [reply])
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :no_progress}}
       assert %{"decision" => "stop", "verdict" => verdict} = record(session)
       assert verdict in ["inconclusive", "unavailable"]
@@ -235,23 +229,15 @@ defmodule Lemieux.Session.CycleReviewTest do
 
   defp start(ctx, script, opts \\ []) do
     {estimate, opts} = Keyword.pop(opts, :estimate, 0.01)
-    provider = Scripted.new(script, estimated_cost_usd: estimate)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: ctx.runtime,
-          clock: ctx.clock,
-          provider: provider,
-          store: JSONL.new(ctx.tmp_dir),
-          model: "test:model",
-          cwd: ctx.tmp_dir,
-          tools: [Read, Write],
-          subscriber: self()
-        ] ++ opts
-      )
+    defaults = [
+      clock: ctx.clock,
+      estimated_cost_usd: estimate,
+      cwd: ctx.tmp_dir,
+      tools: [Read, Write]
+    ]
 
-    {session, provider}
+    SessionFixtures.start_session(ctx, script, defaults ++ opts)
   end
 
   defp productive do

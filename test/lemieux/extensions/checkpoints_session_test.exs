@@ -10,8 +10,8 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -19,19 +19,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
     LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n", "notes.txt" => "notes\n"})
   end
 
-  setup %{tmp_dir: tmp_dir} = ctx do
-    runtime = :"lemieux_checkpoints_session_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    work = LemieuxTest.GitFixture.checkout(ctx, "work")
-
-    %{
-      runtime: runtime,
-      store: JSONL.new(Path.join(tmp_dir, "sessions")),
-      checkpoints: Path.join(tmp_dir, "checkpoints"),
-      work: work
-    }
-  end
+  setup {LemieuxTest.CheckpointFixtures, :repository}
 
   defp start(context, script) do
     {:ok, harness} =
@@ -39,13 +27,8 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
         {Checkpoints, dir: context.checkpoints, git: true}
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: Scripted.new(script),
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
+    {session, _provider} =
+      SessionFixtures.start_session(context, script,
         harness: harness,
         cwd: context.work
       )
@@ -62,8 +45,7 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
     assert_receive {:lemieux, ^id, {:tool_call, %{id: ^call}}}
     assert_receive {:lemieux, ^id, {:tool_delta, %{call_id: ^call, text: "x"}}}
     assert read(context, "tracked.txt") == {:ok, expected}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
   end
 
   # The verifier's terminal repro: a turn that wrote a wanted file, then a turn
@@ -81,8 +63,8 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
         Scripted.tool_call("t2", "bash", %{"command" => command})
       ])
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "write hello")
+    id = SessionFixtures.begin_turn(session, "write hello")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     :ok = Session.prompt(session, "clean up")
@@ -110,8 +92,8 @@ defmodule Lemieux.Extensions.CheckpointsSessionTest do
         Scripted.complete("listed")
       ])
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "go")
+    id = SessionFixtures.begin_turn(session, "go")
+
     interrupt_after_write(context, session, "t1", "by the command\n")
 
     # Apply the person's edit only after the cancelled command has its

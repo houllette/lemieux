@@ -89,18 +89,14 @@ defmodule Lemieux.Tool.Descriptor do
   def new(%__MODULE__{} = descriptor, opts) when opts == [] or opts == %{}, do: descriptor
 
   def new(%__MODULE__{} = descriptor, opts) when is_list(opts) or is_map(opts) do
-    metadata =
-      descriptor
-      |> to_map()
-      |> Map.take(~w(identity origin interface effects policy runtime lifecycle))
-
-    new(descriptor.executor, deep_merge(metadata, normalize(opts)))
+    metadata = Tool.metadata(descriptor)
+    new(descriptor.executor, deep_merge(metadata, Tool.normalize_options(opts)))
   end
 
   def new(executor, opts) when is_list(opts) or is_map(opts) do
     name = Tool.name(executor)
-    metadata = executor |> Tool.metadata() |> normalize()
-    overrides = normalize(opts)
+    metadata = executor |> Tool.metadata() |> Tool.normalize_options()
+    overrides = Tool.normalize_options(opts)
     origin = default_origin(executor)
     namespace = default_namespace(origin)
 
@@ -181,7 +177,7 @@ defmodule Lemieux.Tool.Descriptor do
          %{"description" => description, "input_schema" => %{"type" => "object"}} <-
            descriptor.interface,
          true <- nonempty?(description),
-         true <- json_safe?(snapshot),
+         true <- Tool.json_shape?(snapshot),
          true <- valid_runtime?(descriptor.runtime) do
       :ok
     else
@@ -382,20 +378,6 @@ defmodule Lemieux.Tool.Descriptor do
 
   defp canonical(namespace, name), do: namespace <> "/" <> name
 
-  defp normalize(value) when is_list(value) do
-    if Keyword.keyword?(value),
-      do: value |> Map.new() |> normalize(),
-      else: Enum.map(value, &normalize/1)
-  end
-
-  defp normalize(value) when is_map(value) do
-    Map.new(value, fn {key, nested} -> {to_string(key), normalize(nested)} end)
-  end
-
-  defp normalize(value) when is_boolean(value) or is_nil(value), do: value
-  defp normalize(value) when is_atom(value), do: Atom.to_string(value)
-  defp normalize(value), do: value
-
   defp deep_merge(left, right) when is_map(left) and is_map(right) do
     Map.merge(left, right, fn _key, left_value, right_value ->
       if is_map(left_value) and is_map(right_value),
@@ -408,18 +390,6 @@ defmodule Lemieux.Tool.Descriptor do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   defp nonempty?(value), do: is_binary(value) and value != ""
-
-  defp json_safe?(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: true
-
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value) do
-    Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
-  end
-
-  defp json_safe?(_value), do: false
 
   defp digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 end

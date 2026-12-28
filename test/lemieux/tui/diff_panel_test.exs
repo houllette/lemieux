@@ -6,29 +6,17 @@ defmodule Lemieux.TUI.DiffPanelTest do
   alias Lemieux.Conversation.Command.Diff
   alias Lemieux.TUI
   alias Lemieux.TUI.DiffPanel
+  alias LemieuxTest.GitFixture
+
   @moduletag :tmp_dir
-
-  defp git!(dir, args) do
-    {output, status} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
-    assert status == 0, output
+  setup_all do
+    GitFixture.seed(%{"lib/a.ex" => "before\n"})
   end
 
-  defp repository(dir) do
-    git!(dir, ["init", "-q"])
-    git!(dir, ["config", "user.email", "test@example.com"])
-    git!(dir, ["config", "user.name", "Test"])
-    File.mkdir_p!(Path.join(dir, "lib"))
-    File.write!(Path.join(dir, "lib/a.ex"), "before\n")
-    git!(dir, ["add", "."])
-    git!(dir, ["commit", "-qm", "initial"])
-    dir
-  end
-
-  test "status retains rename pairs and unusual filenames; previews use literal root paths", %{
-    tmp_dir: dir
-  } do
-    repository(dir)
-    git!(dir, ["mv", "lib/a.ex", "lib/b.ex"])
+  test "status retains rename pairs and unusual filenames; previews use literal root paths",
+       ctx do
+    dir = GitFixture.checkout(ctx, "repo")
+    GitFixture.git(dir, ["mv", "lib/a.ex", "lib/b.ex"])
     File.write!(Path.join(dir, "lib/b.ex"), "before\nafter\n")
     strange = ":(glob)'$()\nnew.txt"
     File.write!(Path.join(dir, strange), "fresh\n")
@@ -45,10 +33,8 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert {:error, _reason} = Diff.preview(environment, dir, %{path: "../outside", status: "??"})
   end
 
-  test "the command opens a navigable tree, preserves the draft, and rejects late replies", %{
-    tmp_dir: dir
-  } do
-    repository(dir)
+  test "the command opens a navigable tree, preserves the draft, and rejects late replies", ctx do
+    dir = GitFixture.checkout(ctx, "repo")
     File.write!(Path.join(dir, "lib/a.ex"), "after\n")
     tasks = start_supervised!({Task.Supervisor, []})
 
@@ -63,7 +49,7 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert state.modal.tree.options.walk == false
     refute Enum.any?(state.lines, &match?({:you, "/diff"}, &1))
     assert screen(state) =~ "a.ex"
-    state = type(state, "") |> press("enter")
+    state = press(state, "enter")
     assert state.modal.view == :preview
     pending = state.modal.pending
     assert_receive {:diff_preview, ^pending, {:ok, patch}} = preview
@@ -72,20 +58,24 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert screen(state) =~ "+after"
     state = press(state, "tab")
     assert state.modal.view == :tree
-    state = press(state, "q") |> type("my draft")
+    state = press(state, "q") |> type("my draft") |> DiffPanel.open()
+    token = state.modal.token
+    assert_receive {:diff_files, ^token, {:ok, _}} = reopened
+    assert {:noreply, state} = TUI.handle_info(reopened, state)
+    assert typed(state) == "my draft"
+    state = state |> press("down") |> press("q")
+    assert state.modal == nil
     assert typed(state) == "my draft"
     assert DiffPanel.answer(state, reply) == state
     assert DiffPanel.answer(state, preview) == state
   end
 
-  test "narrow and short panels stay inside the terminal; resize adjusts tree scrolling", %{
-    tmp_dir: dir
-  } do
-    repository(dir)
+  test "narrow and short panels stay inside the terminal; resize adjusts tree scrolling" do
     files = for i <- 1..40, do: %{path: "lib/測試#{i}.ex", status: " M"}
-    {state, token} = waiting(cwd: dir)
+    {state, token} = waiting()
 
     state = DiffPanel.answer(state, {:diff_files, token, {:ok, %{files: files, omitted: 3}}})
+    assert state.modal.notice == "40 files · 3 omitted"
     assert {:noreply, fallback} = DiffPanel.key(key("down"), put_in(state.modal.tree, nil))
     assert fallback.modal.selected == Enum.at(fallback.modal.files, 1).tree_path
 
@@ -158,8 +148,8 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert failure.modal.preview == [{:lmx, "deleted"}]
   end
 
-  defp waiting(opts \\ []) do
-    state = tui(opts)
+  defp waiting do
+    state = tui()
     token = make_ref()
 
     modal = %{
@@ -170,7 +160,6 @@ defmodule Lemieux.TUI.DiffPanelTest do
       loading?: true,
       tree: nil,
       selected: nil,
-      omitted: 0,
       view: :tree,
       preview: [],
       pending: nil,

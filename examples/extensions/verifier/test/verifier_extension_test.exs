@@ -6,6 +6,7 @@ defmodule VerifierExtensionTest do
 
   @moduletag :tmp_dir
 
+  @ledger_prompt "Render every amount with two decimals."
   @fixtures Path.expand("fixtures", __DIR__)
   @receipt_fix """
   #!/bin/sh
@@ -21,8 +22,7 @@ defmodule VerifierExtensionTest do
   """
 
   setup %{tmp_dir: tmp_dir} do
-    {:ok, log} = Elixir.Agent.start_link(fn -> [] end)
-    %{log: log, sessions: Path.join(tmp_dir, "sessions")}
+    %{sessions: Path.join(tmp_dir, "sessions")}
   end
 
   defp workspace(tmp_dir, fixture) do
@@ -31,25 +31,29 @@ defmodule VerifierExtensionTest do
     cwd
   end
 
-  defp options(provider, context, extra \\ []) do
-    Keyword.merge(
-      [
-        provider: provider,
-        model: "test:model",
-        supervisor: :"verifier_example_#{System.unique_integer([:positive])}",
-        sessions_dir: context.sessions,
-        session_options: [max_turns: 4],
-        verify_timeout_ms: 5_000
-      ],
-      extra
-    )
+  defp run(provider, context, cwd, prompt \\ @ledger_prompt, extra \\ []) do
+    input = %{prompt: prompt, cwd: cwd, timeout_ms: 30_000}
+
+    opts =
+      Keyword.merge(
+        [
+          provider: provider,
+          model: "test:model",
+          supervisor: :"verifier_example_#{System.unique_integer([:positive])}",
+          sessions_dir: context.sessions,
+          session_options: [max_turns: 4],
+          verify_timeout_ms: 5_000
+        ],
+        extra
+      )
+
+    Agent.run(VerifierExtension, input, opts)
   end
 
   defp usage, do: %{"input_tokens" => 10, "output_tokens" => 3}
 
-  # A session's `write` replaces only a file it has read (see
-  # `Lemieux.Tool.FileState`), so each scripted fix reads its file first, as a
-  # model would.
+  # Each fresh session needs to read its existing fixture first so
+  # Lemieux.Tool.FileState has a fingerprint for the replacement.
   defp read(id, path), do: Scripted.tool_call(id, "read", %{"path" => path}, usage: usage())
 
   defp write(id, path, content),
@@ -57,18 +61,9 @@ defmodule VerifierExtensionTest do
 
   defp done(text), do: Scripted.complete(text, usage: usage())
 
-  # Records the prompt a session was opened with, then behaves like `turn`.
-  defp recording(log, turn) do
-    fn request ->
-      prompt =
-        request.entries
-        |> Enum.filter(&(&1.type == :user))
-        |> Enum.map(& &1.payload["text"])
-        |> List.first()
-
-      Elixir.Agent.update(log, &[prompt | &1])
-      turn
-    end
+  defp prompt(request) do
+    assert [%{payload: %{"text" => text}}] = Enum.filter(request.entries, &(&1.type == :user))
+    text
   end
 
   test "a wrong second call site fails the project's own check and is fixed on retry",
@@ -80,13 +75,12 @@ defmodule VerifierExtensionTest do
         read("r1", "bin/receipt.sh"),
         write("w1", "bin/receipt.sh", @receipt_fix),
         done("Fixed the receipt renderer."),
-        recording(context.log, read("r2", "bin/summary.sh")),
+        read("r2", "bin/summary.sh"),
         write("w2", "bin/summary.sh", @summary_fix),
         done("Fixed the summary renderer too.")
       ])
 
-    input = %{prompt: "Render every amount with two decimals.", cwd: cwd, timeout_ms: 30_000}
-    assert {:ok, observation} = Agent.run(VerifierExtension, input, options(provider, context))
+    assert {:ok, observation} = run(provider, context, cwd)
 
     assert %{
              "command" => "sh tests/run.sh",
@@ -113,7 +107,20 @@ defmodule VerifierExtensionTest do
     assert observation["session_id"] == retry_id
     assert [%{"role" => "task"}, %{"role" => "retry"}] = observation["sessions"]
     assert Enum.all?(observation["sessions"], &(not Map.has_key?(&1, "transcript")))
-    assert length(observation["transcript"]) > 4
+
+    steps =
+      for entry <- observation["transcript"], entry["type"] in ["session", "tool_result"] do
+        {entry["type"], entry["payload"]["call_id"]}
+      end
+
+    assert steps == [
+             {"session", nil},
+             {"tool_result", "r1"},
+             {"tool_result", "w1"},
+             {"session", nil},
+             {"tool_result", "r2"},
+             {"tool_result", "w2"}
+           ]
 
     # Usage covers both sessions: six scripted requests at ten tokens each.
     assert observation["usage"]["requests"] == 6
@@ -121,21 +128,15 @@ defmodule VerifierExtensionTest do
     assert observation["usage"]["direct"]["requests"] == 6
 
     # The retry was told what failed, and how, without being pointed at check.sh.
-    assert [retry_prompt] = Elixir.Agent.get(context.log, & &1)
+    assert [first, _, _, retry, _, _] = Scripted.requests(provider)
+    assert prompt(first) == @ledger_prompt
+    retry_prompt = prompt(retry)
     assert retry_prompt =~ "Render every amount with two decimals."
     assert retry_prompt =~ "sh tests/run.sh"
     assert retry_prompt =~ "exit status 1"
     assert retry_prompt =~ "FAIL bin/summary.sh"
     assert retry_prompt =~ "without editing the tests"
     refute retry_prompt =~ "check.sh"
-
-    # The task session ran the host's prompt unchanged.
-    assert [first_request | _rest] = Scripted.requests(provider)
-
-    assert [%{payload: %{"text" => task_prompt}}] =
-             Enum.filter(first_request.entries, &(&1.type == :user))
-
-    assert task_prompt == input.prompt
 
     refute Enum.any?(observation["verification"]["runs"], &(&1["command"] =~ "check.sh"))
     assert File.read!(Path.join(cwd, "bin/summary.sh")) == @summary_fix
@@ -172,8 +173,7 @@ defmodule VerifierExtensionTest do
         done("Both renderers print two decimals.")
       ])
 
-    input = %{prompt: "Render every amount with two decimals.", cwd: cwd, timeout_ms: 30_000}
-    assert {:ok, observation} = Agent.run(VerifierExtension, input, options(provider, context))
+    assert {:ok, observation} = run(provider, context, cwd)
 
     assert %{"first_status" => "passed", "retry?" => false, "final_status" => "passed"} =
              observation["verification"]
@@ -198,13 +198,8 @@ defmodule VerifierExtensionTest do
         done("Changed mode=broken to mode=fixed.")
       ])
 
-    input = %{
-      prompt: "Change mode=broken to mode=fixed in app.conf.",
-      cwd: cwd,
-      timeout_ms: 30_000
-    }
-
-    assert {:ok, observation} = Agent.run(VerifierExtension, input, options(provider, context))
+    assert {:ok, observation} =
+             run(provider, context, cwd, "Change mode=broken to mode=fixed in app.conf.")
 
     assert observation["verification"] == %{
              "command" => nil,
@@ -223,15 +218,10 @@ defmodule VerifierExtensionTest do
   test "an explicit verify_command replaces discovery", context do
     cwd = workspace(context.tmp_dir, "bare")
     provider = Scripted.new([done("Nothing to do.")])
-    input = %{prompt: "Look around.", cwd: cwd, timeout_ms: 30_000}
 
     assert {:ok, observation} =
-             Agent.run(
-               VerifierExtension,
-               input,
-               options(provider, context,
-                 verify_command: "test \"$(cat app.conf)\" = mode=broken"
-               )
+             run(provider, context, cwd, "Look around.",
+               verify_command: "test \"$(cat app.conf)\" = mode=broken"
              )
 
     assert %{
@@ -244,16 +234,11 @@ defmodule VerifierExtensionTest do
 
   test "a check that outruns its deadline is killed, retried once and bounded", context do
     cwd = workspace(context.tmp_dir, "slow")
-    provider = Scripted.new([done("Done."), recording(context.log, done("Still done."))])
-    input = %{prompt: "Make the suite pass.", cwd: cwd, timeout_ms: 30_000}
+    provider = Scripted.new([done("Done."), done("Still done.")])
     started = System.monotonic_time(:millisecond)
 
     assert {:ok, observation} =
-             Agent.run(
-               VerifierExtension,
-               input,
-               options(provider, context, verify_timeout_ms: 200)
-             )
+             run(provider, context, cwd, "Make the suite pass.", verify_timeout_ms: 200)
 
     assert System.monotonic_time(:millisecond) - started < 5_000
 
@@ -263,7 +248,8 @@ defmodule VerifierExtensionTest do
     assert [%{"status" => "timed_out", "exit_status" => nil}, %{"status" => "timed_out"}] =
              observation["verification"]["runs"]
 
-    assert [retry_prompt] = Elixir.Agent.get(context.log, & &1)
+    assert [_first, retry] = Scripted.requests(provider)
+    retry_prompt = prompt(retry)
     assert retry_prompt =~ "timed out after 200ms"
     assert observation["status"] == "completed"
     assert observation["answer"] == "Still done."
@@ -280,8 +266,7 @@ defmodule VerifierExtensionTest do
         done("Made the suite pass.")
       ])
 
-    input = %{prompt: "Render every amount with two decimals.", cwd: cwd, timeout_ms: 30_000}
-    assert {:ok, observation} = Agent.run(VerifierExtension, input, options(provider, context))
+    assert {:ok, observation} = run(provider, context, cwd)
 
     assert %{"final_status" => "passed", "retry_changed_tests" => ["tests/run.sh"]} =
              observation["verification"]
@@ -290,10 +275,9 @@ defmodule VerifierExtensionTest do
   test "a session that does not complete still gets its check and reports failure", context do
     cwd = workspace(context.tmp_dir, "ledger")
     provider = Scripted.new([])
-    input = %{prompt: "Render every amount with two decimals.", cwd: cwd, timeout_ms: 30_000}
 
     assert {:error, :agent_failed, observation} =
-             Agent.run(VerifierExtension, input, options(provider, context))
+             run(provider, context, cwd)
 
     assert observation["status"] == "failed"
 
@@ -303,11 +287,12 @@ defmodule VerifierExtensionTest do
     assert length(observation["session_ids"]) == 2
   end
 
-  test "the observation is JSON and carries no atoms from the pipeline", context do
+  test "a completed retry with a failing check survives a JSON round trip", context do
     cwd = workspace(context.tmp_dir, "ledger")
     provider = Scripted.new([done("Skipped."), done("Skipped again.")])
-    input = %{prompt: "Render every amount with two decimals.", cwd: cwd, timeout_ms: 30_000}
-    assert {:ok, observation} = Agent.run(VerifierExtension, input, options(provider, context))
-    assert is_binary(JSON.encode!(observation))
+    assert {:ok, observation} = run(provider, context, cwd)
+    assert observation["status"] == "completed"
+    assert %{"retry?" => true, "final_status" => "failed"} = observation["verification"]
+    assert JSON.decode!(JSON.encode!(observation)) == observation
   end
 end

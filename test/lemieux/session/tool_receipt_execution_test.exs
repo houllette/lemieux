@@ -4,7 +4,7 @@ defmodule Lemieux.Session.ToolReceiptExecutionTest do
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  setup {LemieuxTest.SessionFixtures, :runtime}
   alias Lemieux.Tool.Receipt
 
   @moduletag :tmp_dir
@@ -27,22 +27,15 @@ defmodule Lemieux.Session.ToolReceiptExecutionTest do
     @tag ending: ending
     test "a receipt from a #{ending} execution cannot attach to a reused call ID", context do
       parent = self()
-      runtime = :"receipt_execution_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
       call = Scripted.tool_call("reused", "held", %{})
 
       first =
         if context.ending == :completed, do: [call, Scripted.complete("first")], else: [call]
 
-      provider = Scripted.new(first ++ [call, Scripted.complete("second")])
+      script = first ++ [call, Scripted.complete("second")]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: runtime,
-          provider: provider,
-          model: "test:model",
-          store: JSONL.new(context.tmp_dir),
-          subscriber: self(),
+      {session, _provider} =
+        LemieuxTest.SessionFixtures.start_session(context, script,
           tools: [Held],
           hooks: [
             before_tool_call: fn _call, tool_context ->
@@ -52,8 +45,8 @@ defmodule Lemieux.Session.ToolReceiptExecutionTest do
           ]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "first")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "first")
+
       assert_receive {:running, first_worker, first_context}
       first_monitor = Process.monitor(first_worker)
 

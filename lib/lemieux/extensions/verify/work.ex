@@ -76,7 +76,6 @@ defmodule Lemieux.Extensions.Verify.Work do
     state = %{
       id: id,
       owner_id: context.session_id,
-      session: context.session,
       session_ref: Process.monitor(context.session),
       owner_ref: Process.monitor(opts[:owner]),
       supervisor: context.supervisor,

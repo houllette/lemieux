@@ -4,9 +4,9 @@ defmodule Lemieux.WebSearchSessionTest do
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.WebSearch
   alias Lemieux.WebSearch.Result
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -23,36 +23,14 @@ defmodule Lemieux.WebSearchSessionTest do
     end
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    supervisor = :"lemieux_web_search_session_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-
-    %{supervisor: supervisor, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "refuses a paid search before it can cross the session cost cap", context do
-    search = search_tool(self())
-
-    provider =
-      Scripted.new(
-        [
-          [
-            {:usage, %{"input_tokens" => 5, "output_tokens" => 1, "cost_usd" => 0.001}},
-            {:tool_call, call("search-1")},
-            {:done, :tool_calls}
-          ],
-          [{:done, :stop}]
-        ],
-        estimated_cost_usd: 0.001
-      )
-
-    {:ok, session} = start_session(context, provider, search, 0.004)
+    {session, provider} = start_search(context, 0.001, 0.004)
     :ok = Session.prompt(session, "search")
 
-    # Two provider round trips and a refused tool call in between, so this
-    # waits on a whole turn rather than on one event. The suite-wide default
-    # is sized for a single hop and this occasionally lost against it.
-    assert_receive {:lemieux, _, {:finished, :stop}}, 5_000
+    SessionFixtures.await_stop(session)
+    assert length(Scripted.requests(provider)) == 2
     refute_received {:searched, _query}
 
     result =
@@ -67,22 +45,7 @@ defmodule Lemieux.WebSearchSessionTest do
 
   test "persists search cost, includes it in spend and gates the following model request",
        context do
-    search = search_tool(self())
-
-    provider =
-      Scripted.new(
-        [
-          [
-            {:usage, %{"input_tokens" => 5, "output_tokens" => 1, "cost_usd" => 0.001}},
-            {:tool_call, call("search-1")},
-            {:done, :tool_calls}
-          ],
-          [{:done, :stop}]
-        ],
-        estimated_cost_usd: 0.002
-      )
-
-    {:ok, session} = start_session(context, provider, search, 0.007)
+    {session, provider} = start_search(context, 0.002, 0.007)
     :ok = Session.prompt(session, "search")
 
     assert_receive {:searched, "current Elixir docs"}
@@ -110,19 +73,22 @@ defmodule Lemieux.WebSearchSessionTest do
     )
   end
 
-  defp call(id) do
-    %{id: id, name: "web_search", arguments: %{"query" => "current Elixir docs"}}
-  end
+  defp start_search(context, estimate, cap) do
+    call = %{id: "search-1", name: "web_search", arguments: %{"query" => "current Elixir docs"}}
 
-  defp start_session(context, provider, search, max_cost_usd) do
-    Lemieux.start_session(
-      supervisor: context.supervisor,
-      provider: provider,
-      store: context.store,
-      model: "test:model",
-      subscriber: self(),
-      tools: [search],
-      max_cost_usd: max_cost_usd
+    script = [
+      [
+        {:usage, %{"input_tokens" => 5, "output_tokens" => 1, "cost_usd" => 0.001}},
+        {:tool_call, call},
+        {:done, :tool_calls}
+      ],
+      [{:done, :stop}]
+    ]
+
+    SessionFixtures.start_session(context, script,
+      tools: [search_tool(self())],
+      estimated_cost_usd: estimate,
+      max_cost_usd: cap
     )
   end
 end

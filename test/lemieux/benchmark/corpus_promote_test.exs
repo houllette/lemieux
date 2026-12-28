@@ -13,17 +13,18 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
   alias Lemieux.Feedback.CaseDraft
   alias Lemieux.Feedback.Store, as: FeedbackStore
   alias Lemieux.Feedback.Store.JSONL, as: FeedbackJSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    source = Path.join(tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = Paths.directory!(tmp_dir, "source")
+
     File.write!(Path.join(source, "value.txt"), "broken\n")
     File.write!(Path.join(source, "check.sh"), "#!/bin/sh\ntest \"$(cat value.txt)\" = fixed\n")
 
-    manifest_dir = Path.join(tmp_dir, "corpus")
-    File.mkdir_p!(manifest_dir)
+    manifest_dir = Paths.directory!(tmp_dir, "corpus")
+
     manifest = Path.join(manifest_dir, "manifest.json")
 
     File.write!(
@@ -98,11 +99,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     reference = reference(ctx)
 
     assert {:ok, _id} =
-             Promote.promote(ctx.draft_dir, ctx.manifest,
-               cluster_id: "value-repair",
-               allowed_changed_paths: ["value.txt"],
-               reference_dir: reference
-             )
+             promote_reference(ctx, reference)
 
     assert {:ok, manifest} = Manifest.read(ctx.manifest)
     review = List.last(manifest.tasks).metadata["verification_review"]
@@ -179,11 +176,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     reference = reference(ctx, "still broken\n")
 
     assert {:error, {:verification_not_demonstrated, review}} =
-             Promote.promote(ctx.draft_dir, ctx.manifest,
-               cluster_id: "value-repair",
-               allowed_changed_paths: ["value.txt"],
-               reference_dir: reference
-             )
+             promote_reference(ctx, reference)
 
     assert review["controls"]["reference"]["exit_status"] == 1
     refute File.exists?(Path.join(ctx.manifest_dir, "repos"))
@@ -196,11 +189,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     File.write!(Path.join(reference, "check.sh"), "exit 0\n")
 
     assert {:error, {:reference_changed_unapproved_paths, ["check.sh"]}} =
-             Promote.promote(ctx.draft_dir, ctx.manifest,
-               cluster_id: "value-repair",
-               allowed_changed_paths: ["value.txt"],
-               reference_dir: reference
-             )
+             promote_reference(ctx, reference)
 
     refute File.exists?(Path.join(ctx.manifest_dir, "repos"))
   end
@@ -223,8 +212,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     reference = reference(ctx)
 
     for root <- [ctx.draft.task.cwd, reference] do
-      deps = Path.join(root, "deps")
-      File.mkdir!(deps)
+      deps = Paths.new_directory!(root, "deps")
       File.write!(Path.join(deps, "local.txt"), root)
     end
 
@@ -237,11 +225,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
              Review.review(task, reference, allowed_changed_paths: ["value.txt"])
 
     assert {:ok, id} =
-             Promote.promote(ctx.draft_dir, ctx.manifest,
-               cluster_id: "value-repair",
-               allowed_changed_paths: ["value.txt"],
-               reference_dir: reference
-             )
+             promote_reference(ctx, reference)
 
     refute File.exists?(Path.join([ctx.manifest_dir, "repos", id, "deps"]))
   end
@@ -279,11 +263,7 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     File.write!(Path.join([ctx.draft_dir, "fixture", "value.txt"]), "a different failure\n")
 
     assert {:error, :draft_fixture_changed} =
-             Promote.promote(ctx.draft_dir, ctx.manifest,
-               cluster_id: "value-repair",
-               allowed_changed_paths: ["value.txt"],
-               reference_dir: reference(ctx)
-             )
+             promote_reference(ctx, reference(ctx))
   end
 
   test "the CLI can review without promotion and reruns controls when promoting", ctx do
@@ -482,52 +462,31 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     :ok = FeedbackStore.append(store, mined)
     output_dir = Path.join(tmp_dir, "review drafts")
 
+    args = [
+      "draft-case",
+      mined.id,
+      "--source",
+      ctx.source,
+      "--output",
+      output_dir,
+      "--prompt",
+      "Fix it.",
+      "--verifier",
+      "sh check.sh",
+      "--feedback-dir",
+      feedback_dir
+    ]
+
     stderr =
       capture_io(:stderr, fn ->
-        assert {:error, 1} =
-                 Lemieux.CLI.Feedback.run(
-                   [
-                     "draft-case",
-                     mined.id,
-                     "--source",
-                     ctx.source,
-                     "--output",
-                     output_dir,
-                     "--prompt",
-                     "Fix it.",
-                     "--verifier",
-                     "sh check.sh",
-                     "--feedback-dir",
-                     feedback_dir
-                   ],
-                   []
-                 )
+        assert {:error, 1} = Lemieux.CLI.Feedback.run(args, [])
       end)
 
     assert stderr =~ "pass --class mechanical"
 
     output =
       capture_io(fn ->
-        assert :ok =
-                 Lemieux.CLI.Feedback.run(
-                   [
-                     "draft-case",
-                     mined.id,
-                     "--source",
-                     ctx.source,
-                     "--output",
-                     output_dir,
-                     "--prompt",
-                     "Fix it.",
-                     "--verifier",
-                     "sh check.sh",
-                     "--feedback-dir",
-                     feedback_dir,
-                     "--class",
-                     "mechanical"
-                   ],
-                   []
-                 )
+        assert :ok = Lemieux.CLI.Feedback.run(args ++ ["--class", "mechanical"], [])
       end)
 
     assert output =~ "drafted case"
@@ -651,5 +610,13 @@ defmodule Lemieux.Benchmark.CorpusPromoteTest do
     File.cp_r!(Path.join(ctx.draft_dir, "fixture"), reference)
     File.write!(Path.join(reference, "value.txt"), value)
     reference
+  end
+
+  defp promote_reference(ctx, reference) do
+    Promote.promote(ctx.draft_dir, ctx.manifest,
+      cluster_id: "value-repair",
+      allowed_changed_paths: ["value.txt"],
+      reference_dir: reference
+    )
   end
 end

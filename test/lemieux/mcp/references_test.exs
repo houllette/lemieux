@@ -10,7 +10,7 @@ defmodule Lemieux.MCP.ReferencesTest do
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -72,23 +72,11 @@ defmodule Lemieux.MCP.ReferencesTest do
       }
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_mcp_references_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {SessionFixtures, :runtime}
 
   defp start(context, script) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
+    {session, provider} =
+      SessionFixtures.start_session(context, script,
         tools: [],
         mcp_servers: [%{"name" => "library", "transport" => "library"}],
         mcp_transports: %{"library" => __MODULE__.Library}
@@ -101,9 +89,8 @@ defmodule Lemieux.MCP.ReferencesTest do
   end
 
   defp prompted_attachments(session, text) do
-    id = Session.id(session)
-    :ok = Session.prompt(session, text)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    SessionFixtures.begin_turn(session, text)
+    SessionFixtures.await_stop(session)
 
     [user] = for %{type: :user} = entry <- Session.snapshot(session).entries, do: entry
     Map.get(user.payload, "attachments", [])

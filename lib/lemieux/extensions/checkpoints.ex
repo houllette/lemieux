@@ -150,9 +150,7 @@ defmodule Lemieux.Extensions.Checkpoints do
     end
   end
 
-  # After every call, whatever the tool: the file tools' targets are recorded
-  # again, past the hooks that ran before this one; an MCP tool is noted as
-  # unrecorded. Feedback is never returned — this observes.
+  # Re-record after earlier hooks so undo sees formatter changes.
   defp after_call(state) do
     fn call, _result, context ->
       _ = observe(call, context, state)

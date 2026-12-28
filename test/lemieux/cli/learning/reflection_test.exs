@@ -57,16 +57,30 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
     assert {:ok, ^lesson} = lesson |> Lesson.encode!() |> Lesson.decode()
     assert {:ok, evidence, []} = Evidence.materialize([lesson], 2_097_152, 1_048_576)
     [artifact] = evidence[lesson.id <> ".json"]["artifacts"]
-    refute artifact["truncated"]
+    assert artifact["truncated"] == false
     assert artifact["content"] == prepared
     assert {:ok, ^record} = SharedTuples.expand(artifact["content"])
+  end
+
+  defp distillation(dir) do
+    [
+      model: "test:model",
+      effort: "default",
+      cwd: dir,
+      supervisor: LemieuxTest.SessionFixtures.new_runtime(),
+      sessions_dir: Path.join(dir, "sessions")
+    ]
+  end
+
+  defp answers(texts) do
+    usage = %{"input_tokens" => 2, "output_tokens" => 2}
+    Scripted.new(Enum.map(texts, &Scripted.complete(&1, usage: usage)))
   end
 
   test "compaction cannot admit unknown source fields or unrepeated oversized text", %{
     tmp_dir: dir
   } do
-    supervisor = :"reflection_bound_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    opts = distillation(dir)
     text = String.duplicate("one complete public output ", 50_000)
 
     private = %{
@@ -91,14 +105,7 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
       provider = Scripted.new([Scripted.complete("must not dispatch")])
 
       assert {:error, :reflection_incomplete_or_invalid} =
-               Reflection.distill(record,
-                 model: "test:model",
-                 effort: "default",
-                 cwd: dir,
-                 supervisor: supervisor,
-                 sessions_dir: Path.join(dir, "sessions"),
-                 provider: provider
-               )
+               Reflection.distill(record, Keyword.put(opts, :provider, provider))
 
       assert Scripted.requests(provider) == []
     end
@@ -106,8 +113,7 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
 
   test "repeated complete public text fits the existing wire bound without losing source bytes",
        %{tmp_dir: dir} do
-    supervisor = :"reflection_compact_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    opts = distillation(dir)
     output = String.duplicate("complete public output with unicode λ\n", 400)
 
     entries =
@@ -138,30 +144,17 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
       "source_pointers" => [pointer]
     }
 
-    provider =
-      Scripted.new([
-        Scripted.complete(JSON.encode!(%{"lessons" => [hypothesis]}),
-          usage: %{"input_tokens" => 2, "output_tokens" => 2}
-        )
-      ])
+    provider = answers([JSON.encode!(%{"lessons" => [hypothesis]})])
 
     assert {:ok, [^hypothesis], _} =
-             Reflection.distill(record,
-               model: "test:model",
-               effort: "default",
-               cwd: dir,
-               supervisor: supervisor,
-               sessions_dir: Path.join(dir, "sessions"),
-               provider: provider
-             )
+             Reflection.distill(record, Keyword.put(opts, :provider, provider))
 
     assert length(Scripted.requests(provider)) == 1
   end
 
   test "a malformed citation receives one bounded repair and a second malformed answer refuses",
        %{tmp_dir: dir} do
-    supervisor = :"reflection_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    opts = distillation(dir)
 
     hypothesis = %{
       "kind" => "procedure",
@@ -191,38 +184,14 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
       }
     }
 
-    opts = [
-      model: "test:model",
-      effort: "default",
-      cwd: dir,
-      supervisor: supervisor,
-      sessions_dir: Path.join(dir, "sessions")
-    ]
-
-    provider =
-      Scripted.new(
-        Enum.map(
-          [bad, good],
-          &Scripted.complete(&1,
-            usage: %{"input_tokens" => 2, "output_tokens" => 2}
-          )
-        )
-      )
+    provider = answers([bad, good])
 
     assert {:ok, [^hypothesis], observation} =
              Reflection.distill(record, Keyword.put(opts, :provider, provider))
 
     assert length(observation["reflection_attempts"]) == 2
 
-    provider =
-      Scripted.new(
-        Enum.map(
-          [bad, bad, good],
-          &Scripted.complete(&1,
-            usage: %{"input_tokens" => 2, "output_tokens" => 2}
-          )
-        )
-      )
+    provider = answers([bad, bad, good])
 
     assert {:error, :reflection_incomplete_or_invalid} =
              Reflection.distill(record, Keyword.put(opts, :provider, provider))
@@ -366,7 +335,7 @@ defmodule Lemieux.CLI.Learning.ReflectionTest do
     assert artifact["truncated"]
     assert {:ok, expanded, []} = Evidence.materialize([lesson], 131_072, 65_536)
     [artifact] = expanded[lesson.id <> ".json"]["artifacts"]
-    refute artifact["truncated"]
+    assert artifact["truncated"] == false
 
     assert get_in(artifact, ["content", "original", "transcript", Access.at(0), "output"]) ==
              output

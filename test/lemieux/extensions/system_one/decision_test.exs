@@ -2,24 +2,13 @@ defmodule Lemieux.Extensions.SystemOne.DecisionTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Extensions.SystemOne.Decision
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias LemieuxTest.SystemOne, as: Test
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        model: "test:model",
-        store: JSONL.new(dir)
-      )
+    {_, session} = Test.session(dir)
 
     client = Test.client()
     on_exit(fn -> Test.close(client) end)
@@ -110,7 +99,7 @@ defmodule Lemieux.Extensions.SystemOne.DecisionTest do
     assert {:ok, %{value: %{"attempts" => 1} = value}} =
              Session.document(session, "systemone_inference")
 
-    refute value["pending"]
+    assert is_nil(value["pending"])
     assert length(Test.requests(client)) == 1
   end
 
@@ -133,14 +122,13 @@ defmodule Lemieux.Extensions.SystemOne.DecisionTest do
 
   test "a malformed checkpoint cannot start work or supply a cached score",
        %{client: client, opts: opts, ctx: ctx, session: session} do
-    {:ok, _} =
-      Session.put_document(session, "systemone_inference", 0, %{
-        "attempts" => -1,
-        "decisions" => []
-      })
-
     Test.stub(client, %{"hard" => {:noul, 0.92}})
+    assert {:ok, %{"hard" => 0.92}} = ask(ctx, opts)
+    assert {:ok, doc} = Session.document(session, "systemone_inference")
+    invalid = Map.put(doc.value, "attempts", -1)
+    assert {:ok, _} = Session.put_document(session, "systemone_inference", doc.revision, invalid)
     assert :skip = ask(ctx, opts)
-    assert Test.requests(client) == []
+    assert :skip = ask(ctx, opts, "new")
+    assert length(Test.requests(client)) == 1
   end
 end

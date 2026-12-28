@@ -189,8 +189,6 @@ defmodule LemieuxComputerUse.SystemOne do
     error in ArgumentError -> {:error, Exception.message(error)}
   end
 
-  # The options from before `provider:` existed, each named with where its
-  # value now goes.
   @removed_options [
     api_key: "the key is provider:'s api_key",
     model: "the model is provider:'s model, or the client's default"

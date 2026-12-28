@@ -85,9 +85,7 @@ defmodule Lemieux.Subagent.Task do
   def digest(%__MODULE__{} = task) do
     task
     |> to_map()
-    |> JSON.encode!()
-    |> then(&:crypto.hash(:sha256, &1))
-    |> Base.encode16(case: :lower)
+    |> Lemieux.Contract.digest()
   end
 
   @doc "Returns the complete, JSON-shaped brief supplied to the child."

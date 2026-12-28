@@ -24,7 +24,7 @@ defmodule Lemieux.RequestSnapshot do
   @doc "Builds the JSON-shaped payload persisted as a `:request` entry."
   @spec build(Request.t(), keyword()) :: map()
   def build(%Request{} = request, opts \\ []) do
-    tools = Enum.map(request.tools, &model_descriptor/1)
+    tools = Enum.map(request.tools, &Request.model_descriptor/1)
     catalog = catalog(request, tools, opts)
 
     payload = %{
@@ -48,7 +48,7 @@ defmodule Lemieux.RequestSnapshot do
       "params" => safe_params(request.params),
       "output_schema" => json(request.output_schema),
       "lemieux_version" => Lemieux.version(),
-      "req_llm_version" => dependency_version(:req_llm),
+      "req_llm_version" => Lemieux.req_llm_version(),
       "harness_snapshot_id" => Keyword.get(opts, :harness_snapshot_id),
       "harness_snapshot_sha256" => Keyword.get(opts, :harness_snapshot_sha256)
     }
@@ -179,14 +179,6 @@ defmodule Lemieux.RequestSnapshot do
 
   def verify(_payload), do: {:error, :missing_digest}
 
-  defp model_descriptor(tool) do
-    %{
-      "name" => Tool.name(tool),
-      "description" => Tool.description(tool),
-      "schema" => Tool.schema(tool)
-    }
-  end
-
   defp catalog(request, model_tools, opts) do
     serialized = JSON.encode!(model_tools)
     descriptors = Descriptor.resolve(request.tools, opts[:tool_projection])
@@ -245,16 +237,7 @@ defmodule Lemieux.RequestSnapshot do
   end
 
   defp merge_catalog(catalog, request_tools) do
-    (catalog ++ request_tools)
-    |> Enum.reduce({MapSet.new(), []}, fn tool, {seen, reversed} ->
-      name = Tool.name(tool)
-
-      if MapSet.member?(seen, name),
-        do: {seen, reversed},
-        else: {MapSet.put(seen, name), [tool | reversed]}
-    end)
-    |> elem(1)
-    |> Enum.reverse()
+    Enum.uniq_by(catalog ++ request_tools, &Tool.name/1)
   end
 
   defp token_measurement(counter, model, serialized) when is_function(counter, 2) do
@@ -266,8 +249,6 @@ defmodule Lemieux.RequestSnapshot do
       _unknown ->
         {nil, nil}
     end
-  rescue
-    _error -> {nil, nil}
   catch
     _kind, _reason -> {nil, nil}
   end
@@ -312,13 +293,6 @@ defmodule Lemieux.RequestSnapshot do
   defp json(value) when is_tuple(value), do: value |> Tuple.to_list() |> Enum.map(&json/1)
 
   defp json(_value), do: "[not serializable]"
-
-  defp dependency_version(app) do
-    case Application.spec(app, :vsn) do
-      nil -> "unknown"
-      version -> to_string(version)
-    end
-  end
 
   defp digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 end

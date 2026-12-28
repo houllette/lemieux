@@ -113,10 +113,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def blink(state, _tick), do: {:noreply, state}
 
-    # Shift-Tab steps the model picker's route tabs while the picker is open,
-    # the slash menu's tabs while that has them, and the permission mode
-    # otherwise; a host that bound it to something else keeps its binding
-    # everywhere but those menus.
+    # Only :forward and :cycle_mode let Shift-Tab cycle a menu, with
+    # model routes ahead of slash tabs. Other host actions always run.
     @doc false
     @spec cycle_tab_or_edit(ExRatatui.Event.Key.t(), TUI.t()) :: reply()
     def cycle_tab_or_edit(event, state) do
@@ -215,11 +213,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
        }}
     end
 
-    # Everything the key map did not claim is editing, and the widget does it.
-    # Keys are forwarded rather than interpreted, so the vocabulary is whatever
-    # the underlying editor supports rather than whatever this file remembered
-    # to list. A plain `c` is a letter somebody is typing, and a UI that quit
-    # on it would be unusable.
+    # See Keys for forwarding. Shift+Enter and AltGr need direct insertion.
     defp act(:forward, %ExRatatui.Event.Key{code: "enter"} = event, state) do
       if "shift" in event.modifiers do
         :ok = ExRatatui.textarea_insert_str(state.input, "\n")
@@ -302,9 +296,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def exit_expired(state, _token), do: {:noreply, state}
 
-    # Pasted text goes in whole. Where a modal owns the keyboard, it goes in
-    # only where the modal takes free text, and nowhere while a session is
-    # still starting.
+    # Question and MCP panels accept a paste only in free-text fields.
     @doc false
     @spec paste(event :: term(), TUI.t()) :: {:noreply, TUI.t()}
     # An empty paste is what several terminals send for a clipboard holding
@@ -368,8 +360,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: History.step(event, state, by)
 
     defp navigate_draft_or_history(%ExRatatui.Event.Key{modifiers: modifiers} = event, state, by) do
-      if "alt" in modifiers or
-           Layout.input_height(typed_value(state), Screen.panes(state).input.width) <= 3 do
+      if "alt" in modifiers or not multiline_draft?(state) do
         History.step(event, state, by)
       else
         before = ExRatatui.textarea_cursor(state.input)
@@ -401,12 +392,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: History.queue_draft(state)
     end
 
-    defp complete_without_menu(event, state), do: accept_followup(event, state)
-
     # Tab means "take what is being offered". With nothing in the box that is
     # the follow-up hint, which is the only thing on screen it could mean —
     # and with anything in the box Tab is a tab again.
-    defp accept_followup(event, state) do
+    defp complete_without_menu(event, state) do
       case Screen.followup(state) do
         nil ->
           edit(event, state)
@@ -431,9 +420,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    # A line ending in a backslash continues on the next one, as it does in a
-    # shell: the fallback for a terminal that sends Shift+Enter as a plain
-    # Enter, where the key table's `ctrl-j` is the other way to a newline.
+    # While idle, a trailing backslash continues the line when a terminal
+    # sends Shift+Enter as plain Enter. Ctrl-J also inserts a newline.
     defp continue_or_submit(%{conversation: %{busy?: true}} = state),
       do: Submission.submit(state)
 
@@ -577,6 +565,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # puts the next menu back on the default tab.
       command_tab = if command_prefix?(typed), do: state.command_tab, else: "Commands"
 
+      path =
+        if state.references.cwd || (state.session && !state.conversation.busy?),
+          do: CompletionSources.typed_path(typed)
+
       %{
         state
         | command_menu?: true,
@@ -585,21 +577,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
           command_tab: command_tab,
           history: History.browsing(state.history, nil)
       }
-      |> listed()
-      |> refreshed()
+      |> listed(path)
+      |> refreshed(path)
     end
 
     @doc false
     @spec typed_value(TUI.t()) :: String.t()
     def typed_value(state), do: ExRatatui.textarea_get_value(state.input)
 
-    defp refreshed(%TUI{session: nil} = state), do: state
-    defp refreshed(%TUI{conversation: %{busy?: true}} = state), do: state
+    defp refreshed(%TUI{session: nil} = state, _path), do: state
+    defp refreshed(%TUI{conversation: %{busy?: true}} = state, _path), do: state
 
-    defp refreshed(state) do
+    defp refreshed(state, path) do
       now = state.clock.()
 
-      if referencing?(state) and due?(state.references.refreshed_at, now) do
+      if match?({:reference, _}, path) and due?(state.references.refreshed_at, now) do
         app = self()
         session = state.session
 
@@ -611,11 +603,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp referencing?(state), do: match?({:reference, _path}, typed_path(typed_value(state)))
-
-    # Nobody asked for this one, so a session that went away between the
-    # keystroke and the task is not a crash report. The typed `/refresh` is a
-    # request and keeps the `GenServer.call` exit that says the session died.
+    # The session may disappear between the keystroke and the task.
+    # Automatic refresh maps call exits to :not_running and the screen
+    # ignores unsuccessful replies.
     defp attachments(session) do
       Session.refresh(session)
     catch
@@ -625,28 +615,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp due?(nil, _now), do: true
     defp due?(refreshed_at, now), do: now - refreshed_at >= @refresh_debounce_ms
 
-    # The one effect on the key path. It runs at most once per directory the
-    # reference moves through, not once per keystroke: typing further into a
-    # directory already listed matches the first clause and reads nothing.
+    # Async index results can arrive after the draft has changed.
     defp listed(%TUI{references: %{cwd: nil}} = state), do: state
+    defp listed(state), do: listed(state, CompletionSources.typed_path(typed_value(state)))
 
-    defp listed(state) do
-      case typed_path(typed_value(state)) do
-        {:reference, path} ->
-          state |> list_directory(CompletionSources.directory(path)) |> fuzzy(path)
+    defp listed(%TUI{references: %{cwd: nil}} = state, _path), do: state
 
-        {_kind, path} ->
-          list_directory(state, CompletionSources.directory(path))
+    defp listed(state, {:reference, path}),
+      do: state |> list_directory(CompletionSources.directory(path)) |> fuzzy(path)
 
-        nil ->
-          put_in(state.references.fuzzy, nil)
-      end
-    end
+    defp listed(state, _other), do: put_in(state.references.fuzzy, nil)
 
-    # A reference with something typed after the `@` searches every file,
-    # not just the directory named so far; see `Lemieux.TUI.FileIndex`. The
-    # matches are computed here, on the key, and kept for the menu, which is
-    # drawn at frame rate and must not rank twenty thousand paths per frame.
+    # Rank the bounded index on edits so rendering never has to rank
+    # twenty thousand paths per frame. A trailing slash asks for a directory.
     defp fuzzy(state, path) do
       case CompletionSources.fuzzy_query(path) do
         nil ->
@@ -686,7 +667,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       # The same re-reading `indexed/3` does, so a menu open over an `@` query
       # gains the resources the moment they arrive.
-      if state.references.cwd, do: listed(state), else: state
+      listed(state)
     end
 
     @doc false
@@ -702,9 +683,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
         | references: FileIndex.loaded(state.references, cwd, files, state.clock.())
       }
 
-      if state.references.cwd, do: listed(state), else: state
+      listed(state)
     end
 
+    # Avoid a synchronous read on each keystroke while the directory
+    # stays the same. Only the latest listing is cached.
     defp list_directory(%TUI{references: %{directory: directory}} = state, directory),
       do: state
 
@@ -720,12 +703,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{state | references: %{state.references | directory: directory, entries: entries}}
     end
 
-    # The tests build a state with `struct!/2` rather than through `new/1`, so
-    # the default belongs somewhere a struct literal reaches.
     defp environment(%TUI{references: %{environment: nil}}), do: Environment.local()
     defp environment(%TUI{references: %{environment: environment}}), do: environment
-
-    defp typed_path(value), do: CompletionSources.typed_path(value)
 
     # Query matching remains in this app, which owns the editor and session.
     # The bounded menu is a rendering adapter over those prepared choices.
@@ -791,7 +770,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         resume: state.resume,
         id: state.id,
         themes: Screen.themes(state),
-        tool_statuses: Choices.tool_statuses(state),
         command_policy: Choices.command_policy(state),
         accent_names: Appearance.accents()
       }
@@ -805,8 +783,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: []
     end
 
-    # The slash menu's tabs (`Lemieux.TUI.CompletionSources.command_tabs/2`)
-    # while the box holds a bare `/NAME` and nothing after it.
     defp command_tabs(%TUI{command_menu?: false}), do: nil
 
     defp command_tabs(state) do
@@ -832,13 +808,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # The tab under a click, if the click was on the tab row the completion
     # menu drew: the model picker's route, or the slash menu's source.
     @doc false
-    @spec tab_at(TUI.t(), ExRatatui.Event.Mouse.t()) ::
+    @spec tab_at(state :: TUI.t(), event :: ExRatatui.Event.Mouse.t(), widgets :: list() | nil) ::
             {:ok, :model_tab | :command_tab, String.t()} | nil
-    def tab_at(state, %ExRatatui.Event.Mouse{x: x, y: y}) do
-      state
-      |> Screen.panes()
-      |> then(&autocomplete(state, &1))
-      |> Enum.find_value(fn
+    def tab_at(state, %ExRatatui.Event.Mouse{x: x, y: y}, widgets \\ nil) do
+      Enum.find_value(widgets || autocomplete(state, Screen.panes(state)), fn
         {%Tabs{}, %Rect{} = area} when y == area.y and x >= area.x ->
           case {model_picker_tabs(state), command_tabs(state)} do
             {[_ | _] = tabs, _commands} ->

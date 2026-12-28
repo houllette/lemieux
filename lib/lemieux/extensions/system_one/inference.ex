@@ -280,7 +280,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
     if efforts != [] or
          (:evidence in opts[:features] and opts[:mode] in [:always, :batched, :shadow] and
             Evidence.candidates(request, user, active, context, opts[:mode]) != []) do
-      classify(user, active, context, opts, efforts) |> local_fallback(opts)
+      classify(user, active, context, opts) |> local_fallback(opts)
     else
       {:ok, @local}
     end
@@ -291,7 +291,7 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
 
   defp local_fallback(result, _), do: result
 
-  defp classify(user, active, context, opts, efforts) do
+  defp classify(user, active, context, opts) do
     results = Enum.filter(active, &(&1.type == :tool_result))
     errors = Enum.count(results, &(&1.payload["error"] == true))
     goal = %{"goal" => user.payload["text"]}
@@ -300,9 +300,6 @@ defmodule Lemieux.Extensions.SystemOne.Inference do
 
     case opts[:mode] do
       :deterministic ->
-        {:ok, @local}
-
-      :adaptive when efforts == [] ->
         {:ok, @local}
 
       :adaptive ->

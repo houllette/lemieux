@@ -1,12 +1,12 @@
 defmodule Lemieux.HooksTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SessionFixtures, only: [start_session: 3]
   alias Lemieux.Entry
   alias Lemieux.Hooks.Config
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -26,27 +26,12 @@ defmodule Lemieux.HooksTest do
     def run(_args, _context), do: {:error, "touch needs a path"}
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_hooks_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir), tmp_dir: tmp_dir}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp run(context, hooks, arguments \\ %{"path" => "a.txt"}) do
-    call = %{id: "t1", name: "touch", arguments: arguments}
-    provider = Scripted.new([[{:tool_call, call}, {:done, :tool_calls}], [{:done, :stop}]])
+    script = [Scripted.tool_call("t1", "touch", arguments), [{:done, :stop}]]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: context.runtime,
-        provider: provider,
-        store: context.store,
-        model: "test:model",
-        subscriber: self(),
-        tools: [Touch],
-        hooks: hooks
-      )
+    {session, provider} = start_session(context, script, tools: [Touch], hooks: hooks)
 
     :ok = Session.prompt(session, "go")
     assert_receive {:lemieux, _, {:finished, :stop}}, 10_000
@@ -167,84 +152,67 @@ defmodule Lemieux.HooksTest do
   end
 
   describe "command hooks" do
+    defp read_hooks(context, hooks) do
+      contents = JSON.encode!(%{"version" => 1, "hooks" => hooks})
+      path = LemieuxTest.Paths.file!(context.tmp_dir, "hooks.json", contents)
+      Config.read(path)
+    end
+
     test "a preToolUse command receives JSON and may deny the call", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "preToolUse" => [
+                   %{
+                     "matcher" => "touch",
+                     "hooks" => [
+                       %{
+                         "type" => "command",
+                         "command" =>
+                           "input=$(cat); " <>
+                             ~s(echo "$input" | grep -q '"tool_name":"touch"' || exit 1; ) <>
+                             "echo 'blocked by the repository hook' >&2; exit 2"
+                       }
+                     ]
+                   }
+                 ]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [
-              %{
-                "matcher" => "touch",
-                "hooks" => [
-                  %{
-                    "type" => "command",
-                    "command" =>
-                      "input=$(cat); " <>
-                        ~s(echo "$input" | grep -q '"tool_name":"touch"' || exit 1; ) <>
-                        "echo 'blocked by the repository hook' >&2; exit 2"
-                  }
-                ]
-              }
-            ]
-          }
-        })
-      )
-
-      assert {:ok, hooks} = Config.read(path)
       assert %Entry{payload: payload} = run(context, hooks)
       assert payload["error"] == true
       assert payload["output"] =~ "blocked by the repository hook"
     end
 
     test "a preToolUse command may rewrite tool input", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "preToolUse" => [
+                   %{
+                     "hooks" => [
+                       %{
+                         "type" => "command",
+                         "command" => "printf '%s' '{\"updated_input\":{\"path\":\"safe.txt\"}}'"
+                       }
+                     ]
+                   }
+                 ]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [
-              %{
-                "hooks" => [
-                  %{
-                    "type" => "command",
-                    "command" => "printf '%s' '{\"updated_input\":{\"path\":\"safe.txt\"}}'"
-                  }
-                ]
-              }
-            ]
-          }
-        })
-      )
-
-      assert {:ok, hooks} = Config.read(path)
       assert %Entry{payload: %{"output" => "touched safe.txt"}} = run(context, hooks)
     end
 
     test "a postToolUse command observes the result", context do
       observed = Path.join(context.tmp_dir, "observed.json")
-      config = Path.join(context.tmp_dir, "hooks.json")
 
-      File.write!(
-        config,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "postToolUse" => [
-              %{
-                "command" => "cat > #{LemieuxTest.Shell.quoted(observed)}",
-                "timeout" => 10_000
-              }
-            ]
-          }
-        })
-      )
+      assert {:ok, hooks} =
+               read_hooks(context, %{
+                 "postToolUse" => [
+                   %{
+                     "command" => "cat > #{LemieuxTest.Shell.quoted(observed)}",
+                     "timeout" => 10_000
+                   }
+                 ]
+               })
 
-      assert {:ok, hooks} = Config.read(config)
       run(context, hooks)
 
       assert %{
@@ -255,48 +223,35 @@ defmodule Lemieux.HooksTest do
     end
 
     test "an invalid matcher rejects the config instead of silently disabling a gate", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
+      assert {:error, reason} =
+               read_hooks(context, %{
+                 "preToolUse" => [%{"matcher" => "[", "command" => "exit 2"}]
+               })
 
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "preToolUse" => [%{"matcher" => "[", "command" => "exit 2"}]
-          }
-        })
-      )
-
-      assert {:error, reason} = Config.read(path)
       assert reason =~ "valid regular expression"
     end
 
     test "attention command hooks are accepted as observation hooks", context do
-      path = Path.join(context.tmp_dir, "hooks.json")
-
-      File.write!(
-        path,
-        JSON.encode!(%{
-          "version" => 1,
-          "hooks" => %{
-            "attention" => [%{"matcher" => "waiting|working", "command" => "exit 0"}]
-          }
-        })
-      )
-
-      assert {:ok, [attention: %Lemieux.Hooks.Command{}]} = Config.read(path)
+      assert {:ok, [attention: %Lemieux.Hooks.Command{}]} =
+               read_hooks(context, %{
+                 "attention" => [%{"matcher" => "waiting|working", "command" => "exit 0"}]
+               })
     end
   end
 
   describe "agent lifecycle hooks" do
-    test "sessionStart runs once with the source and session context", context do
+    defp observe_start do
       parent = self()
 
-      hooks = [
+      [
         session_start: fn payload, hook_context ->
           send(parent, {:started, payload, hook_context})
         end
       ]
+    end
+
+    test "sessionStart runs once with the source and session context", context do
+      hooks = observe_start()
 
       run(context, hooks)
 
@@ -305,59 +260,27 @@ defmodule Lemieux.HooksTest do
     end
 
     test "resuming a session with no prompts still reports :resume to sessionStart", context do
-      parent = self()
+      hooks = observe_start()
 
-      hooks = [
-        session_start: fn payload, hook_context ->
-          send(parent, {:started, payload, hook_context})
-        end
-      ]
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        start_session(context, [],
+          subscriber: nil,
           hooks: hooks
         )
 
       id = Session.id(session)
       assert_receive {:started, %{source: :startup}, %{session_id: ^id}}
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
-
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      {:ok, _resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          resume: id,
-          hooks: hooks
-        )
+      ^id = LemieuxTest.SessionFixtures.stop(context, session)
+      LemieuxTest.SessionFixtures.resume(context, id, script: [], subscriber: nil, hooks: hooks)
 
       assert_receive {:started, %{source: :resume}, %{session_id: ^id}}
     end
 
     test "userPromptSubmitted may rewrite the prompt before it is persisted", context do
       hooks = [user_prompt: fn _prompt, _hook_context -> {:rewrite, "rewritten"} end]
-      provider = Scripted.new([[{:done, :stop}]])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} = start_session(context, [[{:done, :stop}]], hooks: hooks)
 
       assert :ok = Session.prompt(session, "original")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -367,17 +290,8 @@ defmodule Lemieux.HooksTest do
 
     test "userPromptSubmitted may deny a prompt without writing it", context do
       hooks = [user_prompt: fn _prompt, _hook_context -> {:deny, "not now"} end]
-      provider = Scripted.new([])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} = start_session(context, [], hooks: hooks)
 
       assert Session.prompt(session, "original") == {:error, {:hook_denied, "not now"}}
       assert [%Entry{type: :session}] = Session.snapshot(session).entries
@@ -397,15 +311,7 @@ defmodule Lemieux.HooksTest do
         end
       ]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([[{:done, :stop}]]),
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, _provider} = start_session(context, [[{:done, :stop}]], hooks: hooks)
 
       prompt = Task.async(fn -> Session.prompt(session, "work") end)
       assert_receive {:prompt_hook, hook_task}
@@ -429,17 +335,8 @@ defmodule Lemieux.HooksTest do
         end
       ]
 
-      provider = Scripted.new([[{:done, :stop}], [{:done, :stop}]])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks
-        )
+      {session, provider} =
+        start_session(context, [[{:done, :stop}], [{:done, :stop}]], hooks: hooks)
 
       assert :ok = Session.prompt(session, "work")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -464,20 +361,11 @@ defmodule Lemieux.HooksTest do
     test "errorOccurred observes provider errors", context do
       parent = self()
       hooks = [error: fn reason, _hook_context -> send(parent, {:hook_error, reason}) end]
-      provider = Scripted.new([[{:error, :closed}]])
 
       # A closed connection is transient, and the session would retry it; this
       # is about the hook seeing the error, not about the retry policy.
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          hooks: hooks,
-          provider_retry: false
-        )
+      {session, _provider} =
+        start_session(context, [[{:error, :closed}]], hooks: hooks, provider_retry: false)
 
       assert :ok = Session.prompt(session, "work")
       assert_receive {:lemieux, _, {:finished, :error}}
@@ -488,12 +376,9 @@ defmodule Lemieux.HooksTest do
       parent = self()
       hooks = [session_end: fn reason, _hook_context -> send(parent, {:ended, reason}) end]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
+      {session, _provider} =
+        start_session(context, [],
+          subscriber: nil,
           hooks: hooks
         )
 

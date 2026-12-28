@@ -3,10 +3,14 @@ defmodule Lemieux.Session.SubscribersTest do
 
   alias Lemieux.Session.Subscribers
 
-  test "adding and removing a watcher is idempotent" do
+  defp watcher do
     watcher = spawn(fn -> receive do: (:stop -> :ok) end)
     on_exit(fn -> if Process.alive?(watcher), do: Process.exit(watcher, :kill) end)
+    watcher
+  end
 
+  test "adding and removing a watcher is idempotent" do
+    watcher = watcher()
     subscribers = Subscribers.new(watcher)
     ref = Map.fetch!(subscribers.refs, watcher)
 
@@ -51,14 +55,7 @@ defmodule Lemieux.Session.SubscribersTest do
   end
 
   test "slow watchers lose reconstructible deltas but not durable events" do
-    watcher =
-      spawn(fn ->
-        receive do
-          :stop -> :ok
-        end
-      end)
-
-    on_exit(fn -> if Process.alive?(watcher), do: Process.exit(watcher, :kill) end)
+    watcher = watcher()
 
     Enum.each(1..1_000, &send(watcher, {:noise, &1}))
     assert {:message_queue_len, 1_000} = Process.info(watcher, :message_queue_len)
@@ -79,8 +76,6 @@ defmodule Lemieux.Session.SubscribersTest do
     Enum.each(durable, &Subscribers.broadcast(subscribers, "session", &1))
 
     {:messages, messages} = Process.info(watcher, :messages)
-    refute {:lemieux, "session", {:text_delta, %{text: "late"}}} in messages
-    refute {:lemieux, "session", delta} in messages
     assert for({:lemieux, "session", event} <- messages, do: event) == durable
   end
 end

@@ -14,65 +14,13 @@ defmodule Lemieux.BackgroundCompletionTest do
   alias Lemieux.Subagent
   alias Lemieux.Subagent.{Definition, Request, Task}
   alias Lemieux.Supervisor, as: Sup
-  alias Lemieux.Tool.Result
+  alias LemieuxTest.Analysis
   @moduletag :tmp_dir
 
-  defmodule Analysis do
-    @behaviour Lemieux.Tool.Configured
-    defstruct [:owner]
-    @impl true
-    def name(_), do: "analyze"
-    @impl true
-    def description(_), do: "A gated read-only analysis fixture"
-    @impl true
-    def schema(_), do: %{"type" => "object", "properties" => %{}}
-    @impl true
-    def read_only?(_), do: true
-    @impl true
-    def run(tool, _args, context) do
-      {:ok, id} =
-        Background.start(
-          supervisor: context.supervisor,
-          session_id: context.session_id,
-          root_session_id: context.root_session_id,
-          owner: context.session,
-          command: "read-only analysis",
-          cwd: context.cwd,
-          environment: context.environment,
-          runner: fn _, _ ->
-            send(tool.owner, {:analysis, self(), context.session_id})
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
-            receive do
-              :finish -> {:ok, "COUNT=3", 0}
-            after
-              60_000 -> {:error, :fixture_held_too_long}
-            end
-          end
-        )
-
-      {:ok,
-       Result.new("Started; yield until completion.",
-         structured_content: %{"task_id" => id, "status" => "running"}
-       )}
-    end
-  end
-
-  setup %{tmp_dir: dir} do
-    runtime = :"completion_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        store: JSONL.new(dir),
-        provider: Scripted.new([]),
-        model: "test:parent",
-        cwd: dir,
-        tools: [],
-        subscriber: self()
-      )
-
-    %{runtime: runtime, parent: parent, dir: dir}
+  setup ctx do
+    %{parent: LemieuxTest.SessionFixtures.parent(ctx, Scripted.new([])), dir: ctx.tmp_dir}
   end
 
   test "cancellation is idempotent when a peer guard outlives its runtime", %{runtime: runtime} do
@@ -173,14 +121,16 @@ defmodule Lemieux.BackgroundCompletionTest do
     assert length(Scripted.requests(provider)) == 3
   end
 
-  test "the bounded session adapter returns the result after background completion", ctx do
-    provider =
-      Scripted.new([
-        Scripted.tool_call("analysis", "analyze", %{}),
-        Scripted.complete("Waiting for analysis."),
-        Scripted.complete("COUNT=3")
-      ])
+  defp analysis_provider do
+    Scripted.new([
+      Scripted.tool_call("analysis", "analyze", %{}),
+      Scripted.complete("Waiting for analysis."),
+      Scripted.complete("COUNT=3")
+    ])
+  end
 
+  test "the bounded session adapter returns the result after background completion", ctx do
+    provider = analysis_provider()
     owner = self()
 
     attempt =
@@ -212,36 +162,30 @@ defmodule Lemieux.BackgroundCompletionTest do
           %{id: "second", name: "analyze", arguments: %{}}
         ]),
         Scripted.complete("Waiting for both analyses."),
-        fn request ->
-          receipts =
-            Enum.filter(request.entries, &(&1.type == :user and &1.payload["text"] =~ "COUNT=3"))
-
-          assert [receipt] = receipts
-          assert length(Regex.scan(~r/COUNT=3/, receipt.payload["text"])) == 2
-          Scripted.complete(JSON.encode!(%{"answer" => "Both analyses completed"}))
-        end
+        Scripted.complete(JSON.encode!(%{"answer" => "Both analyses completed"}))
       ])
 
     {group, child, first, ^provider} = spawn_child(Map.put(ctx, :provider, provider))
     assert_receive {:analysis, second, child_id}
     assert child_id == child.id
     assert length(Background.list(ctx.runtime, child.id)) == 2
-    send(first, :finish)
-    send(second, :finish)
+    send(first, {:finish, "COUNT=3"})
+    send(second, {:finish, "COUNT=7"})
 
     assert {:ok, %{results: [%{answer: "Both analyses completed", status: :ok}]}} =
              Subagent.await(group, 5000)
 
-    assert length(Scripted.requests(provider)) == 3
+    assert [_, _, request] = Scripted.requests(provider)
+
+    assert [receipt] =
+             Enum.filter(request.entries, &(&1.type == :user and &1.payload["text"] =~ "COUNT="))
+
+    counts = Regex.scan(~r/COUNT=\d+/, receipt.payload["text"])
+    assert Enum.sort(counts) == [["COUNT=3"], ["COUNT=7"]]
   end
 
   defp start_peer(ctx, limit \\ 5) do
-    provider =
-      Scripted.new([
-        Scripted.tool_call("analysis", "analyze", %{}),
-        Scripted.complete("Waiting for analysis."),
-        Scripted.complete("COUNT=3")
-      ])
+    provider = analysis_provider()
 
     server =
       start_supervised!(
@@ -293,13 +237,7 @@ defmodule Lemieux.BackgroundCompletionTest do
   end
 
   test "durable jobs await background results before recording completion", ctx do
-    provider =
-      Scripted.new([
-        Scripted.tool_call("analysis", "analyze", %{}),
-        Scripted.complete("Waiting for analysis."),
-        Scripted.complete("COUNT=3")
-      ])
-
+    provider = analysis_provider()
     owner = self()
     store = JSONL.new(Path.join(ctx.dir, "job-sessions"))
 
@@ -353,12 +291,16 @@ defmodule Lemieux.BackgroundCompletionTest do
 
   test "native cancellation revokes the child's continuation and settles the delegate", ctx do
     {group, _child, _worker, provider} = spawn_child(ctx)
-    {:ok, %{rows: [%{kind: :agent}, %{kind: :command} = row]}} = Tasks.snapshot(ctx.parent)
+
+    {:ok, %{rows: [%{kind: :agent, id: agent_id}, %{kind: :command} = row]}} =
+      Tasks.snapshot(ctx.parent)
+
     assert :ok = Tasks.action(ctx.parent, row.id, :cancel)
     assert {:ok, %{results: [result]}} = Subagent.await(group, 5000)
     assert result.status == :cancelled
     assert length(Scripted.requests(provider)) == 2
     assert {:ok, %{rows: rows}} = Tasks.snapshot(ctx.parent)
+    assert Enum.any?(rows, &match?(%{kind: :agent, id: ^agent_id}, &1))
     assert Enum.all?(rows, &(&1.status == "cancelled"))
   end
 
@@ -473,7 +415,6 @@ defmodule Lemieux.BackgroundCompletionTest do
 
     :ok = :sys.resume(completion)
 
-    assert_receive {:lemieux, ^session_id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 1
+    LemieuxTest.SessionFixtures.assert_finished(session_id, :stop, provider, requests: 1)
   end
 end

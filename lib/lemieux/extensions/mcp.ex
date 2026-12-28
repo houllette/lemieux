@@ -104,10 +104,7 @@ defmodule Lemieux.Extensions.MCP do
         end
       end)
 
-    # A file named for this run comes first, so its server is the one used
-    # where the person's settings name the same server
-    # (`Lemieux.Harness.append_mcp_servers/2` keeps the first): the run's
-    # instruction over the standing configuration, as a flag over a setting.
+    # Harness.append_mcp_servers/2 keeps the first server with each name.
     servers = named ++ personal
     claimed = MapSet.new(servers, & &1["name"])
     {project, project_notices, held} = project(Keyword.get(opts, :project), opts, claimed)
@@ -121,8 +118,6 @@ defmodule Lemieux.Extensions.MCP do
      }}
   end
 
-  # A repository's configuration: read, then gated on trust when a store was
-  # given. Returns what to add, what to say, and the names held back.
   defp project(nil, _opts, _claimed), do: {[], [], []}
 
   defp project(cwd, opts, claimed) when is_binary(cwd) do
@@ -138,26 +133,18 @@ defmodule Lemieux.Extensions.MCP do
     end
   end
 
-  # A server the person configured, personally or by `--mcp-config`, wins over
-  # the repository's server of the same name. The repository's is dropped
-  # before trust is asked about, so neither the trust prompt nor the session
-  # sees two servers with one name, and a trust decision covers exactly the
-  # servers that would start. A host that asks the question itself passes
-  # the same names to `project_trust/3` as `:except`.
+  # Exclude claimed names before trust so review covers exactly the servers
+  # that would start. Hosts pass the same names to `project_trust/3` as `:except`.
   defp unclaimed(servers, claimed), do: Enum.reject(servers, &MapSet.member?(claimed, &1["name"]))
 
   defp gated([], _file, _opts), do: {[], [], []}
 
   defp gated(servers, file, opts) do
+    # Only a matching stored review silences launch notices.
     case trust(file, servers, opts) do
-      # A stored review covered exactly these servers, and the prompt that
-      # recorded it showed each command and URL. A notice on every launch
-      # after that repeats what the person already approved.
-      :reviewed ->
+      :trusted ->
         {[%{file: file, servers: servers}], [], []}
 
-      # Trusted for this run by `--project-mcp`, or by a host with no trust
-      # store: nothing has shown the person what starts, so it is said here.
       :unreviewed ->
         {[%{file: file, servers: servers}], startup_notices(file, servers), []}
 
@@ -172,12 +159,9 @@ defmodule Lemieux.Extensions.MCP do
     cond do
       Keyword.get(opts, :trusted?, false) -> :unreviewed
       is_nil(store) -> :unreviewed
-      true -> reviewed(Trust.status(store, Path.dirname(file), servers))
+      true -> Trust.status(store, Path.dirname(file), servers)
     end
   end
-
-  defp reviewed(:trusted), do: :reviewed
-  defp reviewed(held), do: held
 
   defp held_notice(file, servers, status) do
     names = Enum.map_join(servers, ", ", & &1["name"])

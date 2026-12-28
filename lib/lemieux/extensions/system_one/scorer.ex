@@ -249,12 +249,10 @@ defmodule Lemieux.Extensions.SystemOne.Scorer do
   def client(opts) do
     case Keyword.get(opts, :client) do
       %Client{} = client -> client
-      nil -> configured_client(opts)
+      nil -> Client.new(opts[:provider])
       _invalid -> nil
     end
   end
-
-  defp configured_client(opts), do: Client.new(opts[:provider])
 
   defp selected(opts) do
     cond do

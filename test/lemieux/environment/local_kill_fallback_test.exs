@@ -27,8 +27,8 @@ defmodule Lemieux.Environment.LocalKillFallbackTest do
     path = System.get_env("PATH")
     on_exit(fn -> System.put_env("PATH", path) end)
 
-    bin = Path.join(tmp_dir, "bin")
-    File.mkdir_p!(bin)
+    bin = LemieuxTest.Paths.directory!(tmp_dir, "bin")
+
     %{bin: bin, work: tmp_dir, python: System.find_executable("python3")}
   end
 

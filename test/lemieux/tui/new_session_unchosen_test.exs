@@ -59,21 +59,12 @@ defmodule Lemieux.TUI.NewSessionUnchosenTest do
         selected: nil,
         config_path: nil,
         providers: [
-          row("anthropic", :missing),
-          row("openai", :missing),
+          provider_row("anthropic"),
+          provider_row("openai"),
           %{id: "ollama", label: "Local (Ollama)", key?: false, model: "ollama:qwen3:8b"}
         ]
       }
     end
-
-    defp row(id, credential),
-      do: %{
-        id: id,
-        label: id,
-        env: String.upcase(id) <> "_API_KEY",
-        model: id <> ":m",
-        credential: credential
-      }
 
     # The screen after Esc and `/provider ollama`: the open session is on a
     # model the person chose, and `/new` starts on the startup placeholder.

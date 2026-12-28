@@ -212,7 +212,6 @@ defmodule Lemieux.Eval.Attach do
     end
   end
 
-  # The whole of what is added to somebody else's application.
   defp inject(node) do
     with {:ok, module, binary, file} <- object_code(),
          {:module, ^module} <- :erpc.call(node, :code, :load_binary, [module, file, binary]) do

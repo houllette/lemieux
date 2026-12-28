@@ -20,6 +20,10 @@ defmodule Lemieux.TUI.AssistantTest do
         ] do
       draft = Enum.reduce(fragments, tui(), &delta(&2, entry, &1))
       live = info(draft, {:entry, entry})
+
+      assert [{:model_heading, 1, "Details"}, {:model, ""}, {:model, "The **complete** answer."}] =
+               live.lines
+
       assert live.lines == replay(live, [entry])
       assert info(live, {:entry, entry}) == live
       assert delta(live, entry, "late") == live
@@ -38,6 +42,7 @@ defmodule Lemieux.TUI.AssistantTest do
       |> delta(second, "Answer ")
       |> info({:entry, second})
 
+    assert [{:model, "Answer two"}, {:model, "Answer one"}] = live.lines
     assert live.lines == replay(live, [first, second])
   end
 

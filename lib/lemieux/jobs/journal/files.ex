@@ -38,7 +38,7 @@ defmodule Lemieux.Jobs.Journal.Files do
   def write(state, key, revision, value) do
     with :ok <- directory(state),
          {:ok, path} <- path(state, key),
-         {:ok, lock} <- lock(state, "write-" <> key) do
+         {:ok, lock} <- lock_in_directory(state, "write-" <> key) do
       try do
         current =
           case read(state, key) do
@@ -101,7 +101,11 @@ defmodule Lemieux.Jobs.Journal.Files do
 
   @impl true
   def lock(state, key) do
-    with :ok <- directory(state), {:ok, _path} <- path(state, key), do: JSONL.lock(state, key)
+    with :ok <- directory(state), do: lock_in_directory(state, key)
+  end
+
+  defp lock_in_directory(state, key) do
+    with {:ok, _path} <- path(state, key), do: JSONL.lock(state, key)
   end
 
   @impl true

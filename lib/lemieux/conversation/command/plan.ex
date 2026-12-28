@@ -20,8 +20,7 @@ defmodule Lemieux.Conversation.Command.Plan do
       name: "plan",
       description: "inspect, draft, approve or export a plan",
       accepts_arguments?: true,
-      action: {:plan, ""},
-      actions: [{:plan, ""}]
+      action: {:plan, ""}
     }
 
   @impl true

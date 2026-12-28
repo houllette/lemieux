@@ -1,6 +1,9 @@
 defmodule Lemieux.Extensions.Workspace.SkillTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+  import LemieuxTest.SkillFixtures, only: [run: 3]
+
   alias Lemieux.Extensions.Workspace.Skill
   alias Lemieux.Extensions.Workspace.SkillTool
 
@@ -213,29 +216,29 @@ defmodule Lemieux.Extensions.Workspace.SkillTest do
       assert String.ends_with?(content, "carefully")
     end
 
-    test "the parts together are the whole skill, in order", ctx do
+    test "the advertised parts recover the whole skill in order and bound the valid range", ctx do
+      assert {:ok, whole} = run(ctx.tool, %{"name" => "long"}, %{})
+      assert {:ok, first} = run(ctx.tool, %{"name" => "long"}, ctx.context)
+      assert [_, total] = Regex.run(~r/Skill long: part 1 of (\d+)/, first)
+      count = String.to_integer(total)
+
       parts =
-        Stream.iterate(1, &(&1 + 1))
-        |> Enum.reduce_while([], fn number, parts ->
-          {:ok, page} =
-            run(ctx.tool, %{"name" => "long", "part" => number}, ctx.context)
+        for number <- 1..count do
+          assert {:ok, page} = run(ctx.tool, %{"name" => "long", "part" => number}, ctx.context)
+          assert byte_size(page) <= ctx.context.tool_output_bytes
+          [body, notice] = String.split(page, "\n\n[Skill long: ", parts: 2)
+          assert notice =~ "part #{number} of #{count}"
+          if number == count, do: assert(notice =~ "the end.]")
+          body
+        end
 
-          if page =~ "the end.]", do: {:halt, [page | parts]}, else: {:cont, [page | parts]}
-        end)
-        |> Enum.reverse()
+      assert Enum.join(parts, "\n") == whole
 
-      joined = Enum.join(parts, "\n")
-      assert joined =~ "step 1: do the thing"
-      assert joined =~ "step 400: do the thing"
-      assert position(joined, "step 200:") < position(joined, "step 201:")
-    end
-
-    test "a part past the end says how many there are", ctx do
       assert {:error, message} =
-               run(ctx.tool, %{"name" => "long", "part" => 99}, ctx.context)
+               run(ctx.tool, %{"name" => "long", "part" => count + 1}, ctx.context)
 
-      assert message =~ "has"
-      assert message =~ "parts"
+      assert message =~ "has #{count} parts"
+      assert message =~ "from 1 to #{count}"
     end
 
     test "without a cap in the context, a skill that fits is returned whole", ctx do
@@ -243,22 +246,5 @@ defmodule Lemieux.Extensions.Workspace.SkillTest do
       assert whole =~ "step 400"
       refute whole =~ "[Skill long:"
     end
-  end
-
-  defp position(string, match), do: string |> :binary.match(match) |> elem(0)
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
-
-  defp run(tool, arguments, context) do
-    SkillTool.run(
-      tool,
-      arguments,
-      Map.put_new(context, :environment, Lemieux.Environment.local())
-    )
   end
 end

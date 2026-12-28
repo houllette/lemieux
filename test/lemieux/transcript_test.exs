@@ -184,12 +184,11 @@ defmodule Lemieux.TranscriptTest do
     end
 
     test "a wave the session died inside is the calls nothing answered" do
-      entries = [Entry.new(:user, %{"text" => "go"}), calling("t1"), calling("t2", "other")]
-
       entries = [
-        Enum.at(entries, 0),
-        Enum.at(entries, 1),
-        answering("t1") | Enum.drop(entries, 2)
+        Entry.new(:user, %{"text" => "go"}),
+        calling("t1"),
+        answering("t1"),
+        calling("t2", "other")
       ]
 
       assert [%{id: "t2", name: "other", arguments: %{"n" => 1}}] =

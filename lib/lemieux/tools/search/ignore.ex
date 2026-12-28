@@ -35,9 +35,7 @@ defmodule Lemieux.Tools.Search.Ignore do
     .venv venv .tox .mypy_cache .pytest_cache .next .nuxt .gradle .terraform
   )
 
-  @doc """
-  Rules for directories nobody means to search, whatever the ignore files say.
-  """
+  @doc "Initial directory exclusions that later matching rules can override."
   @spec default() :: [rule()]
   def default do
     Enum.flat_map(@default_directories, &parse_line(&1 <> "/", ""))

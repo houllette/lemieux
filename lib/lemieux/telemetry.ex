@@ -36,10 +36,8 @@ defmodule Lemieux.Telemetry do
       child: how long it had run, how many checks it has had, what the
       verdict was and who gave it.
 
-  The three subagent events exist because the delegation plan makes them a
-  precondition for widening the tree: breadth that is not measured is breadth
-  nobody can say was safe. Usage summaries answer what a fan-out cost; these
-  answer whether the coordinator kept up with it.
+  Usage summaries measure the cost of fan-out. Subagent events show
+  whether the coordinator kept up with it.
 
   Handlers run in the emitting process, as Telemetry handlers always do. Keep
   them fast and hand expensive export work to another process.
@@ -58,9 +56,8 @@ defmodule Lemieux.Telemetry do
                       :stop_reason,
                       :reason_category,
                       :kind,
-                      # Subagent lifecycle correlation. `:group_id` and
-                      # `:child_id` are runtime-generated ids like the session
-                      # and request ids above, never host or tenant data;
+                      # Group and child IDs default to runtime values. Host
+                      # generators should follow the pseudonym guidance above.
                       # `:definition_id` is the host's own short definition
                       # name, which is configuration rather than content.
                       :group_id,

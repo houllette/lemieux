@@ -359,18 +359,7 @@ defmodule Lemieux.Tool.Override do
   defp validate_schema(nil), do: :ok
 
   defp validate_schema(%{"type" => "object"} = schema),
-    do: if(json_safe?(schema), do: :ok, else: {:error, :invalid_schema})
+    do: if(Tool.json_shape?(schema), do: :ok, else: {:error, :invalid_schema})
 
   defp validate_schema(_other), do: {:error, :invalid_schema}
-
-  defp json_safe?(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: true
-
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value),
-    do: Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
-
-  defp json_safe?(_value), do: false
 end

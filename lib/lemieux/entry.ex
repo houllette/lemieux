@@ -144,6 +144,14 @@ defmodule Lemieux.Entry do
   @spec types() :: [type()]
   def types, do: @types
 
+  @doc false
+  @spec content_text(content :: [map()]) :: String.t()
+  def content_text(content) do
+    content
+    |> Enum.filter(&(Map.get(&1, "type") == "text"))
+    |> Enum.map_join(&Map.get(&1, "text", ""))
+  end
+
   @doc """
   Builds an entry.
 

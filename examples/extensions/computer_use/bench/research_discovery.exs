@@ -5,6 +5,7 @@ defmodule ResearchDiscoverySmoke do
   alias Lemieux.Extensions.Web.Brave
   alias Lemieux.Tools
   alias Lemieux.Tools.{WebFetch, WebSearch}
+  alias LemieuxComputerUse.Decision
   alias LemieuxComputerUse.SystemOne
 
   @spec run(options :: keyword()) :: :ok
@@ -164,16 +165,8 @@ defmodule ResearchDiscoverySmoke do
     {latency, response} = timed(fn -> SystemOne.evaluate(request, provider: provider) end)
     {:ok, response} = response
     answer = response["answers"]["next"]
-    probabilities = answer["probabilities"]
+    unless Decision.valid_choice?(answer, criteria), do: raise("Invalid discovery choice")
     choice = answer["choice"]
-
-    unless is_number(answer["confidence"]) and answer["confidence"] >= 0 and
-             answer["confidence"] <= 1 and Map.has_key?(criteria, choice) and
-             MapSet.new(Map.keys(probabilities)) == MapSet.new(Map.keys(criteria)) and
-             Enum.all?(Map.values(probabilities), &(is_number(&1) and &1 >= 0 and &1 <= 1)) and
-             abs(Enum.sum(Map.values(probabilities)) - 1) <= 0.02 and
-             probabilities[choice] >= Enum.max(Map.values(probabilities)) - 0.000001,
-           do: raise("Invalid discovery choice")
 
     {choice,
      %{

@@ -103,8 +103,6 @@ defmodule Lemieux.CLI.Run do
   # `undo_watch/2`.
   @command_tools ["bash", "elixir"]
 
-  # The session's notices about its context window and compaction, which
-  # stream-json carries as notices: it has no event of its own for them.
   @window_notices [:context_window_unknown, :context_window_small, :compaction_ineffective]
 
   @doc """
@@ -150,7 +148,7 @@ defmodule Lemieux.CLI.Run do
       opts = Keyword.drop(opts, [:stdin, :stdin_terminal?])
 
       start(
-        Runtime.project_mcp(options, opts),
+        options,
         prompt,
         out |> Map.put(:opts, opts) |> Map.put(:contract, contract),
         opts
@@ -160,8 +158,6 @@ defmodule Lemieux.CLI.Run do
     end
   end
 
-  # Everything refused before a session exists is the command line's fault
-  # — a flag, an argument, the configuration — which scripts see as status 2.
   defp usage({:error, message}) when is_binary(message), do: {:error, :usage, message}
   defp usage(result), do: result
 
@@ -310,12 +306,8 @@ defmodule Lemieux.CLI.Run do
     end
   end
 
-  defp terminal?(opts) do
-    case Keyword.fetch(opts, :stdin_terminal?) do
-      {:ok, terminal?} -> terminal?
-      :error -> standard_input_terminal?()
-    end
-  end
+  defp terminal?(opts),
+    do: Keyword.get_lazy(opts, :stdin_terminal?, &standard_input_terminal?/0)
 
   # OTP reports whether standard input is a terminal among the io options. A
   # device that does not say — a test's captured io — counts as a terminal:
@@ -343,9 +335,8 @@ defmodule Lemieux.CLI.Run do
     out = %{out | model: reported_model(options)}
     context = error_context(options, opts)
 
-    # No subscriber of its own: `Lemieux.Session.await/3` subscribes a relay
-    # for the prompt, and a second subscription here would only fill this
-    # process's mailbox with events nobody reads.
+    # Session.await/3 receives events through a private alias. A second
+    # subscription would fill this process's mailbox with unread events.
     with :ok <- Checks.model_spec(options, opts),
          :ok <- credential(options, opts),
          {:ok, opts} <- usage(Runtime.with_workspace(options, opts)),
@@ -408,11 +399,9 @@ defmodule Lemieux.CLI.Run do
   @spec resolve_model(options :: Options.t(), opts :: keyword()) :: Options.t()
   defdelegate resolve_model(options, opts), to: Checks
 
-  # A new session whose model has no key stops here, with the variable to
-  # set, instead of after the runtime started and the first request was
-  # refused. A host route answers for its own credentials, and a resumed
-  # session is checked by its first request, which knows the model the
-  # transcript recorded.
+  # Give new sessions missing-key guidance before startup. Hosts check their
+  # own credentials. A resumed session checks on its first request, when it
+  # knows the model recorded in the transcript.
   defp credential(options, opts) do
     provider = ModelSpec.provider(options.model)
 
@@ -422,9 +411,8 @@ defmodule Lemieux.CLI.Run do
        else: {:error, :auth, Models.missing_key_message(options, CLI.program(opts))}
   end
 
-  # A sentence from preparation is about the command as given — a flag, a
-  # file, an extension — so it is a usage error; a typed reason is a
-  # provider's or a credential's, and says which.
+  # A preparation message describes a usage error in the supplied command,
+  # file or extension. Classify typed failures with start_category/1.
   defp prepared({:ok, prepared}, _context), do: {:ok, prepared}
 
   defp prepared({:error, message}, _context) when is_binary(message),
@@ -629,7 +617,9 @@ defmodule Lemieux.CLI.Run do
   `Lemieux.Session`'s.
   """
   @spec activity(event :: term()) :: String.t() | nil
-  def activity({:tool_call, call}), do: "#{call.name} #{summarise(call.arguments)}"
+  def activity({:tool_call, call}),
+    do: "#{call.name} #{Conversation.Messages.tool_argument(call.arguments)}"
+
   def activity({:provider_retry, %{} = retry}), do: retrying(retry)
 
   def activity({:waiting_for_mcp, %{servers: servers}}),
@@ -696,21 +686,6 @@ defmodule Lemieux.CLI.Run do
     do: "compacted the conversation: about #{before} → #{remaining} tokens"
 
   defp compacted(_compacted), do: "compacted the conversation"
-
-  # One line, whatever the model passed. The first string argument is almost
-  # always the interesting one — a path, a command — and the rest is noise on
-  # a terminal.
-  defp summarise(arguments) when is_map(arguments) and map_size(arguments) > 0 do
-    arguments
-    |> Map.values()
-    |> Enum.find(&is_binary/1)
-    |> case do
-      nil -> ""
-      value -> value |> String.split("\n", parts: 2) |> List.first() |> String.slice(0, 90)
-    end
-  end
-
-  defp summarise(_arguments), do: ""
 
   # The stream-json vocabulary: a small, documented projection of the
   # session's events, never the internal terms themselves, which change.
@@ -819,17 +794,11 @@ defmodule Lemieux.CLI.Run do
     |> Enum.reverse()
     |> Enum.find_value("", fn
       %Entry{type: :assistant, payload: %{"content" => content}} when is_list(content) ->
-        content |> content_text() |> non_empty()
+        content |> Entry.content_text() |> non_empty()
 
       _entry ->
         nil
     end)
-  end
-
-  defp content_text(content) do
-    content
-    |> Enum.filter(&(Map.get(&1, "type") == "text"))
-    |> Enum.map_join(&Map.get(&1, "text", ""))
   end
 
   defp non_empty(""), do: nil
@@ -976,9 +945,8 @@ defmodule Lemieux.CLI.Run do
   defp say(out, line),
     do: IO.puts(:stderr, Sanitize.for_device("lmx: " <> line, :stderr, out.opts[:terminal?]))
 
-  # Refused before any answer existed: the sentence on stderr and, for the
-  # JSON formats, the same result object a finished run ends with — so a
-  # script reads one shape whichever way the command stopped.
+  # Pre-session refusals share the base result fields with completed runs.
+  # A null session_id tells JSON readers that no session started.
   defp fail(out, category, message) do
     program_status(out, :error)
     say(out, message)

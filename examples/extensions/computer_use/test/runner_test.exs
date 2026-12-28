@@ -5,18 +5,23 @@ defmodule LemieuxComputerUse.RunnerTest do
   defmodule Driver do
     @behaviour LemieuxComputerUse.Driver
     def open(_url, opts) do
-      {:ok, pid} =
-        Agent.start_link(fn -> %{owner: opts[:test_owner], calls: 0, stale: opts[:stale]} end)
-
+      owner = opts[:test_owner]
+      {:ok, pid} = Agent.start_link(fn -> %{owner: owner, calls: 0, observations: 0} end)
+      send(owner, {:opened, pid})
       {:ok, pid}
     end
 
     def observe(pid) do
-      count = Agent.get(pid, & &1.calls)
+      {count, generation} =
+        Agent.get_and_update(pid, fn state ->
+          next = state.observations + 1
+          {{state.calls, next}, %{state | observations: next}}
+        end)
 
       {:ok,
        %{
          "url" => "https://example.com/",
+         "generation" => generation,
          "text" => if(count > 0, do: "Finished", else: "Start"),
          "actions" => [%{"id" => "1", "operation" => "CLICK", "label" => "Start"}]
        }}
@@ -25,8 +30,7 @@ defmodule LemieuxComputerUse.RunnerTest do
     def act(pid, _page, _action, _text) do
       Agent.get_and_update(pid, fn state ->
         send(state.owner, {:input, state.calls})
-        result = if state.stale == true and state.calls == 0, do: {:error, :stale}, else: :ok
-        {result, %{state | calls: state.calls + 1}}
+        {:ok, %{state | calls: state.calls + 1}}
       end)
     end
 
@@ -37,7 +41,9 @@ defmodule LemieuxComputerUse.RunnerTest do
   end
 
   test "fresh observations, verified completion and cleanup form one connected loop" do
-    assert {:ok, report} = Runner.run(input(), opts() ++ [verify: &(&1["text"] == "Finished")])
+    # The first two observations drive CLICK and DONE. Verification must read again.
+    verify = &(&1["text"] == "Finished" and &1["generation"] == 3)
+    assert {:ok, report} = Runner.run(input(), opts() ++ [verify: verify])
     assert report["verified"]
     assert report["status"] == "completed"
     assert report["steps"] == 1
@@ -62,19 +68,7 @@ defmodule LemieuxComputerUse.RunnerTest do
       send(owner, {:feedback, feedback})
 
       if request["state"]["page"]["text"] == "Start" and feedback == [] do
-        result = classify(request)
-
-        answers =
-          put_in(result |> elem(1), ["answers", "operation"], %{
-            "choice" => "DONE",
-            "confidence" => 1.0,
-            "probabilities" =>
-              Map.new(request["questions"]["operation"]["criteria"], fn {id, _} ->
-                {id, if(id == "DONE", do: 1.0, else: 0.0)}
-              end)
-          })
-
-        {:ok, answers}
+        classify(request, "DONE")
       else
         classify(request)
       end
@@ -179,6 +173,7 @@ defmodule LemieuxComputerUse.RunnerTest do
     assert {:error, %{"reason" => "Navigation address is not allowed"}} =
              Runner.run(input(), options)
 
+    refute_received {:opened, _}
     refute_receive :closed
   end
 
@@ -188,6 +183,7 @@ defmodule LemieuxComputerUse.RunnerTest do
     assert {:error, %{"reason" => "browser_open_failed"}} =
              Runner.run(input(), opts(), %{hooks: [before_tool_call: hook]})
 
+    refute_received {:opened, _}
     refute_receive :closed
     refute_receive {:input, _}
   end
@@ -200,10 +196,18 @@ defmodule LemieuxComputerUse.RunnerTest do
   end
 
   test "with no classifier the run stops before discovery or the browser, without falling back" do
-    options = Keyword.delete(opts(), :classify)
+    owner = self()
+    options = opts() |> Keyword.delete(:classify) |> Keyword.put(:crawl_pages, 1)
+
+    hook = fn call, _ ->
+      send(owner, {:attempted, call.name})
+      {:deny, "unexpected discovery or browser call"}
+    end
+
+    context = %{hooks: [before_tool_call: hook]}
 
     assert {:error, %{"reason" => "no System One provider is configured"}} =
-             Runner.run(input(), options)
+             Runner.run(input(), options, context)
 
     unusable = %{
       name: "local",
@@ -216,17 +220,23 @@ defmodule LemieuxComputerUse.RunnerTest do
     }
 
     assert {:error, %{"reason" => "System One provider is unusable"}} =
-             Runner.run(input(), Keyword.put(options, :systemone, provider: unusable))
+             Runner.run(input(), Keyword.put(options, :systemone, provider: unusable), context)
 
     assert {:error, %{"reason" => ":jev was renamed :systemone" <> _}} =
-             Runner.run(input(), Keyword.put(options, :jev, api_key: "test-secret"))
+             Runner.run(input(), Keyword.put(options, :jev, api_key: "test-secret"), context)
 
     assert {:error, %{"reason" => reason}} =
-             Runner.run(input(), Keyword.put(options, :systemone, api_key: "test-secret"))
+             Runner.run(
+               input(),
+               Keyword.put(options, :systemone, api_key: "test-secret"),
+               context
+             )
 
     assert reason =~ "provider:"
     refute reason =~ "test-secret"
-    refute_receive :closed
+    refute_received {:attempted, _}
+    refute_received {:opened, _}
+    refute_received :closed
   end
 
   test "a classifier's fixed diagnostic is kept and any other error text is not" do
@@ -314,6 +324,9 @@ defmodule LemieuxComputerUse.RunnerTest do
     assert {:error, %{"reason" => "timeout_or_worker_failure"}} = Runner.run(input(), options)
     assert_receive {:worker, pid}
     refute Process.alive?(pid)
+    assert_receive {:opened, session}
+    ref = Process.monitor(session)
+    assert_receive {:DOWN, ^ref, :process, ^session, _}
     refute_receive {:input, _}
   end
 
@@ -467,7 +480,10 @@ defmodule LemieuxComputerUse.RunnerTest do
 
   defp classify(request) do
     selected = if request["state"]["page"]["text"] == "Finished", do: "DONE", else: "CLICK"
+    classify(request, selected)
+  end
 
+  defp classify(request, selected) do
     answers =
       Map.new(request["questions"], fn {head, q} ->
         chosen = if head == "operation", do: selected, else: "1"

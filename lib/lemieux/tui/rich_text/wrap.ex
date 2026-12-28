@@ -155,7 +155,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
               {row, rest}
 
             index ->
-              {Enum.take(chars, index), chars |> Enum.drop(index + 1) |> drop_leading_space()}
+              {Enum.take(chars, index), Enum.drop(chars, index + 1)}
           end
       end
     end
@@ -168,9 +168,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {_char, _index}, last -> last
       end)
     end
-
-    defp drop_leading_space([{" ", _style} | rest]), do: drop_leading_space(rest)
-    defp drop_leading_space(chars), do: chars
 
     defp blank_style([{_content, style} | _rest]), do: style
     defp blank_style([]), do: %Style{}

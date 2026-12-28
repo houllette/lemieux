@@ -11,7 +11,6 @@ defmodule Lemieux.Session.ToolWave do
   alias Lemieux.Session.Approvals
   alias Lemieux.Session.Aside
   alias Lemieux.Session.Audit
-  alias Lemieux.Session.Compacting
   alias Lemieux.Session.Core
   alias Lemieux.Session.CycleReview
   alias Lemieux.Session.Guard
@@ -19,6 +18,7 @@ defmodule Lemieux.Session.ToolWave do
   alias Lemieux.Session.Prompts
   alias Lemieux.Session.Questions
   alias Lemieux.Session.Recovery
+  alias Lemieux.Session.Requests
   alias Lemieux.Session.State
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Telemetry
@@ -35,9 +35,6 @@ defmodule Lemieux.Session.ToolWave do
   # the rule read off it is `Lemieux.Session.Guard`'s.
   @recent_calls 8
 
-  # `structured_content` with a `"status"` of one of these, as `bash` reports a
-  # background task, or `metadata` saying `"in_progress" => true`, which is how
-  # any other tool can say the same.
   @in_progress ~w(running pending queued in_progress)
 
   @doc "Applies one turn effect to the session, preserving dispatch order."
@@ -62,8 +59,6 @@ defmodule Lemieux.Session.ToolWave do
     payload = Map.put(payload, "request_id", state.current_request_id)
     Core.append(state, {:error, payload, usage})
   end
-
-  def apply_effect(state, {:append, entry_spec}), do: Core.append(state, entry_spec)
 
   # No tool was offered, so a call is the model's invention; it is answered
   # with a denial rather than run, and the aside ends there.
@@ -110,7 +105,7 @@ defmodule Lemieux.Session.ToolWave do
     if stop_reason in [:stop, :ok] and is_nil(state.aside) and
          (state.reversed_steers != [] or Questions.answered?(state)) and
          state.turns_taken < state.max_turns do
-      Compacting.continue(state)
+      Requests.start_turn(state)
     else
       state =
         if stop_reason not in [:stop, :ok] or state.turns_taken >= state.max_turns,
@@ -121,9 +116,6 @@ defmodule Lemieux.Session.ToolWave do
     end
   end
 
-  # A wave runs in two phases: everything that might write goes first and one at a
-  # time, then everything that promised it touches nothing goes at once.
-  #
   # Running the whole wave at once silently lost work — two `edit` calls on one
   # file both read it, both wrote it, and the first edit was gone with nothing in
   # the transcript to say so. The model's own order is the only ordering it could
@@ -153,10 +145,8 @@ defmodule Lemieux.Session.ToolWave do
     if parallel == [], do: batches, else: batches ++ [parallel]
   end
 
-  defp resource_batches(_state, [], batches, [], _keys), do: batches
-
   defp resource_batches(_state, [], batches, current, _keys),
-    do: batches ++ [Enum.reverse(current)]
+    do: append_batch(batches, current)
 
   defp resource_batches(state, [call | rest], batches, current, keys) do
     case concurrency(state, call) do
@@ -177,7 +167,7 @@ defmodule Lemieux.Session.ToolWave do
   defp append_batch(batches, []), do: batches
   defp append_batch(batches, reversed), do: batches ++ [Enum.reverse(reversed)]
 
-  # An unknown name is safe to answer alongside readers: `Tools.run/4` turns
+  # An unknown name is safe to answer alongside readers: `Tools.run/5` turns
   # it into an unavailable result without executing anything.
   defp concurrency(state, call) do
     case Tool.fetch(state.tools, call.name) do
@@ -228,8 +218,7 @@ defmodule Lemieux.Session.ToolWave do
       Instrumentation.telemetry_metadata(state, %{tool_name: call.name, call_id: call.id})
     )
 
-    # The catalog, the hooks and the wording, bound here: see `provider_route/1`
-    # for what naming `state` inside this closure used to cost.
+    # Keep the session out of the task closure. See Requests.provider_route/2.
     runner = %{id: state.id, tools: state.tools, hooks: state.hooks, messages: state.messages}
 
     task =
@@ -282,8 +271,8 @@ defmodule Lemieux.Session.ToolWave do
       output: output,
       error?: true,
       outcome: :budget,
-      descriptor_digest: descriptor_digest(descriptor),
-      tool_identity: descriptor_identity(descriptor),
+      descriptor_digest: descriptor && descriptor.digest,
+      tool_identity: descriptor && descriptor.identity,
       output_bytes: byte_size(output)
     }
   end
@@ -475,12 +464,6 @@ defmodule Lemieux.Session.ToolWave do
     )
   end
 
-  defp descriptor_digest(nil), do: nil
-  defp descriptor_digest(descriptor), do: descriptor.digest
-
-  defp descriptor_identity(nil), do: nil
-  defp descriptor_identity(descriptor), do: descriptor.identity
-
   @doc "Finds a running call only when its execution reference also matches."
   @spec running_call(state :: State.t(), call_id :: String.t(), execution_ref :: reference()) ::
           map() | nil
@@ -510,7 +493,7 @@ defmodule Lemieux.Session.ToolWave do
         )
 
       :continue ->
-        Compacting.continue(state)
+        Requests.start_turn(state)
 
       {:review, message} ->
         CycleReview.check(state, message)
@@ -520,9 +503,6 @@ defmodule Lemieux.Session.ToolWave do
     end
   end
 
-  # The one place the loop asks whether to go on. `Lemieux.Session.Guard`
-  # holds the rule; this holds the record it reads, and hands over the
-  # messages module so a stop is worded the way the host asked.
   defp guard(state) do
     Guard.check(state.guard, %{
       recent_calls: state.wave.recent_calls,
@@ -558,24 +538,8 @@ defmodule Lemieux.Session.ToolWave do
     |> Prompts.close_run(reason)
   end
 
-  # `max_turns` is a budget, not a guard: it catches a loop eventually, having paid
-  # for every round on the way, and the most expensive loops look productive — a
-  # denied command or an identically failing test, called again because nothing
-  # tells the model it has been here before.
-  #
-  # So a wave is fingerprinted by what was asked *and* what came back. Asking twice
-  # is not the problem — re-running the tests after an edit is exactly right, and a
-  # detector keying on the call alone kills that. `Lemieux.Session.Guard` reads two
-  # rules off the one record: the wave rule catches the same round three times, and
-  # the window rule catches a model alternating between two or three rounds, which
-  # `read a, read b, read a, read b` never trips the first of.
-  #
-  # A result that says the thing it reports on is still in progress is neither.
-  # Polling a background command, or any tool reporting a job as `running`,
-  # legitimately asks the same thing and hears the same answer while it waits,
-  # and a guard that counted those stopped a session for waiting on its own
-  # test suite. Such a result joins neither the round's fingerprint nor the
-  # window; the turn budget still bounds a model that polls forever.
+  # A wave of polls resets the consecutive count without displacing
+  # settled calls from the window used by Lemieux.Session.Guard.
   defp note_wave(state, results) do
     settled = Enum.reject(results, &in_progress?/1)
 
@@ -583,20 +547,14 @@ defmodule Lemieux.Session.ToolWave do
       (state.wave.recent_calls ++ Enum.map(settled, &recent_call/1))
       |> Enum.take(-@recent_calls)
 
-    wave =
-      cond do
-        settled == [] ->
-          %{state.wave | last_wave: nil, repeats: 0, recent_calls: recent}
-
-        fingerprint(settled) == state.wave.last_wave ->
-          %{state.wave | repeats: state.wave.repeats + 1, recent_calls: recent}
-
-        true ->
-          %{state.wave | last_wave: fingerprint(settled), repeats: 1, recent_calls: recent}
-      end
-
-    %{state | wave: wave}
+    key = if settled != [], do: fingerprint(settled)
+    repeats = repeat_count(key, state.wave)
+    %{state | wave: %{state.wave | last_wave: key, repeats: repeats, recent_calls: recent}}
   end
+
+  defp repeat_count(nil, _wave), do: 0
+  defp repeat_count(key, %{last_wave: key, repeats: repeats}), do: repeats + 1
+  defp repeat_count(_key, _wave), do: 1
 
   # Keep only the fields Guard and CycleReview read so multi-MB attachments,
   # structured_content and artifacts are not pinned on the Session heap.
@@ -679,26 +637,22 @@ defmodule Lemieux.Session.ToolWave do
     state.wave.tool_order
     |> Enum.reject(&Map.has_key?(state.wave.tool_results, &1))
     |> Enum.reduce(state, fn call_id, state ->
-      case Map.fetch(calls, call_id) do
-        {:ok, call} ->
-          cancelled =
-            Receipt.lost(
-              call,
-              call_descriptor(state, call),
-              Map.get(state.wave.tool_receipts, call.id),
-              :cancelled,
-              Messages.render(state.messages, :tool_cancelled, [call])
-            )
+      call = Map.fetch!(calls, call_id)
 
-          # Reservations belong to the session, so killing the tool task cannot
-          # settle them. Persist the same accounting as a lost ordinary result:
-          # free tools release their hold; paid effects remain unmeasured.
-          {state, cancelled} = Accounting.account_tool_cost(state, cancelled)
-          Core.append(state, {:tool_result, payload(cancelled), nil})
+      cancelled =
+        Receipt.lost(
+          call,
+          call_descriptor(state, call),
+          Map.get(state.wave.tool_receipts, call.id),
+          :cancelled,
+          Messages.render(state.messages, :tool_cancelled, [call])
+        )
 
-        :error ->
-          state
-      end
+      # Reservations belong to the session, so killing the tool task cannot
+      # settle them. Persist the same accounting as a lost ordinary result:
+      # free tools release their hold; paid effects remain unmeasured.
+      {state, cancelled} = Accounting.account_tool_cost(state, cancelled)
+      Core.append(state, {:tool_result, payload(cancelled), nil})
     end)
   end
 end

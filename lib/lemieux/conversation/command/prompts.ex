@@ -109,15 +109,13 @@ defmodule Lemieux.Conversation.Command.Prompts do
         do: {server, client}
   end
 
-  defp prompt(server, %{} = prompt) do
-    name = prompt["name"] || prompt[:name]
-
+  defp prompt(server, %{"name" => name, "arguments" => arguments} = prompt) do
     %{
       command: MCP.prompt_command(server, name),
       server: server,
       name: name,
       description: prompt["description"] || prompt[:description],
-      arguments: prompt["arguments"] || prompt[:arguments] || []
+      arguments: arguments
     }
   end
 

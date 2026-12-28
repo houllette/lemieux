@@ -12,8 +12,6 @@ defmodule Lemieux.RelayExampleTest do
   # shares, so this suite runs alone.
   use ExUnit.Case, async: false
 
-  import ExUnit.CaptureIO
-
   alias Lemieux.CLI.Extensions, as: CLIExtensions
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Routes
@@ -29,14 +27,8 @@ defmodule Lemieux.RelayExampleTest do
   @moduletag :tmp_dir
 
   setup do
-    previous = System.get_env("RELAY_API_KEY")
+    LemieuxTest.GlobalState.preserve_env(["RELAY_API_KEY"])
     System.put_env("RELAY_API_KEY", @key)
-
-    on_exit(fn ->
-      if previous,
-        do: System.put_env("RELAY_API_KEY", previous),
-        else: System.delete_env("RELAY_API_KEY")
-    end)
 
     :ok
   end
@@ -79,7 +71,6 @@ defmodule Lemieux.RelayExampleTest do
 
     assert {:error, message} = Routes.register(options, [loaded])
     assert message =~ "extension relay (LemieuxRelayExample) could not build its routes"
-    assert message =~ "RELAY_API_KEY"
     assert message =~ "RELAY_API_KEY=none"
 
     for {config, expected} <- [
@@ -98,8 +89,8 @@ defmodule Lemieux.RelayExampleTest do
        %{tmp_dir: dir} do
     parent = self()
 
-    {endpoint, listener, server} =
-      HTTPFixture.server(
+    endpoint =
+      HTTPFixture.url(
         fn path, headers, body, _socket ->
           send(parent, {:relayed, path, headers["authorization"], JSON.decode!(body)["model"]})
           %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @sse}
@@ -107,72 +98,38 @@ defmodule Lemieux.RelayExampleTest do
         requests: 2
       )
 
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
     config = config(dir, endpoint)
 
-    # By model: `relay:@default` resolves to the configured default before
-    # the session records its model, and the answer comes back from the relay.
-    argv = [
-      "run",
-      "--config",
-      config,
-      "--model",
-      "relay:@default",
-      "--no-delegate",
-      "--extension-dir",
-      @example,
-      "Ok?"
-    ]
-
-    {status, stdout, stderr} = run_lmx(argv, dir)
-    assert status == :ok, stderr
-    assert stdout =~ "relayed"
-    assert_receive {:relayed, "/v1/chat/completions", "Bearer " <> @key, "qwen3-32b"}
-
-    # By router: the route is the sole connection, as `--ixway` has always been.
-    argv = [
-      "run",
-      "--config",
-      config,
-      "--router",
-      "relay",
-      "--no-delegate",
-      "--extension-dir",
-      @example,
-      "Again?"
-    ]
-
-    {status, stdout, stderr} = run_lmx(argv, dir)
-    assert status == :ok, stderr
-    assert stdout =~ "relayed"
-    assert_receive {:relayed, "/v1/chat/completions", "Bearer " <> @key, "qwen3-32b"}
-
-    # The key went to the relay and nowhere else: not into the transcripts,
-    # not into the provenance the harness snapshot records.
-    for file <- Path.wildcard(Path.join([dir, "sessions", "**", "*.jsonl"])) do
-      refute File.read!(file) =~ @key, "#{file} holds the relay key"
+    for {selector, prompt} <- [
+          {["--model", "relay:@default"], "Ok?"},
+          {["--router", "relay"], "Again?"}
+        ] do
+      result = run_relay(dir, config, selector, prompt)
+      assert result.status == :ok, result.stderr
+      assert result.stdout =~ "relayed"
+      assert_receive {:relayed, "/v1/chat/completions", "Bearer " <> @key, "qwen3-32b"}
     end
 
     transcripts = Path.wildcard(Path.join([dir, "sessions", "**", "*.jsonl"]))
-    assert transcripts != []
+    assert [first, _second] = transcripts
+
+    for file <- transcripts do
+      refute File.read!(file) =~ @key, "#{file} holds the relay key"
+    end
 
     # Resuming one of them without the extension refuses before a session
     # exists, and says what brings the route back; it used to start, append
     # the prompt and fail the first request as an unknown provider.
-    id = transcripts |> hd() |> Path.basename(".jsonl")
-    before = File.read!(hd(transcripts))
+    id = Path.basename(first, ".jsonl")
+    before = File.read!(first)
 
-    {status, _stdout, stderr} =
+    %{status: status, stderr: stderr} =
       run_lmx(["run", "--config", config, "--resume", id, "Again?"], dir)
 
     assert {:error, _status} = status
     assert stderr =~ "relay:qwen3-32b names relay, which is not a provider lmx knows"
     assert stderr =~ "--extension-dir PATH"
-    assert File.read!(hd(transcripts)) == before
+    assert File.read!(first) == before
   end
 
   test "a model the relay does not serve, and a route nobody registered, are refused", %{
@@ -180,51 +137,27 @@ defmodule Lemieux.RelayExampleTest do
   } do
     config = config(dir, "http://127.0.0.1:9")
 
-    argv = [
-      "run",
-      "--config",
-      config,
-      "--model",
-      "relay:other",
-      "--no-delegate",
-      "--extension-dir",
-      @example,
-      "Ok?"
-    ]
-
-    {status, _stdout, stderr} = run_lmx(argv, dir)
+    %{status: status, stderr: stderr} = run_relay(dir, config, ["--model", "relay:other"], "Ok?")
     assert {:error, _status} = status
     assert stderr =~ "relay:other is not a model the relay serves"
 
     # Under `--router relay` the relay is the sole connection: a direct model
     # is refused by the route, never sent to the direct provider.
-    argv = [
-      "run",
-      "--config",
-      config,
-      "--router",
-      "relay",
-      "--model",
-      "openai:gpt-5",
-      "--no-delegate",
-      "--extension-dir",
-      @example,
-      "Ok?"
-    ]
+    %{status: status, stderr: stderr} =
+      run_relay(dir, config, ["--router", "relay", "--model", "openai:gpt-5"], "Ok?")
 
-    {status, _stdout, stderr} = run_lmx(argv, dir)
     assert {:error, _status} = status
     assert stderr =~ "openai:gpt-5 is not a model the relay serves"
 
     # Without the extension there is no `relay` route: the model is a
     # provider lmx does not know, and `--router relay` says what registers one.
-    {status, _stdout, stderr} =
+    %{status: status, stderr: stderr} =
       run_lmx(["run", "--config", config, "--model", "relay:qwen3-32b", "Ok?"], dir)
 
     assert {:error, 2} = status
     assert stderr =~ "names a provider lmx does not know (relay)"
 
-    {status, _stdout, stderr} =
+    %{status: status, stderr: stderr} =
       run_lmx(["run", "--config", config, "--router", "relay", "Ok?"], dir)
 
     assert {:error, 2} = status
@@ -246,7 +179,7 @@ defmodule Lemieux.RelayExampleTest do
       @example
     ]
 
-    {status, stdout, stderr} = run_lmx(argv, dir)
+    %{status: status, stdout: stdout, stderr: stderr} = run_lmx(argv, dir)
     assert status == :ok, stderr
 
     report = JSON.decode!(stdout)
@@ -281,6 +214,14 @@ defmodule Lemieux.RelayExampleTest do
     path
   end
 
+  defp run_relay(dir, config, selector, prompt) do
+    args =
+      ["run", "--config", config] ++
+        selector ++ ["--no-delegate", "--extension-dir", @example, prompt]
+
+    run_lmx(args, dir)
+  end
+
   defp run_lmx(argv, dir) do
     opts = [
       store: JSONL.new(Path.join(dir, "sessions")),
@@ -290,16 +231,6 @@ defmodule Lemieux.RelayExampleTest do
       terminal?: false
     ]
 
-    test = self()
-
-    stderr =
-      capture_io(:stderr, fn ->
-        stdout = capture_io(fn -> send(test, {:status, Lemieux.CLI.run(argv, opts)}) end)
-        send(test, {:stdout, stdout})
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stdout, stdout}
-    {status, stdout, stderr}
+    LemieuxTest.CLI.lmx(argv, opts)
   end
 end

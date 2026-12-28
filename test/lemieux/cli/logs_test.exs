@@ -25,12 +25,7 @@ defmodule Lemieux.CLI.LogsTest do
     level = Logger.level()
 
     on_exit(fn ->
-      for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-      for %{id: id} = config <- handlers do
-        _ = :logger.remove_handler(id)
-        :ok = :logger.add_handler(id, config.module, config)
-      end
+      LemieuxTest.GlobalState.restore_handlers(handlers)
 
       Logger.configure(level: level)
     end)
@@ -82,8 +77,7 @@ defmodule Lemieux.CLI.LogsTest do
     end
 
     test "a directory that cannot be made costs the file, not the command", %{tmp_dir: dir} do
-      blocker = Path.join(dir, "not-a-directory")
-      File.write!(blocker, "")
+      blocker = LemieuxTest.Paths.file!(dir, "not-a-directory", "")
 
       assert :ok = Logs.install(dir: blocker, stderr?: false)
       assert Logs.file() == nil
@@ -138,10 +132,7 @@ defmodule Lemieux.CLI.LogsTest do
     # `--config` moves the state directory, so the log goes with it; the
     # environment's `LMX_HOME` would win over the flag, so it is put aside.
     setup do
-      home = System.get_env("LMX_HOME")
-      System.delete_env("LMX_HOME")
-      on_exit(fn -> if home, do: System.put_env("LMX_HOME", home) end)
-      :ok
+      LemieuxTest.GlobalState.clear_env(["LMX_HOME"])
     end
 
     test "--config none, which remembers nothing, keeps no log", %{tmp_dir: dir} do
@@ -204,8 +195,7 @@ defmodule Lemieux.CLI.LogsTest do
     end
 
     test "a file in the way is an error, not a directory", %{tmp_dir: dir} do
-      blocker = Path.join(dir, "file")
-      File.write!(blocker, "")
+      blocker = LemieuxTest.Paths.file!(dir, "file", "")
 
       assert {:error, :enotdir} = Logs.mkdir_private(blocker)
       assert {:error, _reason} = Logs.mkdir_private(Path.join(blocker, "below"))

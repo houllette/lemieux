@@ -19,8 +19,7 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
   @usage %{"input_tokens" => 30, "output_tokens" => 4, "cost_usd" => 0.001}
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     {:ok, manifest} = Manifest.read(Path.join(@corpus, "manifest.json"))
 
     options = [
@@ -162,25 +161,21 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
     assert qualified["unreported"] == false
     assert Facts.score(control, facts)["grounded"]
 
-    forged =
-      update_in(control["observation"]["transcript"], fn transcript ->
-        Enum.map(transcript, fn
-          %{"type" => "tool_result"} = entry -> put_in(entry, ["payload", "output"], "2\\twrong")
-          entry -> entry
-        end)
-      end)
-
+    forged = revise(control, "tool_result", &Map.put(&1, "output", "2\\twrong"))
     refute Facts.score(forged, facts)["grounded"]
 
-    stale =
-      update_in(forced["observation"]["transcript"], fn transcript ->
-        Enum.map(transcript, fn
-          %{"type" => "subagent_group_result"} = entry ->
-            put_in(entry, ["payload", "review", "sources", Access.at(0), "status"], "stale")
+    # A well-formed numbered line from the right path must also match the fact.
+    wrong =
+      revise(control, "tool_result", fn
+        %{"arguments" => %{"path" => @path}} = payload -> Map.put(payload, "output", "2\twrong")
+        payload -> payload
+      end)
 
-          entry ->
-            entry
-        end)
+    assert %{"grounded" => false, "missing" => ["log_level"]} = Facts.score(wrong, facts)
+
+    stale =
+      revise(forced, "subagent_group_result", fn payload ->
+        put_in(payload, ["review", "sources", Access.at(0), "status"], "stale")
       end)
 
     scored = Facts.score(stale, facts)
@@ -190,7 +185,7 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
 
     contradicted =
       revise(forced, "subagent_result", fn payload ->
-        put_in(payload, ["findings", Access.at(0), "claim"], "log_level=debug")
+        Map.put(payload, "answer", "log_level=debug @#{@path}")
       end)
 
     refute Facts.score(contradicted, facts)["grounded"]
@@ -271,8 +266,8 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
     scored = Facts.score(dropped, facts)
     assert scored["lost"] == ["allow_env_override"]
     assert scored["inherited"] == ["log_level"]
-    assert scored["repeated_reads"] >= 2
-    assert scored["reread_after_child"] >= 1
+    assert is_integer(scored["repeated_reads"]) and scored["repeated_reads"] >= 2
+    assert is_integer(scored["reread_after_child"]) and scored["reread_after_child"] >= 1
     assert scored["recall"] == 0.5
   end
 
@@ -355,12 +350,12 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
 
   # Five questions from one family are correlated. Use artificial family
   # labels here solely to exercise the numerical boundary, never as evidence.
-  defp comparison_rows(ctx) do
+  defp comparison_rows(ctx, families \\ 6) do
     report = run(ctx, metered?: true)
     [control, _, forced, _] = report["results"]
     [task] = report["manifest"]["tasks"]
     rubric = Map.fetch!(Facts.load!(@corpus), task["id"])
-    ids = Enum.map(1..6, &"family-#{&1}")
+    ids = Enum.map(1..families, &"family-#{&1}")
     facts = Map.new(ids, &{&1, %{rubric | family: &1}})
     tasks = Enum.map(ids, &Map.put(task, "id", &1))
 
@@ -401,6 +396,39 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
       changed = put_in(report, ["results", Access.at(1)] ++ path, value)
       refute compare.(changed)["gate"]["met"], inspect(path)
     end
+  end
+
+  test "incomplete execution or an unmatched arm disqualifies otherwise passing pairs", ctx do
+    {report, facts} = comparison_rows(ctx)
+    partial = update_in(report["execution"]["planned"], &(&1 + 1))
+    control = Map.put(hd(report["results"]), "attempt", 2)
+
+    unmatched =
+      partial
+      |> update_in(["results"], &[control | &1])
+      |> update_in(["execution", "scheduled"], &(&1 + 1))
+
+    for invalid <- [partial, unmatched] do
+      forced = Verdict.build!([invalid], facts)["comparisons"]["parent-forced"]
+      assert forced["matched"] == 6
+      assert %{"paired" => false, "met" => false} = forced["gate"]
+    end
+  end
+
+  test "losing a child fact on exactly five percent of runs fails even at equal quality", ctx do
+    {report, facts} = comparison_rows(ctx, 20)
+    # Drop the same fact in both arms of the first pair so the speed criterion still holds.
+    reduced =
+      put_in(
+        report,
+        ["results", Access.slice(0..1), "observation", "answer"],
+        "allow_env_override=false @#{@second}"
+      )
+
+    gate = Verdict.build!([reduced], facts)["comparisons"]["parent-forced"]["gate"]
+    assert gate["wall_time_met"]
+    assert gate["lost_run_share"] == 0.05
+    assert %{"fact_loss_met" => false, "met" => false} = gate
   end
 
   test "the larger suite includes negative controls, reported defects and explicit skip controls",
@@ -449,6 +477,12 @@ defmodule Lemieux.Benchmark.InvestigatorsTest do
         row = %{"task_id" => task.id, "observation" => obs, "passed" => true}
         scored = Facts.score(row, facts)
         assert scored["grounded"], task.id
+
+        if defect = scored["defect"] do
+          omitted = put_in(row, ["observation", "answer"], "")
+          expected = if defect == "true_positive", do: "missed", else: "unresolved"
+          assert Facts.score(omitted, facts)["defect"] == expected
+        end
 
         if scored["defect"] == "true_negative" do
           wrong =

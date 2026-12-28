@@ -75,6 +75,8 @@ defmodule Lemieux.Writers.Fixture do
       end)
 
     workspace = Worktree.new(root: root, directory: Path.join(directory, "writers"))
+    {_module, %{base_revision: revision}} = workspace
+
     started = System.monotonic_time(:millisecond)
 
     opts = [
@@ -91,8 +93,7 @@ defmodule Lemieux.Writers.Fixture do
       try do
         with {:ok, %{status: :ready} = result} <- Writers.await(group),
              {:ok, _} <-
-               Writers.integrate(group, Enum.map(result.writers, & &1.artifact.digest), :fixture),
-             {:ok, %{base_revision: revision}} <- base(workspace) do
+               Writers.integrate(group, Enum.map(result.writers, & &1.artifact.digest), :fixture) do
           {:ok, observation(root, result, revision, started)}
         else
           other -> {:error, {:fixture_failed, other}}
@@ -147,8 +148,6 @@ defmodule Lemieux.Writers.Fixture do
        do: {:ok, %{"status" => "passed", "check" => "both literal file requirements"}},
        else: {:error, :fixture_requirements_missing}
   end
-
-  defp base({_module, state}), do: {:ok, state}
 
   defp observation(root, result, revision, started) do
     {:ok, snapshot} = Git.snapshot(root)

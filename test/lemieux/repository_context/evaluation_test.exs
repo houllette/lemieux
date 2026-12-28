@@ -10,8 +10,7 @@ defmodule Lemieux.RepositoryContext.EvaluationTest do
 
     receipt = JSON.decode!(output)
     assert receipt["mode"] == "offline_mechanical"
-    assert receipt["model"] == nil
-    refute receipt["agent_quality_qualified"]
+    assert %{"model" => nil, "agent_quality_qualified" => false} = receipt
     assert length(receipt["pairs"]) == 2
     assert Enum.all?(receipt["pairs"], &(&1["baseline"]["hit"] and &1["candidate"]["hit"]))
     assert receipt["cold_index"]["parsed"] == 2

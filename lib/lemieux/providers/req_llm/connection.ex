@@ -8,17 +8,10 @@ defmodule Lemieux.Providers.ReqLLM.Connection do
   alias Lemieux.Providers.ReqLLM.State
   alias ReqLLM.Provider.Reasoning
 
-  # How long a stream may go quiet before it is a failure, and how that is
-  # measured. `req_llm`'s thirty-second transport timeout is right for a web
-  # request and wrong for this: a reasoning model asked a long question sends
-  # nothing until it has thought. Two minutes replaced it, and `gpt-6.1-sol`
-  # at xhigh then sent nothing for two minutes on two Terminal-Bench tasks
-  # that pass without the limit (#31). So the transport may stay quiet, and
-  # the bound moves to semantic progress: `req_llm`'s stream idle timer
-  # starts with the stream and resets on each chunk, so a request that never
-  # answers still fails. This is the pair `lmx` already passed, which left
-  # the evaluation runner and the judge measuring under a policy `lmx` had
-  # rejected.
+  # Keep lmx, the evaluation runner and the judge on the same timeout policy.
+  # Reasoning can leave the socket silent for minutes (#31). ReqLLM's idle
+  # timer starts with the stream and resets on semantic progress, so even
+  # a stream of keepalives cannot keep a stalled request open forever.
   @default_receive_timeout :infinity
   @default_stream_idle_timeout :timer.minutes(5)
 
@@ -63,12 +56,8 @@ defmodule Lemieux.Providers.ReqLLM.Connection do
     end
   end
 
-  # Whether the model database has anything to say about this model at all. Every
-  # locally-served model answers no: Ollama resolves `ollama:qwen3.8:27b-mxfp8`
-  # happily and reports `capabilities: nil`, because nobody published a datasheet
-  # for last night's quantisation. Reading that absence as "cannot use tools, does
-  # not think" makes every local model useless through checks meant to help, so the
-  # capability checks act only on data that exists.
+  # Ollama can resolve an uncatalogued quantization such as ollama:qwen3.8:27b-mxfp8.
+  # Without published capabilities, we have no basis for denying tools or thinking.
   @doc "Checks whether a catalog model has published capabilities."
   @spec described?(model :: term()) :: boolean()
   def described?(%{capabilities: capabilities}) when is_map(capabilities),
@@ -81,7 +70,6 @@ defmodule Lemieux.Providers.ReqLLM.Connection do
   # becomes nil rather than a new atom minted from a file.
   @doc "Resolves a provider name only if its atom already exists."
   @spec provider_atom(name :: atom() | String.t()) :: atom() | nil
-  def provider_atom(nil), do: nil
   def provider_atom(name) when is_atom(name), do: name
 
   def provider_atom(name) when is_binary(name) do
@@ -269,7 +257,6 @@ defmodule Lemieux.Providers.ReqLLM.Connection do
         []
       end
     end)
-    |> Enum.uniq()
   end
 
   def discover_models(%State{api_key_provider: provider} = state, opts)
@@ -297,7 +284,7 @@ defmodule Lemieux.Providers.ReqLLM.Connection do
       options = Keyword.merge(state.options, opts)
       ordinary = options |> request_options() |> ReqLLM.available_models()
 
-      Enum.uniq(ordinary ++ discover_routed_models(options) ++ discover_default_keys(state, opts))
+      ordinary ++ discover_routed_models(options) ++ discover_default_keys(state, opts)
     end
   end
 

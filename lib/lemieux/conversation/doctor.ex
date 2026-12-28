@@ -43,7 +43,6 @@ defmodule Lemieux.Conversation.Doctor do
   alias Lemieux.Checkpoint.Git
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Environment
-  alias Lemieux.Environment.Local
   alias Lemieux.Environment.Local.ExCmd
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Checkpoints
@@ -129,22 +128,19 @@ defmodule Lemieux.Conversation.Doctor do
   without a filesystem probe: git snapshots do not use the session's
   environment, even though file-tool checkpoints do.
 
-  Runs `git` — one process, two in a subdirectory of a repository — so it
-  blocks: the terminal UI asks once per sitting, `lmx run` at its first
-  command, and `/doctor` off the draw loop. It blocks for at most
-  `:timeout_ms` (default #{@git_timeout_ms}), and is `:unknown` past it.
+  The Git checks can block for up to `:timeout_ms` (default #{@git_timeout_ms}).
+  Past that limit the result is `:unknown`. The terminal UI asks once per
+  sitting, `lmx run` at its first command, and `/doctor` off the draw loop.
   """
   @spec undo_coverage(cwd :: Path.t(), opts :: keyword()) :: undo_coverage()
   def undo_coverage(cwd, opts \\ []) when is_binary(cwd) do
-    if local_environment?(Keyword.get(opts, :environment) || Environment.local()),
-      do: local_coverage(cwd, opts),
-      else: {:file_tools, "command snapshots require a workspace on the host"}
-  end
+    environment = Keyword.get(opts, :environment) || Environment.local()
 
-  defp local_environment?(Local), do: true
-  defp local_environment?({Local, _state}), do: true
-  defp local_environment?({Sandbox, %{inner: inner}}), do: local_environment?(inner)
-  defp local_environment?(_environment), do: false
+    case Environment.local_files(environment) do
+      {:ok, _state} -> local_coverage(cwd, opts)
+      :custom -> {:file_tools, "command snapshots require a workspace on the host"}
+    end
+  end
 
   defp local_coverage(cwd, opts) do
     task = Task.async(fn -> coverage(cwd) end)
@@ -192,10 +188,6 @@ defmodule Lemieux.Conversation.Doctor do
   defp file_tools_only(why),
     do: "/undo covers file-tool edits only here: #{why}, so what commands change is not recorded"
 
-  # Asked only where checkpoints are on: off, `/undo` has nothing at all,
-  # and the row says that instead. A host that applied the extension
-  # without `git: true` records the file tools alone wherever it runs, and
-  # the extension's own description in the session says so.
   defp undo(dir, cwd, applied, environment) when is_binary(dir) and is_binary(cwd) do
     if commands_recorded?(applied),
       do: undo_coverage(cwd, environment: environment),

@@ -7,7 +7,8 @@ defmodule Lemieux.IxwayReceiptTest do
   alias Lemieux.Provider
   alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -16,6 +17,17 @@ defmodule Lemieux.IxwayReceiptTest do
   @receipt_token "private-receipt-token"
   @key "private-gateway-key"
   @catalog_source "llm_db 0.12.0 openai/gpt-5.6-sol #{String.duplicate("a", 64)}"
+
+  @estimate %{
+    "state" => "estimated",
+    "amount" => "0.10",
+    "currency" => "USD",
+    "basis" => "api_catalog_token_equivalent",
+    "billed" => false,
+    "reference_provider" => "openai",
+    "reference_source" => @catalog_source,
+    "excludes" => []
+  }
 
   test "absent receipt metadata is silent, partial metadata is reported without credentials" do
     connection = Ixway.new(endpoint: "http://127.0.0.1")
@@ -63,29 +75,7 @@ defmodule Lemieux.IxwayReceiptTest do
                      %{"data" => %{"reason" => "receipt_unavailable"}}}
   end
 
-  test "a matching host cannot redirect a receipt through another port or a query string" do
-    for url <- ["http://127.0.0.1:4567" <> @receipt_path, @receipt_path <> "?key=test"] do
-      {provider, cleanup} = server_provider([], receipt_url: url)
-      on_exit(cleanup)
-      assert :ok = run(provider)
-
-      assert_receive {:route_observation, "request-1",
-                      %{"data" => %{"reason" => "invalid_receipt_url"}}}
-    end
-  end
-
   test "malformed comparison fields cannot be presented as a catalog price" do
-    estimate = %{
-      "state" => "estimated",
-      "amount" => "0.10",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => @catalog_source,
-      "excludes" => []
-    }
-
     for {key, invalid} <- [
           {"billed", true},
           {"amount", 1},
@@ -94,9 +84,8 @@ defmodule Lemieux.IxwayReceiptTest do
           {"excludes", false},
           {"state", "future"}
         ] do
-      data = %{"api_equivalent" => Map.put(estimate, key, invalid)}
-      {provider, cleanup} = server_provider([reply(200, data)])
-      on_exit(cleanup)
+      data = %{"api_equivalent" => Map.put(@estimate, key, invalid)}
+      provider = server_provider([reply(200, data)])
       assert :ok = run(provider)
 
       assert_receive {:route_observation, "request-1",
@@ -105,19 +94,14 @@ defmodule Lemieux.IxwayReceiptTest do
   end
 
   test "a streamed answer completes before a pending receipt settles" do
-    estimate = %{
-      "state" => "estimated",
-      "amount" => "13.38",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => @catalog_source,
-      "reason" => nil,
-      "excludes" => ["subscription_fee", "api_tool_fees", "api_storage_fees"]
-    }
+    estimate =
+      Map.merge(@estimate, %{
+        "amount" => "13.38",
+        "reason" => nil,
+        "excludes" => ["subscription_fee", "api_tool_fees", "api_storage_fees"]
+      })
 
-    {provider, cleanup} =
+    provider =
       server_provider(
         [reply(202, %{}, [{"retry-after", "0"}]), reply(200, %{"api_equivalent" => estimate})],
         adapter_options: [
@@ -127,8 +111,6 @@ defmodule Lemieux.IxwayReceiptTest do
           ]
         ]
       )
-
-    on_exit(cleanup)
 
     assert :ok = run(provider)
     assert_receive {:event, {:text_delta, "hello"}}
@@ -169,33 +151,32 @@ defmodule Lemieux.IxwayReceiptTest do
     refute visible =~ @receipt_token
   end
 
-  test "a receipt without api_equivalent produces no comparison" do
-    {provider, cleanup} = server_provider([reply(200, %{"cost" => %{"amount" => "2.00"}})])
-    on_exit(cleanup)
+  # Hold the lookup itself until the answer has finished. A missing comparison
+  # can only be asserted after the task has processed the response.
+  for {name, payload} <- [{"empty", %{}}, {"cost only", %{"cost" => %{"amount" => "2.00"}}}] do
+    test "a pending receipt (#{name}) neither holds the answer open nor reports a comparison" do
+      provider = server_provider([reply(200, unquote(Macro.escape(payload)))], receipt_gate: true)
+      supervisor = start_supervised!(Task.Supervisor)
 
-    assert :ok = run(provider)
-    assert_receive {:receipt_request, @receipt_path, _headers}
-    refute_receive {:route_observation, _, _}, 100
-  end
-
-  test "a pending receipt cannot hold the streamed answer open" do
-    {provider, cleanup} = server_provider([reply(200, %{})], receipt_gate: true)
-    on_exit(cleanup)
-
-    assert :ok = run(provider)
-    assert_receive {:event, {:done, :stop}}
-    assert_receive {:receipt_gate, server}
-    refute_receive {:route_observation, _, _}, 100
-    send(server, :release_receipt)
+      assert :ok = run(provider, supervisor)
+      assert_receive {:event, {:done, :stop}}
+      assert_receive {:receipt_request, @receipt_path, _headers}
+      assert_receive {:receipt_gate, server}
+      assert [lookup] = Task.Supervisor.children(supervisor)
+      ref = Process.monitor(lookup)
+      refute_received {:route_observation, _, _}
+      send(server, :release_receipt)
+      assert_receive {:DOWN, ^ref, :process, ^lookup, :normal}
+      refute_received {:route_observation, _, _}
+    end
   end
 
   test "a failed inference does not disclose receipt credentials through logs or events" do
-    {provider, cleanup} = server_provider([], stream_status: 503)
-    on_exit(cleanup)
+    provider = server_provider([], stream_status: 503)
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        assert {:error, reason} = run(provider)
+        assert {:error, reason} = run_and_wait(provider)
         refute inspect(reason) =~ @receipt_token
         refute inspect(reason) =~ @key
       end)
@@ -205,7 +186,7 @@ defmodule Lemieux.IxwayReceiptTest do
     assert_receive {:event, {:response_metadata, metadata}}
     refute inspect(metadata) =~ @receipt_token
     refute inspect(metadata) =~ @key
-    refute_receive {:receipt_request, _, _}, 100
+    refute_received {:receipt_request, _, _}
     refute_receive {:route_observation, _, _}, 100
   end
 
@@ -222,8 +203,7 @@ defmodule Lemieux.IxwayReceiptTest do
       "excludes" => ["subscription_fee"]
     }
 
-    {provider, cleanup} = server_provider([reply(200, %{"api_equivalent" => unknown})])
-    on_exit(cleanup)
+    provider = server_provider([reply(200, %{"api_equivalent" => unknown})])
 
     assert :ok = run(provider)
     assert_receive {:route_observation, "request-1", %{"data" => result} = observation}
@@ -242,53 +222,47 @@ defmodule Lemieux.IxwayReceiptTest do
   end
 
   test "404 and malformed amounts remain unknown" do
-    {missing, cleanup} = server_provider([reply(404, %{})])
-    on_exit(cleanup)
+    missing = server_provider([reply(404, %{})])
     assert :ok = run(missing)
 
     assert_receive {:route_observation, "request-1",
                     %{"data" => %{"reason" => "receipt_not_found"}}}
 
-    bad = %{
-      "state" => "estimated",
-      "amount" => "1e999999",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => "openai/gpt-5.6-sol",
-      "excludes" => []
-    }
+    bad = %{@estimate | "amount" => "1e999999", "reference_source" => "openai/gpt-5.6-sol"}
 
-    {malformed, cleanup} = server_provider([reply(200, %{"api_equivalent" => bad})])
-    on_exit(cleanup)
+    malformed = server_provider([reply(200, %{"api_equivalent" => bad})])
     assert :ok = run(malformed)
 
     assert_receive {:route_observation, "request-1",
                     %{"data" => %{"reason" => "invalid_estimate"}}}
   end
 
-  test "a receipt URL outside the configured endpoint is refused without a request" do
-    {provider, cleanup} =
-      server_provider([],
-        receipt_url: "https://attacker.example/v1/ixway/requests/#{@request_id}"
-      )
+  test "a receipt with another origin or a query is refused without a request" do
+    owner = self()
 
-    on_exit(cleanup)
+    other =
+      HTTPFixture.url(fn path, headers, _body, _socket ->
+        send(owner, {:receipt_request, path, headers})
+        reply(200, %{})
+      end)
 
-    assert :ok = run(provider)
+    for url <- [
+          other <> @receipt_path,
+          @receipt_path <> "?key=test",
+          "https://attacker.example" <> @receipt_path
+        ] do
+      assert :ok = run_and_wait(server_provider([], receipt_url: url))
 
-    assert_receive {:route_observation, "request-1",
-                    %{"data" => %{"reason" => "invalid_receipt_url"}}}
+      assert_receive {:route_observation, "request-1",
+                      %{"data" => %{"reason" => "invalid_receipt_url"}}}
 
-    refute_receive {:receipt_request, _, _}, 100
+      refute_received {:receipt_request, _, _}
+    end
   end
 
   test "a receipt redirect is not followed" do
-    {provider, cleanup} =
+    provider =
       server_provider([reply(302, %{}, [{"location", "https://attacker.example"}])])
-
-    on_exit(cleanup)
 
     assert :ok = run(provider)
 
@@ -297,19 +271,9 @@ defmodule Lemieux.IxwayReceiptTest do
   end
 
   test "a receipt that echoes a credential cannot put it in a visible comparison" do
-    echoed = %{
-      "state" => "estimated",
-      "amount" => "13.38",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => "catalog/#{@receipt_token}",
-      "excludes" => []
-    }
+    echoed = %{@estimate | "amount" => "13.38", "reference_source" => "catalog/#{@receipt_token}"}
 
-    {provider, cleanup} = server_provider([reply(200, %{"api_equivalent" => echoed})])
-    on_exit(cleanup)
+    provider = server_provider([reply(200, %{"api_equivalent" => echoed})])
 
     assert :ok = run(provider)
     assert_receive {:route_observation, "request-1", %{"data" => comparison} = observation}
@@ -321,18 +285,12 @@ defmodule Lemieux.IxwayReceiptTest do
 
   test "a catalog source with a newline cannot enter a visible comparison" do
     unsafe = %{
-      "state" => "estimated",
-      "amount" => "0.01338",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => @catalog_source <> "\nforged status",
-      "excludes" => []
+      @estimate
+      | "amount" => "0.01338",
+        "reference_source" => @catalog_source <> "\nforged status"
     }
 
-    {provider, cleanup} = server_provider([reply(200, %{"api_equivalent" => unsafe})])
-    on_exit(cleanup)
+    provider = server_provider([reply(200, %{"api_equivalent" => unsafe})])
 
     assert :ok = run(provider)
     assert_receive {:route_observation, "request-1", %{"data" => comparison} = observation}
@@ -342,30 +300,27 @@ defmodule Lemieux.IxwayReceiptTest do
 
   test "pending receipts stop after a bounded number of attempts" do
     responses = for _ <- 1..3, do: reply(202, %{}, [{"retry-after", "0"}])
-    {provider, cleanup} = server_provider(responses)
-    on_exit(cleanup)
+    provider = server_provider(responses)
 
-    assert :ok = run(provider)
+    assert :ok = run_and_wait(provider)
 
     assert_receive {:route_observation, "request-1",
                     %{"data" => %{"reason" => "settlement_pending"}}}
 
     for _ <- 1..3, do: assert_receive({:receipt_request, @receipt_path, _headers})
-    refute_receive {:receipt_request, _, _}, 100
+    refute_received {:receipt_request, _, _}
   end
 
   test "unavailable and timed out receipts leave the comparison unknown" do
-    {unavailable, cleanup} = server_provider([reply(503, %{})])
-    on_exit(cleanup)
+    unavailable = server_provider([reply(503, %{})])
     assert :ok = run(unavailable)
 
     assert_receive {:route_observation, "request-1",
                     %{"data" => %{"reason" => "receipt_http_503"}}}
 
-    {timed_out, cleanup} =
+    timed_out =
       server_provider([reply(200, %{"api_equivalent" => %{}})], receipt_delay_ms: 2_500)
 
-    on_exit(cleanup)
     assert :ok = run(timed_out)
 
     assert_receive {:route_observation, "request-1",
@@ -375,19 +330,15 @@ defmodule Lemieux.IxwayReceiptTest do
   test "session displays a comparison without changing usage, spending, or transcript", %{
     tmp_dir: dir
   } do
-    equivalent = %{
-      "state" => "estimated",
-      "amount" => "13.38",
-      "currency" => "USD",
-      "basis" => "api_catalog_token_equivalent",
-      "billed" => false,
-      "reference_provider" => "openai",
-      "reference_source" => "openai/gpt-5.6-sol",
-      "reason" => nil,
-      "excludes" => ["subscription_fee", "api_tool_fees"]
-    }
+    equivalent =
+      Map.merge(@estimate, %{
+        "amount" => "13.38",
+        "reference_source" => "openai/gpt-5.6-sol",
+        "reason" => nil,
+        "excludes" => ["subscription_fee", "api_tool_fees"]
+      })
 
-    {provider, cleanup} =
+    provider =
       server_provider([
         reply(200, %{
           "api_equivalent" => equivalent,
@@ -395,33 +346,31 @@ defmodule Lemieux.IxwayReceiptTest do
         })
       ])
 
-    on_exit(cleanup)
-    supervisor = :"ixway_receipt_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    session =
+      SessionFixtures.start_with_provider(SessionFixtures.runtime(dir), provider,
+        model: "ixway:team/coding",
+        tools: []
+      )
 
-    assert {:ok, session} =
-             Lemieux.start_session(
-               supervisor: supervisor,
-               provider: provider,
-               model: "ixway:team/coding",
-               store: JSONL.new(dir),
-               tools: [],
-               subscriber: self()
-             )
+    id = SessionFixtures.begin_turn(session, "hello")
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "hello")
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-    assert_receive {:lemieux, ^id, {:route_observation, %{"data" => comparison} = observation}},
-                   5_000
+    assert_receive {:lemieux, ^id, {:route_observation, %{"data" => comparison} = observation}}
 
     assert comparison["amount"] == "13.38"
-    assert observation["request_id"]
+    snapshot = Session.snapshot(session)
+
+    assert [%{"id" => request_id}] =
+             for(entry <- snapshot.entries, entry.type == :request, do: entry.payload)
+
+    assert is_binary(request_id) and request_id != id
+    assert observation["request_id"] == request_id
     assert Session.budget(session).spent_usd == nil
-    assert Session.snapshot(session).usage.direct["cost_usd"] == nil
+    assert snapshot.usage.direct["cost_usd"] == nil
 
     transcript = dir |> Path.join("**/*.jsonl") |> Path.wildcard() |> Enum.map_join(&File.read!/1)
+    assert transcript =~ "ixway:team/coding"
     refute transcript =~ @key
     refute transcript =~ @receipt_token
     refute transcript =~ "13.38"
@@ -440,29 +389,21 @@ defmodule Lemieux.IxwayReceiptTest do
         )
       )
 
-    supervisor = :"ixway_budget_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    session =
+      SessionFixtures.start_with_provider(SessionFixtures.runtime(dir), provider,
+        model: "ixway:team/coding",
+        max_cost_usd: 1.0,
+        tools: []
+      )
 
-    assert {:ok, session} =
-             Lemieux.start_session(
-               supervisor: supervisor,
-               provider: provider,
-               model: "ixway:team/coding",
-               store: JSONL.new(dir),
-               max_cost_usd: 1.0,
-               tools: [],
-               subscriber: self()
-             )
+    id = SessionFixtures.begin_turn(session, "hello")
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "hello")
     assert_receive {:lemieux, ^id, {:finished, {:budget, _}}}
     refute_receive {:lemieux, ^id, {:route_observation, _}}, 100
   end
 
   test "post-stream failure drains the ixway receipt token from the caller mailbox" do
-    {provider, cleanup} = server_provider([], stream_status: :unanswered)
-    on_exit(cleanup)
+    provider = server_provider([], stream_status: :unanswered)
 
     assert {:error, {:unanswered, "ixway:team/coding", :length}} = run(provider)
     refute_receive {_ref, :receipt, _headers}, 50
@@ -471,11 +412,29 @@ defmodule Lemieux.IxwayReceiptTest do
     refute inspect(messages) =~ @receipt_token
   end
 
-  defp run(provider) do
+  defp run_and_wait(provider) do
+    supervisor = start_supervised!(Task.Supervisor, id: make_ref())
+    result = run(provider, supervisor)
+
+    # start_child is synchronous. A lookup may already have finished by
+    # the time we monitor it, but none can start after run/2 returns.
+    for pid <- Task.Supervisor.children(supervisor) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, reason} when reason in [:normal, :noproc]
+    end
+
+    result
+  end
+
+  defp run(provider, supervisor \\ nil) do
     Provider.run(
       provider,
       Request.new("ixway:team/coding",
-        context: %{request_id: "request-1", route_result_sink: self()},
+        context: %{
+          request_id: "request-1",
+          route_result_sink: self(),
+          route_task_supervisor: supervisor
+        },
         entries: [Lemieux.Entry.new(:user, %{"text" => "hello"}, seq: 1)]
       ),
       &send(self(), {:event, &1})
@@ -485,24 +444,25 @@ defmodule Lemieux.IxwayReceiptTest do
   defp server_provider(responses, opts \\ []) do
     parent = self()
 
-    {endpoint, listener, server} =
-      LemieuxTest.HTTPFixture.server(
+    endpoint =
+      HTTPFixture.url(
         fn path, headers, _body, socket ->
           case path do
             "/v1/chat/completions" ->
               send_stream(socket, Keyword.get(opts, :receipt_url, @receipt_path), opts)
               :sent
 
-            @receipt_path ->
+            _receipt_path ->
               send(parent, {:receipt_request, path, headers})
               receipt_gate(opts, parent)
               Process.sleep(Keyword.get(opts, :receipt_delay_ms, 0))
               index = Process.get(:receipt_index, 0)
               Process.put(:receipt_index, index + 1)
-              Enum.fetch!(responses, index)
+              Enum.at(responses, index, reply(500, %{}))
           end
         end,
-        requests: length(responses) + 1
+        # Inference plus the expected lookups and a spare slot to observe an extra request.
+        requests: length(responses) + 2
       )
 
     connection =
@@ -514,44 +474,14 @@ defmodule Lemieux.IxwayReceiptTest do
 
     adapter_options = Keyword.get(opts, :adapter_options, [])
 
-    {Ixway.provider(connection, Keyword.merge([max_retries: 0], adapter_options)),
-     fn ->
-       Process.exit(server, :kill)
-       :gen_tcp.close(listener)
-     end}
+    Ixway.provider(connection, Keyword.merge([max_retries: 0], adapter_options))
   end
 
   defp send_stream(socket, receipt_url, opts) do
-    case opts[:stream_status] do
-      503 -> send_failed_stream(socket, receipt_url)
-      :unanswered -> send_unanswered_stream(socket, receipt_url)
-      _ok -> send_success_stream(socket, receipt_url)
-    end
-  end
-
-  defp send_unanswered_stream(socket, receipt_url) do
-    data =
-      "data: " <>
-        JSON.encode!(%{
-          "choices" => [%{"index" => 0, "delta" => %{}, "finish_reason" => "length"}]
-        }) <>
-        "\n\ndata: [DONE]\n\n"
+    {status, content_type, body} = stream_response(opts[:stream_status])
 
     :gen_tcp.send(socket, [
-      "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n",
-      "x-ixway-request-id: #{@request_id}\r\n",
-      "x-ixway-receipt-url: #{receipt_url}\r\n",
-      "x-ixway-receipt-token: #{@receipt_token}\r\n",
-      "content-length: #{byte_size(data)}\r\nconnection: close\r\n\r\n",
-      data
-    ])
-  end
-
-  defp send_failed_stream(socket, receipt_url) do
-    body = JSON.encode!(%{"error" => %{"message" => "unavailable"}})
-
-    :gen_tcp.send(socket, [
-      "HTTP/1.1 503 Service Unavailable\r\ncontent-type: application/json\r\n",
+      "HTTP/1.1 #{status}\r\ncontent-type: #{content_type}\r\n",
       "x-ixway-request-id: #{@request_id}\r\n",
       "x-ixway-receipt-url: #{receipt_url}\r\n",
       "x-ixway-receipt-token: #{@receipt_token}\r\n",
@@ -560,30 +490,26 @@ defmodule Lemieux.IxwayReceiptTest do
     ])
   end
 
-  defp send_success_stream(socket, receipt_url) do
-    data =
-      "data: " <>
-        JSON.encode!(%{
-          "choices" => [
-            %{"index" => 0, "delta" => %{"content" => "hello"}, "finish_reason" => nil}
-          ]
-        }) <>
-        "\n\ndata: " <>
-        JSON.encode!(%{
-          "choices" => [%{"index" => 0, "delta" => %{}, "finish_reason" => "stop"}],
-          "usage" => %{"prompt_tokens" => 12, "completion_tokens" => 3}
-        }) <>
-        "\n\ndata: [DONE]\n\n"
+  defp stream_response(503) do
+    {"503 Service Unavailable", "application/json",
+     JSON.encode!(%{error: %{message: "unavailable"}})}
+  end
 
-    :gen_tcp.send(socket, [
-      "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n",
-      "x-ixway-request-id: #{@request_id}\r\n",
-      "x-ixway-receipt-url: #{receipt_url}\r\n",
-      "x-ixway-receipt-token: #{@receipt_token}\r\n",
-      "content-length: #{byte_size(data)}\r\nconnection: close\r\n\r\n",
-      data
+  defp stream_response(:unanswered) do
+    sse([%{choices: [%{index: 0, delta: %{}, finish_reason: "length"}]}])
+  end
+
+  defp stream_response(nil) do
+    sse([
+      %{choices: [%{index: 0, delta: %{content: "hello"}, finish_reason: nil}]},
+      %{
+        choices: [%{index: 0, delta: %{}, finish_reason: "stop"}],
+        usage: %{prompt_tokens: 12, completion_tokens: 3}
+      }
     ])
   end
+
+  defp sse(events), do: {"200 OK", "text/event-stream", HTTPFixture.openai_sse(events)}
 
   defp reply(status, data, headers \\ []) do
     %{status: status, headers: headers, body: JSON.encode!(%{"data" => data})}
@@ -596,7 +522,7 @@ defmodule Lemieux.IxwayReceiptTest do
       receive do
         :release_receipt -> :ok
       after
-        5_000 -> :ok
+        60_000 -> exit(:receipt_not_released)
       end
     end
   end

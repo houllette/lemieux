@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
 
   defmodule Withhold do
@@ -25,8 +26,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   end
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(Path.join(cwd, ".git"))
+    cwd = Paths.git_root!(dir, "workspace")
     File.write!(Path.join(cwd, "value"), "broken")
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
@@ -44,8 +44,8 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     # within the supported budget under concurrent tests on a busy machine.
     options = %{options | config: %Config{settings: %{"capture" => %{"timeout_ms" => 2_000}}}}
     options = put_in(options.host.state_dir, Path.join(dir, "personal"))
-    supervisor = :"learning_loop_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
     host = [cwd: cwd, supervisor: supervisor, store: JSONL.new(Path.join(dir, "sessions"))]
     %{options: options, host: host, cwd: cwd}
   end
@@ -55,28 +55,12 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     for interactive <- [false, true] do
       File.write!(Path.join(ctx.cwd, "value"), "broken")
 
-      first =
-        Scripted.new([
-          Scripted.tool_call("fail", "bash", %{"command" => "make test"}),
-          Scripted.tool_call("read", "read", %{"path" => "value"}),
-          Scripted.tool_call("fix", "write", %{"path" => "value", "content" => "fixed"}),
-          Scripted.tool_call("pass", "bash", %{"command" => "make test"}),
-          Scripted.complete("fixed")
-        ])
+      first = Scripted.new(training_steps())
 
       run(ctx, first, "Fix the failing test", interactive)
       assert length(Scripted.requests(first)) == 5
 
-      second =
-        Scripted.new([
-          fn request ->
-            Scripted.complete(
-              if request.system =~ "Prior scoped experience",
-                do: "I will check the recurring verification failure first",
-                else: "No experience received"
-            )
-          end
-        ])
+      second = Scripted.new([Scripted.complete("answer")])
 
       run(ctx, second, "Investigate the next failing test", interactive)
       assert [request] = Scripted.requests(second)
@@ -87,13 +71,14 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       assert request.system =~ "[2,0]"
       refute request.system =~ "evidence_file"
       assert {:ok, status} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
-      assert status["retained"] >= 1
+      assert is_integer(status["retained"]) and status["retained"] >= 1
       assert status["last"]["action"] == "task_local_context"
       assert status["last"]["learning_requests"] == 0
       assert status["last"]["exposure_sha256"]
       assert status["delivery"]["outcome"] == "delivered"
       assert status["delivery"]["request_id"] == request.context.request_id
-      assert status["delivery"]["added_bytes"] > 0
+      added_bytes = status["delivery"]["added_bytes"]
+      assert is_integer(added_bytes) and added_bytes > 0
       assert status["delivery"]["guidance_count"] == 0
       refute JSON.encode!(status["delivery"]) =~ "make test"
       assert %{message: message} = inspect_command(ctx)
@@ -101,17 +86,13 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       refute message =~ "task_local_context"
       assert message =~ "#{status["delivery"]["added_bytes"]} bytes"
       refute message =~ "make test"
-      assert second_result = List.last(Scripted.requests(second)).system
-      assert String.contains?(second_result, "Observed verification_recovery")
+      assert request.system =~ "Observed verification_recovery"
     end
   end
 
   test "a common verb from the old command alone does not make a task relevant", ctx do
     train(ctx)
-    provider = Scripted.new([Scripted.complete("summary")])
-    run(ctx, provider, "Make a release summary", false)
-    [request] = Scripted.requests(provider)
-    refute request.system =~ "Prior scoped experience"
+    assert_no_experience(ctx, "summary", "Make a release summary")
     assert %{message: message} = inspect_command(ctx)
     assert message =~ "recall abstained"
     refute message =~ "abstained · recall abstained"
@@ -133,10 +114,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       assert request.system =~ "Prior scoped experience"
 
       changed = put_in(ctx.options.host.permission_mode, "read_only")
-      denied = Scripted.new([Scripted.complete("ordinary")])
-      run(changed, denied, "Investigate the next failing test", false)
-      assert [request] = Scripted.requests(denied)
-      refute request.system =~ "Prior scoped experience"
+      assert_no_experience(changed, "ordinary")
     else
       assert Enum.any?(prepared.harness.notices, &String.contains?(&1, "No OS sandbox"))
     end
@@ -144,17 +122,8 @@ defmodule Lemieux.CLI.Learning.LoopTest do
 
   test "a later hook can withhold prepared notes and inspection reports that loss", ctx do
     train(ctx)
-    provider = Scripted.new([Scripted.complete("answer")])
-
-    run(
-      %{ctx | host: Keyword.put(ctx.host, :extensions, [Withhold])},
-      provider,
-      "Investigate the next failing test",
-      false
-    )
-
-    assert [request] = Scripted.requests(provider)
-    refute request.system =~ "Prior scoped experience"
+    withheld = %{ctx | host: Keyword.put(ctx.host, :extensions, [Withhold])}
+    assert_no_experience(withheld, "answer")
     assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
     assert info["last"]["action"] == "task_local_context"
     assert info["delivery"]["outcome"] == "withheld"
@@ -173,7 +142,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert %{badge: "learning off"} = Loop.command(state, "off", "", context)
     assert %{badge: "learning off"} = Loop.command(state, "forget", "", context)
     assert {:ok, info} = Loop.inspect(state.home, ctx.cwd)
-    refute info["enabled"]
+    assert info["enabled"] == false
     File.write!(Path.join(info["evidence_directory"], "control.json"), "invalid")
     assert %{state: :unavailable, message: message} = inspect_command(ctx)
     assert message =~ "original task retained"
@@ -215,28 +184,18 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     base = with_experience.system |> String.split("\n\nPrior scoped experience") |> hd()
     assert {:ok, before_undo} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
 
-    for n <- 1..1000 do
-      File.write!(
-        Path.join([before_undo["evidence_directory"], "evidence", "quota-#{n}.json"]),
-        ""
-      )
-    end
+    directory = Path.join(before_undo["evidence_directory"], "evidence")
+    for n <- 1..1000, do: File.write!(Path.join(directory, "quota-#{n}.json"), "")
+    snapshot = fn -> Map.new(File.ls!(directory), &{&1, File.read!(Path.join(directory, &1))}) end
+    evidence = snapshot.()
 
     assert :ok = Loop.undo(ctx.options.host.state_dir, ctx.cwd)
     assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
     assert info["last"]["restored_system_sha256"] == Lemieux.Contract.sha256(base)
-    assert info["blocked"] != []
-    evidence = File.ls!(Path.join(info["evidence_directory"], "evidence"))
-
-    ordinary = Scripted.new([Scripted.complete("ordinary")])
-    run(ctx, ordinary, "Investigate the next failing test", false)
-    assert [request] = Scripted.requests(ordinary)
+    assert [_ | _] = info["blocked"]
+    request = assert_no_experience(ctx, "ordinary")
     assert request.system == base
-
-    assert Enum.all?(
-             evidence,
-             &File.exists?(Path.join([info["evidence_directory"], "evidence", &1]))
-           )
+    assert snapshot.() == evidence
   end
 
   test "one interactive session consumes earlier task experience and obeys an immediate opt-out",
@@ -268,24 +227,25 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   test "malformed or symlinked policy and busy storage preserve the original task", ctx do
     File.mkdir_p!(Path.join(ctx.cwd, ".lmx"))
     File.write!(Path.join(ctx.cwd, ".lmx/learning.json"), "{bad")
-    run(ctx, Scripted.new([Scripted.complete("ordinary")]), "test", false)
+    assert_no_experience(ctx, "ordinary", "test")
     refute File.exists?(Path.join(ctx.options.host.state_dir, "learning"))
 
     File.rm!(Path.join(ctx.cwd, ".lmx/learning.json"))
+    train(ctx)
+    recalled = Scripted.new([Scripted.complete("answer")])
+    run(ctx, recalled, "Investigate the next failing test", false)
+    assert [request] = Scripted.requests(recalled)
+    assert request.system =~ "Prior scoped experience"
     assert :ok = Loop.set_enabled(ctx.options.host.state_dir, ctx.cwd, true)
     assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
     File.mkdir!(Path.join(info["evidence_directory"], "control.lock"))
-    provider = Scripted.new([Scripted.complete("original retained")])
-    run(ctx, provider, "test", false)
-    assert [request] = Scripted.requests(provider)
-    refute request.system =~ "Prior scoped experience"
+    assert_no_experience(ctx, "original retained")
     File.rmdir!(Path.join(info["evidence_directory"], "control.lock"))
+    File.write!(Path.join(ctx.cwd, "value"), "broken")
     File.rm!(Path.join(info["evidence_directory"], "control.json"))
     File.ln_s!(Path.join(ctx.cwd, "value"), Path.join(info["evidence_directory"], "control.json"))
     assert {:error, :unsafe_learning_path} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
-    provider = Scripted.new([Scripted.complete("still ordinary")])
-    run(ctx, provider, "test", false)
-    assert length(Scripted.requests(provider)) == 1
+    assert_no_experience(ctx, "still ordinary", "test")
     assert File.read!(Path.join(ctx.cwd, "value")) == "broken"
   end
 
@@ -299,10 +259,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     assert :ok = Loop.undo(ctx.options.host.state_dir, ctx.cwd)
     assert {:ok, undone} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
     assert length(undone["blocked"]) == before_undo["retained"]
-    provider = Scripted.new([Scripted.complete("original behavior")])
-    run(ctx, provider, "Investigate the next failing test", false)
-    assert [request] = Scripted.requests(provider)
-    refute request.system =~ "Prior scoped experience"
+    assert_no_experience(ctx, "original behavior")
   end
 
   test "personal opt-out and changed model refuse reuse", ctx do
@@ -313,11 +270,17 @@ defmodule Lemieux.CLI.Learning.LoopTest do
           %{opts | model: "test:changed"},
           put_in(opts.config.settings["learning"], false)
         ] do
-      provider = Scripted.new([Scripted.complete("ordinary")])
-      run(%{ctx | options: options}, provider, "Investigate the next failing test", false)
-      assert [request] = Scripted.requests(provider)
-      refute request.system =~ "Prior scoped experience"
+      assert_no_experience(%{ctx | options: options}, "ordinary")
     end
+  end
+
+  defp assert_no_experience(ctx, reply, prompt \\ "Investigate the next failing test") do
+    provider = Scripted.new([Scripted.complete(reply)])
+    run(ctx, provider, prompt, false)
+    assert [request] = Scripted.requests(provider)
+    assert %{payload: %{"text" => ^prompt}} = Enum.find(request.entries, &(&1.type == :user))
+    refute request.system =~ "Prior scoped experience"
+    request
   end
 
   defp train(ctx), do: run(ctx, Scripted.new(training_steps()), "Fix the failing test", false)
@@ -331,22 +294,12 @@ defmodule Lemieux.CLI.Learning.LoopTest do
       Scripted.complete("fixed")
     ]
 
-  test "opt-out persists and takes effect for an already assembled session", ctx do
+  test "opt-out persists when a new session is assembled", ctx do
     assert :ok = Loop.set_enabled(ctx.options.host.state_dir, ctx.cwd, false)
-
-    provider =
-      Scripted.new([
-        fn request ->
-          refute request.system =~ "Prior scoped experience"
-          Scripted.complete("ordinary result")
-        end
-      ])
-
-    run(ctx, provider, "Investigate the failing test", false)
+    assert_no_experience(ctx, "ordinary result", "Investigate the failing test")
     assert {:ok, status} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
-    refute status["enabled"]
+    assert status["enabled"] == false
     assert status["retained"] == 0
-    assert length(Scripted.requests(provider)) == 1
   end
 
   test "forget removes recalled content and captures but preserves opt-out, history and accounting",
@@ -354,11 +307,16 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     train(ctx)
     home = ctx.options.host.state_dir
     assert {:ok, before_forget} = Loop.inspect(home, ctx.cwd)
-    assert before_forget["retained"] > 0
+    assert is_integer(before_forget["retained"]) and before_forget["retained"] > 0
     root = before_forget["evidence_directory"]
-    audit = Path.join(root, "refinement/held/usage.json")
-    File.mkdir_p!(Path.dirname(audit))
-    File.write!(audit, ~s({"state":"unknown","allocated_slots":48}))
+
+    audit =
+      Paths.write(
+        root,
+        "refinement/held/usage.json",
+        ~s({"state":"unknown","allocated_slots":48})
+      )
+
     transcripts = Path.join(ctx.tmp_dir, "sessions")
     history = Map.new(Path.wildcard(Path.join(transcripts, "*.jsonl")), &{&1, File.read!(&1)})
     assert map_size(history) > 0
@@ -366,7 +324,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
 
     assert :ok = Loop.forget(home, ctx.cwd)
     assert {:ok, forgotten} = Loop.inspect(home, ctx.cwd)
-    refute forgotten["enabled"]
+    assert forgotten["enabled"] == false
     assert forgotten["retained"] == 0
     assert forgotten["last"]["action"] == "forget"
     assert {:ok, []} = Capture.history(Path.join(home, "capture"), ctx.cwd)
@@ -378,10 +336,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
            end)
 
     assert :ok = Loop.set_enabled(home, ctx.cwd, true)
-    provider = Scripted.new([Scripted.complete("fresh context")])
-    run(ctx, provider, "Investigate the next failing test", false)
-    assert [request] = Scripted.requests(provider)
-    refute request.system =~ "Prior scoped experience"
+    assert_no_experience(ctx, "fresh context")
     assert :ok = Loop.forget(home, ctx.cwd)
   end
 
@@ -430,8 +385,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     home = ctx.options.host.state_dir
     assert :ok = Loop.set_enabled(home, ctx.cwd, false)
     assert {:ok, info} = Loop.inspect(home, ctx.cwd)
-    evidence = Path.join(info["evidence_directory"], "evidence")
-    File.mkdir_p!(evidence)
+    evidence = Paths.directory!(info["evidence_directory"], "evidence")
     for n <- 1..1000, do: File.write!(Path.join(evidence, "quota-#{n}.json"), "")
 
     assert {:ok, full} = Loop.inspect(home, ctx.cwd)
@@ -574,7 +528,7 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     # hooks. CI can legitimately take longer than one event's five-second
     # window for all of that. Await the bounded prompt's completion first;
     # the subscriber must still receive its terminal event at the default wait.
-    assert {:ok, _result} = Session.await(session, prompt)
-    assert_receive {:lemieux, ^id, {:finished, _reason}}
+    assert {:ok, %{error: nil}} = Session.await(session, prompt)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
   end
 end

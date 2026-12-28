@@ -48,19 +48,13 @@ defmodule Lemieux.A2A.Transport.HTTP do
     end
   end
 
-  @impl Lemieux.A2A.Transport
-  def get_task(url, id), do: get_task(url, id, [])
-
   @spec get_task(url :: String.t(), id :: String.t(), opts :: keyword()) :: tuple()
   @impl Lemieux.A2A.Transport
-  def get_task(url, id, opts), do: task(url, :get_task, Request.get_task(id, opts), opts)
-
-  @impl Lemieux.A2A.Transport
-  def cancel_task(url, id), do: cancel_task(url, id, [])
+  def get_task(url, id, opts \\ []), do: task(url, :get_task, Request.get_task(id, opts), opts)
 
   @spec cancel_task(url :: String.t(), id :: String.t(), opts :: keyword()) :: tuple()
   @impl Lemieux.A2A.Transport
-  def cancel_task(url, id, opts),
+  def cancel_task(url, id, opts \\ []),
     do: task(url, :cancel_task, Request.cancel_task(id, opts), opts)
 
   defp task(url, method, params, opts),
@@ -72,12 +66,9 @@ defmodule Lemieux.A2A.Transport.HTTP do
 
   defp match_response(error, _), do: error
 
-  @impl Lemieux.A2A.Transport
-  def card(url), do: card(url, [])
-
   @spec card(url :: String.t(), opts :: keyword()) :: tuple()
   @impl Lemieux.A2A.Transport
-  def card(url, opts), do: operation(url, :card, %{}, opts)
+  def card(url, opts \\ []), do: operation(url, :card, %{}, opts)
 
   @doc """
   Returns the public card and its JSON-RPC URL. For negotiated calls including

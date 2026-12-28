@@ -2,65 +2,31 @@ defmodule Lemieux.ApprovalTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias Lemieux.TUITest.Echo
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_approval_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
-
-  defmodule Echo do
-    @moduledoc false
-    @behaviour Lemieux.Tool
-
-    @impl Lemieux.Tool
-    def name, do: "echo"
-    @impl Lemieux.Tool
-    def description, do: "Echoes what it is given."
-    @impl Lemieux.Tool
-    def schema, do: %{"type" => "object", "properties" => %{}}
-
-    @impl Lemieux.Tool
-    def run(%{"say" => say}, _context), do: {:ok, "echo: #{say}"}
-
-    @impl Lemieux.Tool
-    def parallel_safe?, do: true
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp call(id \\ "t1", say \\ "hello"),
     do: %{id: id, name: "echo", arguments: %{"say" => say}}
 
   # A session whose one tool call is waiting on somebody to approve it.
   defp start_pending(context, opts \\ []) do
-    provider =
-      Scripted.new([
-        [{:tool_call, call()}, {:done, :tool_calls}],
-        [{:text_delta, "done"}, {:done, :stop}]
-      ])
+    script = [
+      [{:tool_call, call()}, {:done, :tool_calls}],
+      [{:text_delta, "done"}, {:done, :stop}]
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [Echo],
-          hooks: [before_tool_call: fn _call, _context -> :pending end]
-        ]
-        |> Keyword.merge(opts)
-      )
+    defaults = [tools: [Echo], hooks: [before_tool_call: fn _call, _context -> :pending end]]
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "use the tool")
+    {session, provider} =
+      SessionFixtures.start_session(context, script, Keyword.merge(defaults, opts))
+
+    id = SessionFixtures.begin_turn(session, "use the tool")
 
     assert_receive {:lemieux, ^id, {:tool_approval, parked}}
 
@@ -114,42 +80,37 @@ defmodule Lemieux.ApprovalTest do
     end
   end
 
+  defp resolve_pending(context, decision, opts \\ []) do
+    {session, provider, _parked} = start_pending(context, opts)
+    assert :ok = Session.resolve_tool(session, "t1", decision)
+    SessionFixtures.await_stop(session)
+    SessionFixtures.tool_result(provider)
+  end
+
+  defp attention_hooks do
+    parent = self()
+
+    [
+      before_tool_call: fn _call, _context -> :pending end,
+      attention: fn attention, _context -> send(parent, {:attention_state, attention.state}) end
+    ]
+  end
+
   describe "resolve_tool/3" do
     test "an allow runs the call and the loop carries on", context do
-      {session, provider, _parked} = start_pending(context)
-      id = Session.id(session)
-
-      assert :ok = Session.resolve_tool(session, "t1", :allow)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = resolve_pending(context, :allow)
       assert payload["output"] == "echo: hello"
       refute payload["error"]
     end
 
     test "a denial becomes the result the model reads, with the reason", context do
-      {session, provider, _parked} = start_pending(context)
-      id = Session.id(session)
-
-      assert :ok = Session.resolve_tool(session, "t1", {:deny, "not on my watch"})
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = resolve_pending(context, {:deny, "not on my watch"})
       assert payload["output"] =~ "not on my watch"
       assert payload["error"]
     end
 
     test "a rewrite runs the call with the arguments it was given", context do
-      {session, provider, _parked} = start_pending(context)
-      id = Session.id(session)
-
-      assert :ok = Session.resolve_tool(session, "t1", {:rewrite, %{"say" => "something else"}})
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = resolve_pending(context, {:rewrite, %{"say" => "something else"}})
       assert payload["output"] == "echo: something else"
       assert payload["arguments"] == %{"say" => "something else"}
     end
@@ -184,7 +145,7 @@ defmodule Lemieux.ApprovalTest do
             receive do: (:release -> :ok)
           end
 
-          send(parent, {:attention, attention.state, attention, hook_context.session_id})
+          send(parent, {:attention, attention, hook_context.session_id})
           :ignored
         end
       ]
@@ -197,10 +158,9 @@ defmodule Lemieux.ApprovalTest do
 
       send(observer, :release)
 
-      assert_receive {:attention, :waiting, %{state: :waiting, call_id: "t1", kind: :approval},
-                      ^id}
+      assert_receive {:attention, %{state: :waiting, call_id: "t1", kind: :approval}, ^id}
 
-      assert_receive {:attention, :working, %{state: :working}, ^id}
+      assert_receive {:attention, %{state: :working}, ^id}
       assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
@@ -218,36 +178,20 @@ defmodule Lemieux.ApprovalTest do
     end
 
     test "working waits until the final parked call releases", context do
-      parent = self()
-
-      provider =
-        Scripted.new([
-          [
-            {:tool_call, call("t1", "one")},
-            {:tool_call, call("t2", "two")},
-            {:done, :tool_calls}
-          ],
-          [{:done, :stop}]
-        ])
-
-      hooks = [
-        before_tool_call: fn _call, _context -> :pending end,
-        attention: fn attention, _context -> send(parent, {:attention_state, attention.state}) end
+      script = [
+        [
+          {:tool_call, call("t1", "one")},
+          {:tool_call, call("t2", "two")},
+          {:done, :tool_calls}
+        ],
+        [{:done, :stop}]
       ]
 
-      assert {:ok, session} =
-               Lemieux.start_session(
-                 supervisor: context.runtime,
-                 provider: provider,
-                 store: context.store,
-                 model: "test:model",
-                 subscriber: self(),
-                 tools: [Echo],
-                 hooks: hooks
-               )
+      {session, _provider} =
+        SessionFixtures.start_session(context, script, tools: [Echo], hooks: attention_hooks())
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "use both tools")
+      id = SessionFixtures.begin_turn(session, "use both tools")
+
       assert_receive {:attention_state, :waiting}
       assert_receive {:attention_state, :waiting}
 
@@ -264,15 +208,8 @@ defmodule Lemieux.ApprovalTest do
     # An unattended session that waits forever is the failure this exists to
     # prevent: it looks like a working agent and is a stuck process.
     test "the call times out into a denial the model can read", context do
-      parent = self()
-
-      hooks = [
-        before_tool_call: fn _call, _context -> :pending end,
-        attention: fn attention, _context -> send(parent, {:attention_state, attention.state}) end
-      ]
-
       {session, provider, _parked} =
-        start_pending(context, approval_timeout: 30, hooks: hooks)
+        start_pending(context, approval_timeout: 30, hooks: attention_hooks())
 
       id = Session.id(session)
 
@@ -280,21 +217,13 @@ defmodule Lemieux.ApprovalTest do
       assert_receive {:attention_state, :working}
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] =~ "nobody"
       assert payload["error"]
     end
 
     test "a resolution that arrives first wins, and no timeout fires", context do
-      {session, provider, _parked} = start_pending(context, approval_timeout: 10_000)
-      id = Session.id(session)
-
-      :ok = Session.resolve_tool(session, "t1", :allow)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
-
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = resolve_pending(context, :allow, approval_timeout: 10_000)
       assert payload["output"] == "echo: hello"
     end
   end
@@ -304,8 +233,7 @@ defmodule Lemieux.ApprovalTest do
       {session, _provider, _parked} = start_pending(context)
       id = Session.id(session)
 
-      :ok = Session.cancel(session)
-      assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+      SessionFixtures.cancel_turn(session, id)
 
       assert Session.snapshot(session).status == :idle
       assert Session.snapshot(session).pending == []
@@ -313,14 +241,7 @@ defmodule Lemieux.ApprovalTest do
     end
 
     test "notifies attention that work resumed after dropping a parked call", context do
-      parent = self()
-
-      hooks = [
-        before_tool_call: fn _call, _context -> :pending end,
-        attention: fn attention, _context -> send(parent, {:attention_state, attention.state}) end
-      ]
-
-      {session, _provider, _parked} = start_pending(context, hooks: hooks)
+      {session, _provider, _parked} = start_pending(context, hooks: attention_hooks())
 
       assert_receive {:attention_state, :waiting}
       :ok = Session.cancel(session)

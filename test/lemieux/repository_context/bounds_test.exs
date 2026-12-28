@@ -5,6 +5,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
   alias Lemieux.RepositoryContext
   alias Lemieux.RepositoryContext.Index
   alias Lemieux.RepositoryContext.Reader
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -143,8 +144,8 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
     tmp_dir: root
   } do
     File.write!(Path.join(root, "a.ex"), "hello")
-    other_root = Path.join(root, "other")
-    File.mkdir_p!(other_root)
+    other_root = Paths.directory!(root, "other")
+
     File.write!(Path.join(other_root, "a.ex"), "other")
 
     other =
@@ -241,8 +242,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
   end
 
   test "noncanonical spellings cannot bypass a logical path predicate", %{tmp_dir: root} do
-    File.mkdir_p!(Path.join(root, "sub"))
-    File.write!(Path.join(root, "sub/private.ex"), "PRIVATE SOURCE")
+    Paths.write(root, "sub/private.ex", "PRIVATE SOURCE")
 
     scoped = %{
       id: "app",
@@ -302,9 +302,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
     assert length(result.structured_content["items"]) == 1
   end
 
-  test "a blocked adapter is killed at the deadline without disclosing its state", %{
-    tmp_dir: root
-  } do
+  defp blocked_adapter(timeout) do
     owner = self()
 
     backend = fn _ ->
@@ -312,11 +310,16 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
       Process.sleep(60_000)
     end
 
-    tool =
-      RepositoryContext.new(
-        repositories: [%{id: "app", backend: {Backend, backend}}],
-        timeout_ms: 100
-      )
+    RepositoryContext.new(
+      repositories: [%{id: "app", backend: {Backend, backend}}],
+      timeout_ms: timeout
+    )
+  end
+
+  test "a blocked adapter is killed at the deadline without disclosing its state", %{
+    tmp_dir: root
+  } do
+    tool = blocked_adapter(100)
 
     assert {:ok, result} = RepositoryContext.run(tool, %{"operation" => "map"}, ctx(root))
     assert_receive {:worker, worker}
@@ -327,18 +330,7 @@ defmodule Lemieux.RepositoryContext.BoundsTest do
   test "cancelling the caller kills an adapter still awaiting an external answer", %{
     tmp_dir: root
   } do
-    owner = self()
-
-    backend = fn _ ->
-      send(owner, {:worker, self()})
-      Process.sleep(60_000)
-    end
-
-    tool =
-      RepositoryContext.new(
-        repositories: [%{id: "app", backend: {Backend, backend}}],
-        timeout_ms: 10_000
-      )
+    tool = blocked_adapter(10_000)
 
     caller = spawn(fn -> RepositoryContext.run(tool, %{"operation" => "map"}, ctx(root)) end)
     on_exit(fn -> Process.exit(caller, :kill) end)

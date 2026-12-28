@@ -10,6 +10,8 @@ for {name, _value} <- System.get_env(),
     name not in ["LMX_CONFIG", "LMX_PROJECT_MCP"],
     do: System.delete_env(name)
 
+Code.require_file("support/update_helper.exs", __DIR__)
+
 # Tests tagged :unix need what only Unix has: /bin/sh and POSIX signals
 # (`kill`, SIGTERM traps), Unix file modes, symbolic links, `:` in PATH. The
 # release workflow runs this suite on Windows too, where they cannot pass, and

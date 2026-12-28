@@ -5,7 +5,6 @@ unless System.argv() == ["--execute"], do: raise("pass --execute to run live res
 
 Code.require_file("live_setup.exs", __DIR__)
 
-alias Lemieux.CLI.Config
 alias Lemieux.CLI.Options
 alias Lemieux.CLI.Runtime
 alias Lemieux.Session
@@ -13,8 +12,7 @@ alias Lemieux.Store.JSONL
 alias ResearchBench.LiveSetup
 
 config = LiveSetup.config()
-brave_key = System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
-unless is_binary(brave_key) and brave_key != "", do: raise("missing Brave key")
+brave_key = LiveSetup.brave_key!(config, "missing Brave key")
 
 # RESEARCH_MODEL and RESEARCH_EFFORT; see live_setup.exs.
 %{model: model, effort: effort, provider: provider, secrets: secrets} =

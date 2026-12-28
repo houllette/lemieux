@@ -47,12 +47,7 @@ defmodule Lmx.Update.Signature do
 
   @doc "The release-signing public key compiled into this build, or `:unset`."
   @spec pinned() :: {:ok, public_key()} | :unset
-  def pinned do
-    case parse_public_key(@pinned) do
-      {:ok, key} -> {:ok, key}
-      :unset -> :unset
-    end
-  end
+  def pinned, do: parse_public_key(@pinned)
 
   @doc "The pinned key file's text as compiled into this build, trimmed."
   @spec pinned_text() :: String.t()

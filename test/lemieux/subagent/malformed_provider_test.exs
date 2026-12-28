@@ -7,13 +7,13 @@ defmodule Lemieux.Subagent.MalformedProviderTest do
   # child — siblings, results and all.
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1, definition: 2]
+
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
-  alias Lemieux.Tools
 
   @moduletag :tmp_dir
 
@@ -21,48 +21,15 @@ defmodule Lemieux.Subagent.MalformedProviderTest do
   # built from it. It must not reach the envelope the parent model reads.
   @secret "sk-live-not-a-provider"
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([Scripted.complete("parent")], estimated_cost_usd: 0.01),
-        store: JSONL.new(context.tmp_dir),
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{parent: parent}
-  end
+  setup {LemieuxTest.SessionFixtures, :parent_setup}
 
   defp request(id) do
-    definition =
-      Definition.new(
-        id: id,
-        description: "Investigates #{id}",
-        system_prompt: "Return concise sourced findings.",
-        model: "test:child",
-        tools: [Tools.Read],
-        timeout: 5_000,
-        max_cost_usd: 0.1
-      )
-
+    definition = definition(id, timeout: 5_000)
     Request.new(definition, Task.new(objective: "investigate #{id}", snapshot: %{"git" => "a"}))
   end
 
   defp answers do
-    body =
-      JSON.encode!(%{
-        "answer" => "the answer",
-        "findings" => [],
-        "artifacts" => [],
-        "uncertainties" => [],
-        "coverage" => %{"searched" => ["lib"], "skipped" => []}
-      })
+    body = answer_body("the answer")
 
     Scripted.new([Scripted.complete(body, usage: %{"input_tokens" => 7, "cost_usd" => 0.02})],
       estimated_cost_usd: 0.01

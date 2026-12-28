@@ -1,5 +1,7 @@
 import copy
-def patch(value):
+
+
+def solve(value):
     document = copy.deepcopy(value["document"])
     original = copy.deepcopy(document)
     for operation in value["operations"]:
@@ -25,5 +27,3 @@ def patch(value):
         else:
             return {"ok": False, "document": original}
     return {"ok": True, "document": document}
-
-solve = patch

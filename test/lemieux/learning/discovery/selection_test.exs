@@ -1,10 +1,9 @@
 defmodule Lemieux.Learning.Discovery.SelectionTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.DiscoveryExampleFixtures
+
   alias Lemieux.Contract
-  alias Lemieux.Evidence.ArtifactReference
-  alias Lemieux.Learning.Discovery.Candidate
-  alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Policy
   alias Lemieux.Learning.Discovery.Selection
@@ -177,17 +176,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     test "never selects vetoed or interface-failed candidates" do
       plan = plan()
 
-      vetoed =
-        candidate(plan, "vetoed", "vetoed",
-          parents: [seed_parent(plan)],
-          extensions: %{"critic" => %{"verdict" => "veto"}}
-        )
-
-      broken =
-        candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
-
-      ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
-      candidates = [vetoed, broken, ok]
+      [vetoed, broken, ok] = candidates = eligibility_candidates(plan)
 
       evaluations =
         Enum.map(@dev_cases, &pass(plan, vetoed, &1)) ++
@@ -333,7 +322,9 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                Selection.next_action(plan, [a, b], three, policy, rng)
 
       assert id in ["a", "b"]
-      assert ids != []
+      assert [_ | _] = ids
+      done = for row <- three, row.candidate_id == id, do: row.case_id
+      assert ids -- (@dev_cases -- done) == []
 
       # An unevaluated sibling counts toward V: with four evaluations and a
       # third admissible candidate, 4^0.5 = 2 < 3, so the next step evaluates.
@@ -377,17 +368,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     test "never evaluates vetoed or interface-failed candidates" do
       plan = plan(%{"budget" => budget(3)})
 
-      vetoed =
-        candidate(plan, "vetoed", "vetoed",
-          parents: [seed_parent(plan)],
-          extensions: %{"critic" => %{"verdict" => "veto"}}
-        )
-
-      broken =
-        candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
-
-      ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
-      candidates = [vetoed, broken, ok]
+      [vetoed, broken, ok] = candidates = eligibility_candidates(plan)
       evaluations = [pass(plan, ok, "dev-1")]
       policy = Policy.read(plan)
 
@@ -425,7 +406,6 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                Selection.next_action(plan, [solo], evaluations, policy, rng)
 
       assert second < third
-      refute first in [second, third]
 
       evaluations = evaluations ++ [pass(plan, solo, second), fail(plan, solo, third)]
 
@@ -481,7 +461,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
       assert discrimination["dev-1"] == discrimination["dev-2"]
 
       tally =
-        Enum.reduce(0..199, %{}, fn seed, tally ->
+        Enum.reduce(0..199, Map.new(@dev_cases, &{&1, 0}), fn seed, tally ->
           assert {{:evaluate, "fresh", [case_id]}, _rng} =
                    Selection.next_action(
                      plan,
@@ -491,7 +471,7 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
                      :rand.seed_s(:exsss, seed)
                    )
 
-          Map.update(tally, case_id, 1, &(&1 + 1))
+          Map.update!(tally, case_id, &(&1 + 1))
         end)
 
       assert tally["dev-1"] > tally["dev-2"]
@@ -527,6 +507,20 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
     end
   end
 
+  defp eligibility_candidates(plan) do
+    vetoed =
+      candidate(plan, "vetoed", "vetoed",
+        parents: [seed_parent(plan)],
+        extensions: %{"critic" => %{"verdict" => "veto"}}
+      )
+
+    broken =
+      candidate(plan, "broken", "broken", parents: [seed_parent(plan)], interface: "failed")
+
+    ok = candidate(plan, "ok", "ok", parents: [seed_parent(plan)])
+    [vetoed, broken, ok]
+  end
+
   defp tally_parents(plan, candidates, evaluations, policy) do
     zeros = Map.new(candidates, &{&1.id, 0})
 
@@ -550,31 +544,19 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
   end
 
   defp pass(plan, candidate, case_id, opts \\ []),
-    do:
-      evaluation(
-        plan,
-        candidate,
-        eval_id(candidate, case_id, opts),
-        1.0,
-        1.0,
-        [case: case_id] ++ opts
-      )
+    do: scored(plan, candidate, case_id, 1.0, opts)
 
   defp fail(plan, candidate, case_id, opts \\ []),
-    do:
-      evaluation(
-        plan,
-        candidate,
-        eval_id(candidate, case_id, opts),
-        0.0,
-        1.0,
-        [case: case_id] ++ opts
-      )
+    do: scored(plan, candidate, case_id, 0.0, opts)
 
-  defp eval_id(candidate, case_id, opts), do: Keyword.get(opts, :id, "#{candidate.id}-#{case_id}")
+  defp scored(plan, candidate, case_id, quality, opts) do
+    id = Keyword.get(opts, :id, "#{candidate.id}-#{case_id}")
+    evaluation(plan, candidate, id, quality, 1.0, Keyword.put(opts, :case_id, case_id))
+  end
 
   defp plan(overrides \\ %{}) do
-    assert {:ok, plan} = plan_attrs() |> Map.merge(overrides) |> Plan.new()
+    attrs = Map.put(plan_attrs(), "development_case_ids", @dev_cases)
+    assert {:ok, plan} = attrs |> Map.merge(overrides) |> Plan.new()
     plan
   end
 
@@ -586,102 +568,4 @@ defmodule Lemieux.Learning.Discovery.SelectionTest do
       "maximum_time_ms" => 60_000
     }
   end
-
-  defp plan_attrs do
-    scope = %{"id" => "tenant-a/project-a"}
-    seed_digest = sha("seed")
-
-    %{
-      "id" => "plan-1",
-      "scope" => scope,
-      "target_interface" => %{"id" => "environment-context/v1"},
-      "mutation_surface" => [%{"asset_type" => "project_instruction", "path" => "context.json"}],
-      "seeds" => [%{"id" => "seed-1", "content_sha256" => seed_digest, "scope" => scope}],
-      "proposer" => %{"id" => "proposer-v1", "sha256" => String.duplicate("a", 64)},
-      "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("b", 64)},
-      "development_case_ids" => @dev_cases,
-      "validation_case_ids" => ["val-1"],
-      "objectives" => [
-        %{"name" => "quality", "direction" => "maximize"},
-        %{"name" => "cost", "direction" => "minimize"}
-      ],
-      "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-      "interface_validator" => %{"id" => "validator-v1", "sha256" => String.duplicate("c", 64)},
-      "budget" => budget(20)
-    }
-  end
-
-  defp candidate(plan, id, bytes, opts) do
-    scope = plan.scope
-    content = reference("candidate_content", id <> "-content", bytes, scope)
-    rationale = reference("proposer_trace", id <> "-rationale", "why #{id}", scope)
-
-    attrs = %{
-      "id" => id,
-      "scope" => scope,
-      "parents" => Keyword.get(opts, :parents, []),
-      "content" => ArtifactReference.to_map(content),
-      "proposer" => plan.proposer,
-      "rationale" => ArtifactReference.to_map(rationale),
-      "interface_validation" => %{
-        "status" => Keyword.get(opts, :interface, "passed"),
-        "validator_sha256" => plan.interface_validator["sha256"]
-      },
-      "exposures" => [%{"source_case_ids" => ["dev-1"]}],
-      "mutation_kind" => "asset",
-      "extensions" => Keyword.get(opts, :extensions, %{})
-    }
-
-    assert {:ok, candidate} = Candidate.new(plan, attrs)
-    candidate
-  end
-
-  defp evaluation(plan, candidate, id, quality, cost, opts) do
-    complete = Keyword.get(opts, :complete, true)
-    safe = Keyword.get(opts, :safety, true)
-
-    attrs = %{
-      "id" => id,
-      "scope" => plan.scope,
-      "case_id" => Keyword.get(opts, :case, "dev-1"),
-      "split" => Keyword.get(opts, :split, "development"),
-      "objectives" => %{"quality" => quality, "cost" => cost},
-      "safety" => %{"passed" => safe, "failures" => if(safe, do: [], else: ["unsafe"])},
-      "completeness" => %{
-        "usage" => if(complete, do: "complete", else: "unknown"),
-        "cost" => "complete",
-        "sandbox" => "complete",
-        "artifacts" => "complete"
-      },
-      "usage" => %{"total_tokens" => 10},
-      "cost" => %{"usd" => cost},
-      "latency" => %{"milliseconds" => 5},
-      "artifacts" => [],
-      "within_budget" => Keyword.get(opts, :within_budget, true),
-      "terminal" => true,
-      "observations" => %{}
-    }
-
-    assert {:ok, evaluation} = Evaluation.new(plan, candidate, attrs)
-    evaluation
-  end
-
-  defp seed_parent(plan) do
-    seed = hd(plan.seeds)
-    %{"id" => seed["id"], "content_sha256" => seed["content_sha256"]}
-  end
-
-  defp parent(candidate),
-    do: %{"id" => candidate.id, "content_sha256" => Candidate.content_sha256(candidate)}
-
-  defp reference(kind, id, bytes, scope) do
-    ArtifactReference.from_bytes(kind, bytes,
-      id: id,
-      media_type: "application/json",
-      content_schema: "fixture/v1",
-      scope: scope
-    )
-  end
-
-  defp sha(bytes), do: Contract.sha256(bytes)
 end

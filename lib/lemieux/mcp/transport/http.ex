@@ -138,9 +138,6 @@ defmodule Lemieux.MCP.Transport.HTTP do
        max_body_bytes: Map.get(config, :max_body_bytes, @max_body_bytes),
        session_id: nil,
        schemas: %{},
-       # How this host authorizes, or nil. Never part of the server's JSON
-       # configuration: it holds a function and a credential store, and that
-       # configuration is written to the transcript.
        auth: Map.get(config, :auth),
        interactive_auth: Map.get(config, :interactive_auth, true),
        token: nil,
@@ -242,9 +239,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
     end
   end
 
-  defp post(state, message, timeout), do: post(state, message, timeout, @attempts)
-
-  defp post(state, message, timeout, attempts) do
+  defp post(state, message, timeout, attempts \\ @attempts) do
     max_bytes = Map.get(state, :max_body_bytes, @max_body_bytes)
     deadline = if is_integer(timeout), do: System.monotonic_time(:millisecond) + timeout
 
@@ -364,10 +359,6 @@ defmodule Lemieux.MCP.Transport.HTTP do
     end
   end
 
-  # An error somebody can act on rather than a bare status. With no
-  # `Lemieux.MCP.Auth` attached lemieux performs no OAuth flow, so the useful
-  # thing it can do is say exactly what the server asked for and both ways to
-  # answer it.
   defp unauthorised(state, response) do
     said =
       case challenge_header(response) do
@@ -399,8 +390,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
     |> put_name(params)
     |> put_params(state, method, params)
     |> put_session(state)
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-    |> Map.new()
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
   defp downcase_headers(headers) do
@@ -445,9 +435,6 @@ defmodule Lemieux.MCP.Transport.HTTP do
   defp put_session(headers, state), do: Map.put(headers, "mcp-session-id", state.session_id)
 
   defp encode_value(nil), do: nil
-  defp encode_value(true), do: "true"
-  defp encode_value(false), do: "false"
-  defp encode_value(value) when is_integer(value), do: Integer.to_string(value)
 
   defp encode_value(value) when is_binary(value) do
     if header_safe?(value), do: value, else: encode_base64(value)
@@ -464,7 +451,6 @@ defmodule Lemieux.MCP.Transport.HTTP do
 
   defp encode_base64(value), do: @sentinel_prefix <> Base.encode64(value) <> @sentinel_suffix
 
-  # Only a legacy server mints one; this revision has no sessions.
   defp remember_session(state, response) do
     case Req.Response.get_header(response, "mcp-session-id") do
       [id | _rest] -> %{state | session_id: id}
@@ -486,10 +472,7 @@ defmodule Lemieux.MCP.Transport.HTTP do
     |> Enum.any?(&String.contains?(&1, "text/event-stream"))
   end
 
-  # The response terminates the stream. Taking the last decodable frame that
-  # is a response skips progress notifications without needing to know what
-  # they are; the notifications themselves are kept, because the ones that are
-  # not about this request — a changed tool list — are the client's business.
+  # Keep unrelated notifications such as a tool list change for the client.
   defp from_event_stream(body) do
     frames =
       body
@@ -549,10 +532,8 @@ defmodule Lemieux.MCP.Transport.HTTP do
         message
 
       _otherwise ->
-        # An empty or unreadable body on an error status is the signal that a
-        # server predates all of this. Reported as a JSON-RPC error that
-        # `Protocol.classify/1` reads as legacy, so the client falls back
-        # rather than treating a fallback as a failure.
+        # During discovery, Protocol.classify/1 treats code zero as the
+        # signal to try a legacy handshake.
         %{
           "error" => %{
             "code" => 0,

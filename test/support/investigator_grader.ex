@@ -19,7 +19,7 @@ defmodule LemieuxTest.InvestigatorGrader do
   defp run_task(task, facts) do
     # Five copies per task left over 21,000 files for one on_exit callback,
     # which timed out and invalidated the whole v2 corpus. Remove each
-    # fixture as soon as its five read-only checks have finished.
+    # fixture as soon as its checks have finished.
     workspace = Path.join(System.tmp_dir!(), "lemieux-grader-" <> Lemieux.ID.generate())
     File.mkdir!(workspace)
 
@@ -32,38 +32,55 @@ defmodule LemieuxTest.InvestigatorGrader do
   end
 
   defp verdicts(task, facts) do
-    answer = Enum.map_join(facts, "\n", &hd(String.split(&1, ":L")))
-    [claim, path] = facts |> hd() |> String.split(" @")
-    key = claim |> String.split("=") |> hd()
-    source = hd(String.split(path, ":L"))
+    [first | rest] = lines = Enum.map(facts, &hd(String.split(&1, ":L")))
+    [claim, source] = String.split(first, " @")
+    key = hd(String.split(claim, "="))
+    answer = Enum.join(lines, "\n")
+    grade = &Command.grade(task.grader, task, &1)
 
-    # The reference answer runs last. Its grader also checks the fixture
-    # checksums, so an earlier run changing an input fails this case.
-    replies = [
+    wrong = [
       empty: "",
       non_answer: @wrong_answer,
+      duplicate: answer <> "\n" <> first,
       contradictory: answer <> "\n#{key}=wrong @#{source}",
-      wrong_source: String.replace(answer, "@" <> source, "@elsewhere"),
-      reference: answer
+      wrong_source: String.replace(answer, "@" <> source, "@elsewhere")
     ]
 
-    for {kind, reply} <- replies, into: %{} do
-      {kind, Command.grade(task.grader, task, reply)}
-    end
+    # Swapping two citations preserves both sets while breaking their pairing.
+    wrong =
+      case Enum.find(rest, &(not String.ends_with?(&1, " @" <> source))) do
+        nil ->
+          wrong
+
+        other ->
+          [second, path] = String.split(other, " @")
+          swapped = ["#{claim} @#{path}", "#{second} @#{source}" | List.delete(rest, other)]
+          [{:swapped, Enum.join(swapped, "\n")} | wrong]
+      end
+
+    results = Map.new(wrong, fn {kind, reply} -> {kind, grade.(reply)} end)
+    reference = grade.(answer)
+
+    # Change only the disposable copy, after the last clean reference check.
+    File.write!(Path.join(task.cwd, source), "\n", [:append])
+    %{wrong: results, reference: reference, modified: grade.(answer), source: source}
   end
 
   @spec assert_verdicts(verdicts :: map()) :: :ok
   def assert_verdicts(verdicts) do
-    for kind <- [:empty, :non_answer, :contradictory, :wrong_source] do
-      assert {:ok, result} = Map.fetch!(verdicts, kind)
-      assert %{"passed" => false, "exit_status" => 1, "timed_out" => false} = result
-
-      assert result["output"] =~ "incorrect or missing report facts",
-             "#{kind} failed for the wrong reason: #{result["output"]}"
+    for {kind, result} <- verdicts.wrong do
+      assert_rejected(result, kind, "incorrect or missing report facts")
     end
 
-    assert {:ok, reference} = Map.fetch!(verdicts, :reference)
+    assert {:ok, reference} = verdicts.reference
     assert reference["passed"], "reference answer failed: #{reference["output"]}"
+    assert_rejected(verdicts.modified, :modified, "#{verdicts.source} was modified")
+  end
+
+  defp assert_rejected(verdict, kind, reason) do
+    assert {:ok, result} = verdict
+    assert %{"passed" => false, "exit_status" => 1, "timed_out" => false} = result
+    assert result["output"] =~ reason, "#{kind} failed for the wrong reason: #{result["output"]}"
     :ok
   end
 end

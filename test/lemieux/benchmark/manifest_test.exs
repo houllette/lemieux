@@ -20,8 +20,7 @@ defmodule Lemieux.Benchmark.ManifestTest do
         ]
       })
 
-    path = Path.join(context.tmp_dir, "manifest.json")
-    File.write!(path, json)
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "manifest.json", json)
 
     assert {:ok, manifest} = Manifest.read(path)
     assert manifest.metadata == %{"suite" => "smoke"}

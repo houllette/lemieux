@@ -34,8 +34,7 @@ defmodule LemieuxTest.RecallFixtures do
 
   defp build(tmp, runtime, opts, flags, host_opts) do
     path = Path.join(tmp, "personal.json")
-    work = Path.join(tmp, "repo")
-    File.mkdir_p!(Path.join(work, ".git"))
+    work = LemieuxTest.Paths.git_root!(tmp, "repo")
     model = Keyword.get(opts, :model, "fixture:local")
     mode = Keyword.get(opts, :mode, "auto")
     settings = %{"model" => model, "mode" => mode, "provider" => "ollama"}

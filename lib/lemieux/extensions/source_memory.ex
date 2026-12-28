@@ -294,17 +294,11 @@ defmodule Lemieux.Extensions.SourceMemory do
   end
 
   # Job inputs remain applicable through failed tools and derived lookups.
-  # A registered observation workflow still requires an eligible new result.
-  defp trigger(entries, mode) when mode in [:input, :input_ref] do
-    entries |> Enum.reverse() |> Enum.find(&(&1.type == :user)) |> List.wrap() |> last_trigger()
-  end
-
-  defp trigger(entries, :latest), do: last_trigger(entries)
-
-  # The newest user-like entry owns this request. Falling back past a derived
-  # follow-up could apply an earlier prompt's workflow to an unrelated wake.
-  defp last_trigger(entries) do
-    entry = entries |> Enum.reverse() |> Enum.find(&(&1.type in [:user, :tool_result]))
+  # Only the newest matching entry can trigger a workflow. Looking past
+  # an ineligible follow-up could apply an earlier prompt to an unrelated wake.
+  defp trigger(entries, mode) do
+    types = trigger_types(mode)
+    entry = entries |> Enum.reverse() |> Enum.find(&(&1.type in types))
 
     case entry do
       %Entry{type: :tool_result} ->
@@ -321,6 +315,9 @@ defmodule Lemieux.Extensions.SourceMemory do
         nil
     end
   end
+
+  defp trigger_types(mode) when mode in [:input, :input_ref], do: [:user]
+  defp trigger_types(:latest), do: [:user, :tool_result]
 
   defp resolve(_opts, _context, nil, _start), do: {:error, :unqualified}
 

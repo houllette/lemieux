@@ -40,11 +40,11 @@ defmodule ResearchExtension.Pipeline do
   """
 
   alias Lemieux.Agent.Session
-  alias Lemieux.Tools
   alias Lemieux.Tools.WebFetch
   alias Lemieux.Tools.WebSearch
   alias ResearchExtension.Deep
   alias ResearchExtension.Discovery
+  alias ResearchExtension.Retrieval
 
   @default_top_k 4
   @max_top_k 10
@@ -158,6 +158,10 @@ defmodule ResearchExtension.Pipeline do
   @spec empty_partial() :: partial()
   def empty_partial,
     do: %{fetched: [], skipped: [], session: nil, raw_answer: nil, discovery: nil}
+
+  @doc "The JSON schema used by simple synthesis and the passage comparison."
+  @spec output_schema() :: map()
+  def output_schema, do: @output_schema
 
   @doc "The synthesis prompt built from a question and the fetched pages; exposed for tests."
   @spec prompt(question :: String.t(), pages :: [page()]) :: String.t()
@@ -274,9 +278,8 @@ defmodule ResearchExtension.Pipeline do
     # cap and the configured tool's 400-character ceiling.
     query = query(question, config.query_strategy)
     arguments = %{"query" => query, "max_results" => count}
-    call = %{id: "search", name: "web_search", arguments: arguments}
 
-    case Tools.run([tool], config.hooks, call, context(config, "search")) do
+    case Retrieval.call(tool, "search", arguments, config) do
       %{error?: false} = result ->
         rows =
           result
@@ -350,33 +353,15 @@ defmodule ResearchExtension.Pipeline do
       # The budget is enforced by the tool's streaming cap, not after the
       # fact: a page can only ever bring in what the budget still allows.
       tool = %{config.fetch | max_body_bytes: min(config.fetch.max_body_bytes, remaining)}
-      call = %{id: "fetch-#{index}", name: "web_fetch", arguments: %{"url" => url}}
 
-      case Tools.run([tool], config.hooks, call, context(config, "fetch-#{index}")) do
-        %{error?: false, output: text, structured_content: %{"bytes" => bytes} = content} ->
-          page = %{
-            url: url,
-            final_url: content["url"],
-            bytes: bytes,
-            truncated?: content["truncated"] == true,
-            text: text
-          }
-
-          {[page | pages], skipped, used + bytes}
+      case Retrieval.call(tool, "fetch-#{index}", %{"url" => url}, config) do
+        %{error?: false, output: _, structured_content: %{"bytes" => bytes}} = receipt ->
+          {[Retrieval.page(url, receipt) | pages], skipped, used + bytes}
 
         %{output: message} ->
           {pages, [%{url: url, reason: message} | skipped], used}
       end
     end
-  end
-
-  defp context(config, call_id) do
-    %{
-      cwd: config.cwd,
-      session_id: "research-pipeline",
-      call_id: call_id,
-      tool_output_bytes: config.fetch.max_text_chars * 4 + 8_192
-    }
   end
 
   defp synthesize(question, state, config) do
@@ -428,7 +413,7 @@ defmodule ResearchExtension.Pipeline do
     end
   end
 
-  defp decode(raw) when is_binary(raw) do
+  defp decode(raw) do
     case raw |> String.trim() |> strip_fence() |> JSON.decode() do
       {:ok, %{"answer" => answer, "citations" => citations}}
       when is_binary(answer) and is_list(citations) ->
@@ -441,15 +426,15 @@ defmodule ResearchExtension.Pipeline do
     end
   end
 
-  defp decode(_raw), do: {:error, :malformed_synthesis}
-
-  defp strip_fence("```" <> rest) do
+  @doc false
+  @spec strip_fence(raw :: String.t()) :: String.t()
+  def strip_fence("```" <> rest) do
     rest
     |> String.replace(~r/\A[a-z]*\n/, "")
     |> String.replace(~r/\n?```\z/, "")
   end
 
-  defp strip_fence(raw), do: raw
+  def strip_fence(raw), do: raw
 
   defp cited_only_fetched(citations, known) do
     case Enum.find(citations, &(not MapSet.member?(known, &1))) do

@@ -19,41 +19,54 @@ defmodule LemieuxTest.RecallEvaluation do
   # into the next question's prompt could otherwise count as a fresh hit.
   @spec trial(context :: map(), project :: map(), truth :: map(), question :: list()) :: map()
   def trial(c, project, truth, [id, text, expected]) do
+    {_wall, receipt, row} = verified_turn(c, text)
+    actual = delivered(row, project, truth)
+    proposal = proposed(receipt["proposal_sha256"], truth)
+    target = if is_binary(expected), do: identity(truth, expected)
+
+    %{
+      id: id,
+      question: kind(expected),
+      delivery: score(actual, target),
+      proposal: if(proposal, do: score(proposal, target), else: :none),
+      proposed_entry: proposal && elem(proposal, 0),
+      receipt: reference(receipt),
+      outcome: receipt["outcome"],
+      support: receipt["support"],
+      semantic: receipt["semantic"],
+      bytes: receipt["added_bytes"],
+      us: receipt["latency_us"]
+    }
+  end
+
+  @doc "Runs one isolated question and verifies its request, explanation and quoted source."
+  @spec verified_turn(context :: map(), text :: String.t()) ::
+          {non_neg_integer(), map(), map() | nil}
+  def verified_turn(c, text) do
     {session, {Scripted, agent} = provider} = Fixture.start(c, [Scripted.complete("ok")])
 
     try do
-      {blocks, receipt} = Fixture.ask(session, provider, text)
+      {wall, {blocks, receipt}} = :timer.tc(fn -> Fixture.ask(session, provider, text) end)
       [request] = Scripted.requests(provider)
       true = receipt["request_id"] == request.context.request_id
       :ok = verify_explanation(session, receipt)
       rows = for e <- request.entries, e.payload["source"] == "source_memory", do: e
-      actual = delivered(blocks, receipt, rows, project, truth)
-      proposal = proposed(receipt["proposal_sha256"], truth)
-      target = if is_binary(expected), do: identity(truth, expected)
-
-      %{
-        id: id,
-        question: kind(expected),
-        delivery: score(actual, target),
-        proposal: if(proposal, do: score(proposal, target), else: :none),
-        proposed_entry: proposal && elem(proposal, 0),
-        receipt: reference(receipt),
-        outcome: receipt["outcome"],
-        support: receipt["support"],
-        semantic: receipt["semantic"],
-        bytes: receipt["added_bytes"],
-        us: receipt["latency_us"]
-      }
+      {wall, receipt, delivered_row(blocks, receipt, rows)}
     after
       GenServer.stop(session)
       Agent.stop(agent)
     end
   end
 
-  @spec verify_explanation(pid(), map()) :: :ok
-  def verify_explanation(session, receipt) do
+  @spec why(session :: pid()) :: map()
+  def why(session) do
     {:ok, json} = AgentMemory.manage({:session, session}, {:agent_memory_why, "session"}, :json)
-    report = JSON.decode!(json)
+    JSON.decode!(json)
+  end
+
+  @spec verify_explanation(session :: pid(), receipt :: map()) :: :ok
+  def verify_explanation(session, receipt) do
+    report = why(session)
     true = report["delivered"] == receipt["delivered"]
     outcome = receipt["outcome"]
     ^outcome = report["outcome"]
@@ -79,20 +92,24 @@ defmodule LemieuxTest.RecallEvaluation do
   defp reference(%{"sources" => [row]}),
     do: Map.take(row, ~w(entry_id revision source_revision episode_revision))
 
-  defp delivered([], %{"delivered" => false, "added_bytes" => 0, "sources" => []}, [], _, _),
+  defp delivered_row([], %{"delivered" => false, "added_bytes" => 0, "sources" => []}, []),
     do: nil
 
-  defp delivered(
+  defp delivered_row(
          [text],
          %{"delivered" => true, "sources" => [source], "added_bytes" => bytes},
-         [entry],
-         project,
-         truth
+         [entry]
        ) do
     ^bytes = byte_size(JSON.encode!(%{"type" => "user", "payload" => entry.payload})) + 1
     [_, data] = String.split(text, "\n", parts: 2)
     [row] = JSON.decode!(data)
     ^source = Map.take(row, Map.keys(source))
+    row
+  end
+
+  defp delivered(nil, _project, _truth), do: nil
+
+  defp delivered(row, project, truth) do
     key = if row["episode_id"], do: "@" <> row["episode_id"], else: row["key"]
     {id, revision, episode} = Map.fetch!(truth, key)
     ^id = row["entry_id"]

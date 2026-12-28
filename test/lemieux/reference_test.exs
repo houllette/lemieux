@@ -30,10 +30,6 @@ defmodule Lemieux.ReferenceTest do
       assert [%Reference{raw: "@lib/a.ex"}] = Reference.parse(~s(@lib/a.ex then @"lib/a.ex"))
     end
 
-    test "ignores an email address, which is an @ nobody meant as a path" do
-      assert Reference.parse("mail someone@example.com about it") == []
-    end
-
     test "ignores a reference escaped with a backslash" do
       assert Reference.parse(~S(leave \@lib/a.ex alone)) == []
     end

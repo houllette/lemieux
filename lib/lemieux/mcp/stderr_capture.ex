@@ -58,7 +58,6 @@ defmodule Lemieux.MCP.StderrCapture do
           }
   end
 
-  @budget 16_384
   @line_limit 2_048
   @chunk 4_096
 
@@ -111,10 +110,7 @@ defmodule Lemieux.MCP.StderrCapture do
          reader: reader,
          owner_ref: Process.monitor(owner),
          server: clean(server),
-         secrets: secrets,
-         buffer: "",
-         dropping?: false,
-         remaining: @budget
+         secrets: secrets
        }}
     end
   end

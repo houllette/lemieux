@@ -8,6 +8,8 @@ defmodule Lemieux.TUI.QuestionFlow do
   the model. Ranking has only the items being ranked.
   """
 
+  alias Lemieux.Tools.AskUser.Questionnaire
+
   @type t :: map()
 
   @doc "Builds a flow from a parked ask_user payload."
@@ -62,7 +64,7 @@ defmodule Lemieux.TUI.QuestionFlow do
   @spec tab(flow :: t(), by :: integer()) :: t()
   def tab(flow, by) do
     flow = flow |> remember_selection() |> Map.put(:body_scroll, 0)
-    index = Integer.mod(tab_index(flow) + by, length(flow.questions) + 1)
+    index = Integer.mod(flow.index + by, length(flow.questions) + 1)
 
     case Enum.at(flow.questions, index) do
       nil -> %{flow | index: index, review?: true, other?: false, note_option: nil}
@@ -71,7 +73,7 @@ defmodule Lemieux.TUI.QuestionFlow do
   end
 
   defp question_tab(flow, question, index) do
-    selected = Map.get(flow.selections, question.id, answer_index(flow, question))
+    selected = Map.get_lazy(flow.selections, question.id, fn -> answer_index(flow, question) end)
 
     %{
       flow
@@ -144,13 +146,13 @@ defmodule Lemieux.TUI.QuestionFlow do
           else: {:incomplete, flow}
 
       option ->
-        selected =
+        ids =
           case Map.get(flow.answers, question.id) do
-            %{"selected" => ids} when question.multiple? -> ids
-            _other -> []
+            _answer when not question.multiple? -> [option.id]
+            %{"selected" => ids} -> ids
+            _missing -> []
           end
 
-        ids = if selected == [] and not question.multiple?, do: [option.id], else: selected
         {:staged, stage(flow, selection_answer(flow, question, ids))}
     end
   end
@@ -218,7 +220,7 @@ defmodule Lemieux.TUI.QuestionFlow do
     type = current(flow).type
     note = Map.get(flow.question_notes, current(flow).id)
 
-    if String.trim(text) == "" or (type == "number" and not valid_number?(text)),
+    if String.trim(text) == "" or (type == "number" and not Questionnaire.valid_number?(text)),
       do: {:empty, flow},
       else:
         {:staged,
@@ -474,9 +476,6 @@ defmodule Lemieux.TUI.QuestionFlow do
   defp maybe_note(answer, note) when is_binary(note), do: Map.put(answer, "notes", note)
   defp maybe_note(answer, _note), do: answer
 
-  defp tab_index(%{review?: true, questions: questions}), do: length(questions)
-  defp tab_index(flow), do: flow.index
-
   defp question(payload) do
     options = field(payload, :options) || []
 
@@ -510,9 +509,4 @@ defmodule Lemieux.TUI.QuestionFlow do
   end
 
   defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
-
-  defp valid_number?(number),
-    do:
-      byte_size(number) <= 100 and
-        Regex.match?(~r/\A[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/, String.trim(number))
 end

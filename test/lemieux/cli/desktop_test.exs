@@ -11,16 +11,17 @@ defmodule Lemieux.CLI.DesktopTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureIO
+  import LemieuxTest.CLI, only: [assert_error: 3]
 
   alias Lemieux.CLI
   alias Lemieux.CLI.Desktop
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    home = Path.join(dir, "home")
     data = Path.join(dir, "data")
-    File.mkdir_p!(home)
+    home = Paths.directory!(dir, "home")
     lmx = executable(Path.join([dir, "path-bin", "lmx"]))
 
     %{
@@ -56,19 +57,7 @@ defmodule Lemieux.CLI.DesktopTest do
     )
   end
 
-  defp desktop(argv, opts) do
-    stdout =
-      capture_io(fn ->
-        stderr =
-          capture_io(:stderr, fn -> send(self(), {:status, CLI.run(["desktop" | argv], opts)}) end)
-
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
+  defp desktop(argv, opts), do: LemieuxTest.CLI.lmx(["desktop" | argv], opts)
 
   defp keys(path) do
     path
@@ -136,8 +125,7 @@ defmodule Lemieux.CLI.DesktopTest do
       do: %{"lmx" => ctx.lmx, "omarchy-launch-tui" => "/usr/bin/omarchy-launch-tui"}
 
     test "runs lmx through omarchy-launch-tui with its own app id, in ~/Work", ctx do
-      work = Path.join(ctx.home, "Work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(ctx.home, "Work")
 
       assert desktop(["install"], machine(ctx, path: omarchy(ctx))).status == :ok
       fields = keys(ctx.entry)
@@ -175,8 +163,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "the starting directory" do
     test "--directory is quoted in Exec as the Desktop Entry spec says", ctx do
-      dir = Path.join(ctx.home, "My Work 100%")
-      File.mkdir_p!(dir)
+      dir = Paths.directory!(ctx.home, "My Work 100%")
 
       assert desktop(["install", "--directory", dir], machine(ctx)).status == :ok
       exec = keys(ctx.entry)["Exec"]
@@ -189,8 +176,7 @@ defmodule Lemieux.CLI.DesktopTest do
     end
 
     test "a relative --directory is taken from where lmx ran", ctx do
-      dir = Path.join(ctx.home, "project")
-      File.mkdir_p!(dir)
+      dir = Paths.directory!(ctx.home, "project")
       relative = Path.relative_to(dir, File.cwd!(), force: true)
 
       assert desktop(["install", "--directory", relative], machine(ctx)).status == :ok
@@ -200,16 +186,14 @@ defmodule Lemieux.CLI.DesktopTest do
     test "a --directory that does not exist is refused and nothing is written", ctx do
       result = desktop(["install", "--directory", Path.join(ctx.home, "gone")], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "is not a directory"
+      assert_error(result, 1, "is not a directory")
       refute File.exists?(ctx.data)
     end
 
     # `mix lmx` run from `dist/lmx` passes the repository root as `:cwd`,
     # the router's `-C`; a checkout must never be a launcher's workspace.
     test "-C, and the checkout root a source run passes, do not choose it", ctx do
-      checkout = Path.join(ctx.home, "lemieux")
-      File.mkdir_p!(checkout)
+      checkout = Paths.directory!(ctx.home, "lemieux")
 
       result = desktop(["install", "-C", checkout], machine(ctx, program: "mix lmx"))
 
@@ -265,8 +249,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
       result = desktop(["install"], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "--force"
+      assert_error(result, 1, "--force")
       assert File.read!(ctx.entry) =~ "Exec=my-lemieux"
       refute File.exists?(ctx.icon)
 
@@ -276,8 +259,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
     test "one lmx wrote is replaced without asking", ctx do
       assert desktop(["install"], machine(ctx)).status == :ok
-      other = Path.join(ctx.home, "elsewhere")
-      File.mkdir_p!(other)
+      other = Paths.directory!(ctx.home, "elsewhere")
 
       assert desktop(["install", "--directory", other], machine(ctx)).status == :ok
       assert keys(ctx.entry)["Exec"] == "#{ctx.lmx} -C #{other}"
@@ -300,9 +282,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "uninstall" do
     test "removes the entry and the icon install wrote, and nothing else", ctx do
-      settings = Path.join([ctx.home, ".lmx", "config.json"])
-      File.mkdir_p!(Path.dirname(settings))
-      File.write!(settings, "{}")
+      settings = Paths.write(ctx.home, ".lmx/config.json", "{}")
       assert desktop(["install"], machine(ctx)).status == :ok
       neighbour = Path.join(Path.dirname(ctx.entry), "other.desktop")
       File.write!(neighbour, "[Desktop Entry]\n")
@@ -343,8 +323,7 @@ defmodule Lemieux.CLI.DesktopTest do
 
   describe "status" do
     test "shows the entry, what it runs and where, and whether Omarchy is here", ctx do
-      work = Path.join(ctx.home, "Work")
-      File.mkdir_p!(work)
+      work = Paths.directory!(ctx.home, "Work")
       path = %{"lmx" => ctx.lmx, "omarchy-launch-tui" => "/usr/bin/omarchy-launch-tui"}
       assert desktop(["install"], machine(ctx, path: path)).status == :ok
 
@@ -421,8 +400,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "with no lmx anywhere, the error names --exec and nothing is written", ctx do
       result = desktop(["install"], machine(ctx, path: %{}))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "--exec PATH"
+      assert_error(result, 1, "--exec PATH")
       refute File.exists?(ctx.data)
     end
 
@@ -430,8 +408,7 @@ defmodule Lemieux.CLI.DesktopTest do
          ctx do
       result = desktop(["install"], machine(ctx, path: %{}, program: "mix lmx"))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "source checkout"
+      assert_error(result, 1, "source checkout")
       assert result.stderr =~ "--exec PATH"
       refute File.exists?(ctx.data)
     end
@@ -439,8 +416,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "an --exec that is not an executable file is refused", ctx do
       result = desktop(["install", "--exec", Path.join(ctx.home, "nope")], machine(ctx))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "is not an executable file"
+      assert_error(result, 1, "is not an executable file")
       refute File.exists?(ctx.data)
     end
   end
@@ -450,8 +426,7 @@ defmodule Lemieux.CLI.DesktopTest do
       for argv <- [["install"], ["uninstall"], ["status"]] do
         result = desktop(argv, machine(ctx, os_type: {:unix, :darwin}))
 
-        assert result.status == {:error, 2}
-        assert result.stderr =~ "Linux"
+        assert_error(result, 2, "Linux")
       end
 
       refute File.exists?(ctx.data)
@@ -460,8 +435,7 @@ defmodule Lemieux.CLI.DesktopTest do
     test "as root it installs only when --force says so", ctx do
       result = desktop(["install"], machine(ctx, euid: 0))
 
-      assert result.status == {:error, 1}
-      assert result.stderr =~ "root"
+      assert_error(result, 1, "root")
       refute File.exists?(ctx.data)
 
       assert desktop(["install", "--force"], machine(ctx, euid: 0)).status == :ok

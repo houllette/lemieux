@@ -155,8 +155,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
   end
 
   test "only selected, eligible pins can be expanded and no ranker can exceed the limit", c do
-    seed(c, 3, 1)
-    assert {:ok, 4} = Index.reconcile(c.encoder)
+    assert {:ok, 4} = seed_index(c, 3, 1)
     {r, _} = request(c.encoder, "printing color")
     {:ok, q} = Query.new(%{text: "printing color", task: "job-1"}, [], r.limit)
     {:ok, [other]} = Episodes.search(c.grant, %{id: "item-3"})
@@ -174,8 +173,7 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
 
   test "readers from another project cannot use either indexed or fallback search", c do
     seed(c, 1, 1)
-    other = Path.join(c.tmp_dir, "second")
-    File.mkdir!(other)
+    other = LemieuxTest.Paths.new_directory!(c.tmp_dir, "second")
     foreign = setup_search(%{tmp_dir: other})
     seed(foreign, 1, 1)
     assert {:ok, 2} = Index.reconcile(c.encoder)
@@ -218,21 +216,23 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
     assert {:ok, 5} = Index.reconcile(encoder)
     action = {:agent_memory_search, "project", "printing color"}
 
-    for caller <- [:interactive, :operator] do
-      configured = AgentMemory.configured(action, encoder, caller)
-      assert {:ok, json} = AgentMemory.manage({:project, c.dir}, configured, :json)
+    [interactive, operator] =
+      for caller <- [:interactive, :operator] do
+        configured = AgentMemory.configured(action, encoder, caller)
+        assert {:ok, json} = AgentMemory.manage({:project, c.dir}, configured, :json)
 
-      assert [%{"key" => "@item-1", "excerpt" => "Use quartz for press exports."} | _] =
-               JSON.decode!(json)
+        rows = JSON.decode!(json)
+        assert [%{"key" => "@item-1", "excerpt" => "Use quartz for press exports."}, _ | _] = rows
+        assert_received {:query, ["printing color"]}
+        refute_received {:query, _}
+        Enum.map(rows, &Map.take(&1, ["key", "entry_id", "episode_revision"]))
+      end
 
-      assert_received {:query, ["printing color"]}
-      refute_received {:query, _}
-    end
+    assert interactive == operator
   end
 
   test "a revoked history reader invalidates semantic and lexical candidates mid-query", c do
-    seed(c, 2, 1)
-    assert {:ok, 3} = Index.reconcile(c.encoder)
+    assert {:ok, 3} = seed_index(c, 2, 1)
     {:ok, base} = ProjectMemory.grant(c.policy, :read, true)
     access = :atomics.new(1, [])
 
@@ -322,7 +322,8 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
     {origin, entry, _, _} = event = source(text)
     {:ok, _} = Episodes.put(c.grant, %{id: "origin"}, [event])
     {:ok, _} = Storage.put({:project, c.dir}, origin, entry, "copy", text)
-    {:ok, _} = Episodes.put(c.grant, %{id: "other"}, [source(text, 2)])
+    {_, other, _, _} = second_event = source(text, 2)
+    {:ok, _} = Episodes.put(c.grant, %{id: "other"}, [second_event])
 
     action = {:agent_memory_search, "project", "quartz"}
     assert {:ok, json} = AgentMemory.manage({:project, c.dir}, action, :json)
@@ -330,8 +331,10 @@ defmodule Lemieux.CLI.ProjectMemory.RankingTest do
     assert first["key"] == "copy"
     assert first["entry_id"] == entry.id
     assert second["key"] == "@other"
+    assert second["entry_id"] == other.id
     refute second["entry_id"] == entry.id
-    assert second["excerpt"] == first["excerpt"]
+    assert first["excerpt"] == text
+    assert second["excerpt"] == text
     refute_received {:query, _}
   end
 end

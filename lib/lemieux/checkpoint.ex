@@ -755,10 +755,7 @@ defmodule Lemieux.Checkpoint do
   defp empty?(session, turn) do
     directory = Store.turn_dir(session, turn)
 
-    not (Store.any_json?(Path.join(directory, "captures")) or
-           Store.any_json?(Window.directory(directory)) or
-           Store.any_json?(Path.join(directory, "unrecorded")) or
-           File.regular?(Path.join(directory, "snapshot.json")))
+    not (Store.any_json?(Path.join(directory, "captures")) or Undo.commands?(directory))
   end
 
   defp complete_legacy_snapshot?(directory) do
@@ -792,22 +789,7 @@ defmodule Lemieux.Checkpoint do
   defp relative(%{cwd: cwd} = context, path) when is_binary(path) do
     environment = environment(context)
     path = Environment.workspace_path(environment, cwd, path)
-    root = file_root(environment, cwd)
-
-    cond do
-      path == "" ->
-        {:error, :not_a_file}
-
-      root != cwd ->
-        relative_in_root(root, cwd, path)
-
-      true ->
-        case Path.safe_relative(Scope.relativize(cwd, path), cwd) do
-          {:ok, ""} -> {:error, :not_a_file}
-          {:ok, relative} -> {:ok, relative}
-          :error -> {:error, :outside_worktree}
-        end
-    end
+    relative_in_root(file_root(environment, cwd), cwd, path)
   end
 
   defp relative(_context, _path), do: {:error, :invalid_path}
@@ -819,14 +801,17 @@ defmodule Lemieux.Checkpoint do
     end
   end
 
+  defp relative_in_root(_root, _cwd, ""), do: {:error, :not_a_file}
+
   defp relative_in_root(root, cwd, path) do
     candidate =
-      if Path.type(path) == :relative,
+      if root != cwd and Path.type(path) == :relative,
         do: Path.join(Path.basename(cwd), path),
         else: Scope.relativize(root, path)
 
     case Path.safe_relative(candidate, root) do
       {:ok, ""} -> {:error, :not_a_file}
+      {:ok, relative} when root == cwd -> {:ok, relative}
       {:ok, relative} -> {:ok, Path.relative_to(Path.join(root, relative), cwd, force: true)}
       :error -> {:error, :outside_worktree}
     end

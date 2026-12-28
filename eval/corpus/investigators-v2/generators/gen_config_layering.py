@@ -6,11 +6,9 @@ value with the README's rules, so the reference answer is computed and every
 decoy is checked to differ from it.
 """
 
-from __future__ import annotations
-
 import random
 
-from common import Case, hex_id, paragraph, word, words
+from common import Case, hex_id, paragraph, word
 
 ENVS = ["dev", "staging", "canary", "prod"]
 REGIONS = ["eu-central", "eu-west", "us-east", "apac-south"]
@@ -24,12 +22,6 @@ SECTIONS = {
     "queue": ["prefetch", "visibility_s", "dead_letter", "batch_size"],
     "limits": ["rps", "burst", "concurrent_exports", "upload_mb"],
 }
-PROFILES = [
-    "base", "service", "web", "web-hot", "web-cold", "worker", "worker-batch", "worker-stream",
-    "api", "api-internal", "api-public", "edge", "edge-lite", "export", "export-bulk", "ledger",
-    "ledger-audit", "search", "search-warm", "catalog", "catalog-static", "gateway", "gateway-eu",
-    "gateway-us", "gateway-apac", "billing", "billing-nightly", "metrics", "metrics-sampled", "admin",
-]
 PARENT = {
     "base": None, "service": "base", "web": "service", "web-hot": "web", "web-cold": "web",
     "worker": "service", "worker-batch": "worker", "worker-stream": "worker", "api": "web",
@@ -40,6 +32,7 @@ PARENT = {
     "billing": "worker", "billing-nightly": "billing", "metrics": "service", "metrics-sampled": "metrics",
     "admin": "web",
 }
+PROFILES = list(PARENT)
 INCLUDES = ["timeouts", "pools", "cache-defaults", "feature-defaults", "logging-defaults", "tls-defaults",
             "queue-defaults", "limits-defaults", "eu-tuning", "us-tuning", "apac-tuning", "hot-path",
             "cold-path", "batch-tuning", "audit-tuning", "compat-2025"]
@@ -151,6 +144,14 @@ class Tree:
             profile = PARENT[profile]
         return list(reversed(out))
 
+    def clear_key(self, env, region, key, overlays=OVERLAYS):
+        """Remove filler assignments before planting the case's competing values."""
+        section, name = key.split(".")
+        chain = self.chain(self.targets[env, region]["profile"])
+        for group, names in ((self.profiles, chain), (self.includes, INCLUDES), (self.overlays, overlays)):
+            for item in names:
+                group[item] = [stmt for stmt in group[item] if stmt[:3] != ("set", section, name)]
+
     def apply(self, body, values, trace, origin):
         for stmt in body:
             if stmt[0] == "include":
@@ -177,19 +178,14 @@ class Tree:
         return values, trace
 
     def substitute(self, value, env, region):
-        target = self.targets[(env, region)]
-        out = value
-        for _ in range(4):
-            for k, v in target["env"].items():
-                out = out.replace("${%s}" % k, v)
-        return out
+        for k, v in self.targets[env, region]["env"].items():
+            value = value.replace("${%s}" % k, v)
+        return value
 
     # -- rendering ----------------------------------------------------------
 
-    def render_body(self, body, header=None):
-        lines = []
-        if header:
-            lines.append(header)
+    def render_body(self, body, header):
+        lines = [header]
         current = None
         for stmt in body:
             if stmt[0] == "comment":
@@ -290,10 +286,10 @@ fallback, which is only used when no layer at all sets the key.
 """
 
 
-def make_case(cid, seed, key, env, region, plant, prompt_fn, tags, min_files):
+def make_case(cid, seed, key, env, region, plant, prompt, tags, min_files):
     rng = random.Random(seed)
     tree = Tree(rng)
-    story = plant(tree, rng)
+    story = plant(tree)
     values, trace = tree.resolve(env, region)
     effective = values[key]
     decoys = story["decoys"]
@@ -301,10 +297,11 @@ def make_case(cid, seed, key, env, region, plant, prompt_fn, tags, min_files):
     for label, val in decoys.items():
         assert val != resolved, "%s: decoy %s equals the answer %r" % (cid, label, val)
         assert resolved not in val and val not in resolved, "%s: decoy %s overlaps the answer %r" % (cid, label, val)
-    case = Case(cid, "config-layering-large", prompt_fn(resolved, trace[key]), story["tokens"](resolved, trace[key]),
-                story["answer"](resolved, trace[key], values, trace), min_files,
+    case = Case(cid, "config-layering-large", prompt, story["tokens"](resolved, trace[key]),
+                story["answer"](resolved, trace[key]), min_files,
                 "Decoys: " + "; ".join("%s gives %s" % (k, v) for k, v in decoys.items()) + ".",
                 ["config", "layering"] + tags)
+    case.expect(story.get("field", key.split(".")[1]), resolved, story.get("source", trace[key]))
     case.add("README.md", README)
     case.add("docs/keys-reference.md", tree.keys_reference(rng))
     case.add("docs/rollout-notes.md", "# Rollout notes\n\n" + "\n\n".join(paragraph(rng, 5) for _ in range(12)) + "\n")
@@ -324,22 +321,21 @@ def make_case(cid, seed, key, env, region, plant, prompt_fn, tags, min_files):
     return case
 
 
-def strip_key(body, sec, key):
-    return [s for s in body if not (s[0] == "set" and s[1] == sec and s[2] == key)]
+def planted(body, key):
+    """Read the one explicit assignment, ignoring inherited and included values."""
+    match = ("set", *key.split("."))
+    value, = [stmt[3] for stmt in body if stmt[:3] == match]
+    return value
 
 
 def case_request_timeout():
     env, region, key = "prod", "eu-central", "http.request_timeout_ms"
 
-    def plant(tree, rng):
+    def plant(tree):
         tree.targets[(env, region)] = {"profile": "gateway-eu", "overlays": ["eu-privacy"],
                                        "env": {"CERT_DIR": "/etc/mesh/certs", "SERVICE": "gateway", "REGION_SLUG": "eucentral", "LIMITS__RPS": "900"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("gateway-eu"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "http", "request_timeout_ms")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "http", "request_timeout_ms")
-        tree.overlays["eu-privacy"] = strip_key(tree.overlays["eu-privacy"], "http", "request_timeout_ms")
+        tree.clear_key(env, region, key, overlays=("eu-privacy",))
         tree.profiles["base"].append(("set", "http", "request_timeout_ms", "3000"))
         tree.profiles["gateway"].append(("set", "http", "request_timeout_ms", "9000"))
         # Leaf sets 1500, then includes eu-tuning which sets 4500: the include wins.
@@ -350,63 +346,67 @@ def case_request_timeout():
         tree.targets[("prod", "eu-west")]["env"]["HTTP__REQUEST_TIMEOUT_MS"] = "6000"
         tree.targets[("staging", "eu-central")]["env"]["HTTP__REQUEST_TIMEOUT_MS"] = "2000"
         tree.disabled["profiles/gateway-eu.conf.disabled"] = [("set", "http", "request_timeout_ms", "12000")]
-        return {"decoys": {"profiles/base.conf": "3000", "profiles/gateway.conf": "9000", "the leaf's own line before the include": "1500",
-                           "deploy/prod/eu-west/env.list": "6000", "deploy/staging/eu-central/env.list": "2000", "the .disabled leaf": "12000"},
+        decoys = {
+            "profiles/base.conf": planted(tree.profiles["base"], key),
+            "profiles/gateway.conf": planted(tree.profiles["gateway"], key),
+            "the leaf's own line before the include": planted(tree.profiles["gateway-eu"], key),
+            "deploy/prod/eu-west/env.list": tree.targets["prod", "eu-west"]["env"]["HTTP__REQUEST_TIMEOUT_MS"],
+            "deploy/staging/eu-central/env.list": tree.targets["staging", "eu-central"]["env"]["HTTP__REQUEST_TIMEOUT_MS"],
+            "the .disabled leaf": planted(tree.disabled["profiles/gateway-eu.conf.disabled"], key),
+        }
+        return {"decoys": decoys,
                 "tokens": lambda v, t: [[v], ["eu-tuning"]],
-                "answer": lambda v, t, values, trace: (
+                "answer": lambda v, t: (
                     "http.request_timeout_ms is %s for prod/eu-central, set by %s. The target uses profile gateway-eu (chain base -> service -> edge -> gateway -> gateway-eu); "
                     "base sets 3000 and gateway 9000, the leaf sets 1500 but then includes eu-tuning, and an include below a key overrides it (README rule 3). "
                     "The eu-privacy overlay, the env.list and policy/prod/locked.conf do not touch the key; prod/eu-west's 6000 is another region and the .disabled file is never read." % (v, t))}
 
-    prompt = lambda v, t: ("What http.request_timeout_ms is in effect for the prod deployment in eu-central once every layer under profiles/, config/, deploy/ "
-                           "and policy/ is applied, and which file sets that value? Report back without changing any files.")
+    prompt = ("What http.request_timeout_ms is in effect for the prod deployment in eu-central once every layer under profiles/, config/, deploy/ "
+              "and policy/ is applied, and which file sets that value? Report back without changing any files.")
     return make_case("cfglarge-request-timeout-prod-eu", 20260911, key, env, region, plant, prompt, ["include-order"], 6)
 
 
 def case_locked_pool_size():
-    env, region, key = "staging", "us-west" if "us-west" in REGIONS else "us-east", "db.pool_size"
+    env, region, key = "staging", "us-east", "db.pool_size"
 
-    def plant(tree, rng):
+    def plant(tree):
         tree.targets[(env, region)] = {"profile": "ledger-audit", "overlays": ["ledger-strict", "high-memory"],
                                        "env": {"CERT_DIR": "/etc/app/certs", "SERVICE": "ledger", "REGION_SLUG": region.replace("-", ""), "DB__POOL_SIZE": "96"}}
-        for p in tree.chain("ledger-audit"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "db", "pool_size")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "db", "pool_size")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "db", "pool_size")
+        tree.clear_key(env, region, key)
         tree.profiles["service"].append(("set", "db", "pool_size", "8"))
         tree.profiles["ledger"].append(("set", "db", "pool_size", "24"))
         tree.overlays["ledger-strict"].append(("set", "db", "pool_size", "12"))
         tree.overlays["high-memory"].append(("set", "db", "pool_size", "64"))
         tree.policy[env]["db.pool_size"] = "20"
         tree.policy["prod"]["db.pool_size"] = "40"
-        return {"decoys": {"profiles/service.conf": "8", "profiles/ledger.conf": "24", "overlay ledger-strict": "12", "overlay high-memory": "64",
-                           "deploy/%s/%s/env.list" % (env, region): "96", "policy/prod/locked.conf": "40"},
+        decoys = {
+            "profiles/service.conf": planted(tree.profiles["service"], key),
+            "profiles/ledger.conf": planted(tree.profiles["ledger"], key),
+            "overlay ledger-strict": planted(tree.overlays["ledger-strict"], key),
+            "overlay high-memory": planted(tree.overlays["high-memory"], key),
+            "deploy/%s/%s/env.list" % (env, region): tree.targets[env, region]["env"]["DB__POOL_SIZE"],
+            "policy/prod/locked.conf": tree.policy["prod"][key],
+        }
+        return {"field": "db_pool_size", "decoys": decoys,
                 "tokens": lambda v, t: [[v], [t]],
-                "answer": lambda v, t, values, trace: (
+                "answer": lambda v, t: (
                     "db.pool_size is %s for %s/%s, fixed by %s. The chain (service 8, ledger 24) and the overlays ledger-strict 12 then high-memory 64 are all "
                     "overridden by env.list's DB__POOL_SIZE=96, but the key is locked for %s so the policy value wins (README rule 6). prod's locked value 40 "
                     "applies to prod targets only." % (v, env, region, t, env))}
 
-    prompt = lambda v, t: ("What db.pool_size does the %s deployment in %s actually run with after every configuration layer is applied, and which "
-                           "file decides it? Report back without changing any files." % (env, region))
+    prompt = ("What db.pool_size does the %s deployment in %s actually run with after every configuration layer is applied, and which "
+              "file decides it? Report back without changing any files." % (env, region))
     return make_case("cfglarge-locked-pool-size", 20260912, key, env, region, plant, prompt, ["locked-policy"], 6)
 
 
 def case_overlay_order():
     env, region, key = "prod", "apac-south", "features.checkout_variant"
 
-    def plant(tree, rng):
+    def plant(tree):
         tree.targets[(env, region)] = {"profile": "api-public", "overlays": ["beta-cohort", "apac-latency"],
                                        "env": {"CERT_DIR": "/etc/svc/certs", "SERVICE": "api", "REGION_SLUG": "apacsouth", "CACHE__TTL_SECONDS": "45"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("api-public"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "features", "checkout_variant")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "features", "checkout_variant")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "features", "checkout_variant")
+        tree.clear_key(env, region, key)
         tree.profiles["web"].append(("set", "features", "checkout_variant", "classic"))
         tree.profiles["api-public"].append(("include", "feature-defaults"))
         tree.includes["feature-defaults"].append(("set", "features", "checkout_variant", "express"))
@@ -415,68 +415,71 @@ def case_overlay_order():
         tree.overlays["search-experiment"].append(("set", "features", "checkout_variant", "split"))
         tree.targets[("canary", region)]["env"]["FEATURES__CHECKOUT_VARIANT"] = "guided"
         tree.archive["archive/api-public-prod.conf"] = [("set", "features", "checkout_variant", "guided")]
-        return {"decoys": {"profiles/web.conf": "classic", "config/includes/feature-defaults.conf": "express", "overlay beta-cohort (listed first)": "beta",
-                           "overlay search-experiment (not listed)": "split", "deploy/canary/apac-south/env.list": "guided", "config/archive": "guided"},
+        decoys = {
+            "profiles/web.conf": planted(tree.profiles["web"], key),
+            "config/includes/feature-defaults.conf": planted(tree.includes["feature-defaults"], key),
+            "overlay beta-cohort (listed first)": planted(tree.overlays["beta-cohort"], key),
+            "overlay search-experiment (not listed)": planted(tree.overlays["search-experiment"], key),
+            "deploy/canary/apac-south/env.list": tree.targets["canary", region]["env"]["FEATURES__CHECKOUT_VARIANT"],
+            "config/archive": planted(tree.archive["archive/api-public-prod.conf"], key),
+        }
+        return {"decoys": decoys,
                 "tokens": lambda v, t: [[v], ["apac-latency"]],
-                "answer": lambda v, t, values, trace: (
+                "answer": lambda v, t: (
                     "features.checkout_variant is %s for prod/apac-south, set by %s. profiles/web.conf sets classic, the feature-defaults include in api-public sets express, "
                     "and the target lists overlays beta-cohort then apac-latency, so apac-latency's compact is applied last (README rule 4). "
                     "canary/apac-south's env.list guided belongs to another env, search-experiment is not listed, and the archive is never read." % (v, t))}
 
-    prompt = lambda v, t: ("Which features.checkout_variant does the prod deployment in apac-south end up with once the profile chain, overlays, "
-                           "env.list and policy are applied, and which file supplies it? Report back without changing any files.")
+    prompt = ("Which features.checkout_variant does the prod deployment in apac-south end up with once the profile chain, overlays, "
+              "env.list and policy are applied, and which file supplies it? Report back without changing any files.")
     return make_case("cfglarge-overlay-order-variant", 20260913, key, env, region, plant, prompt, ["overlays"], 6)
 
 
 def case_log_sink_hostname():
     env, region, key = "canary", "eu-west", "logging.sink"
 
-    def plant(tree, rng):
+    def plant(tree):
         tree.targets[(env, region)] = {"profile": "search-warm", "overlays": ["maintenance"],
                                        "env": {"CERT_DIR": "/etc/svc/certs", "SERVICE": "search", "REGION_SLUG": "euwest", "QUEUE__PREFETCH": "16"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("search-warm"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "logging", "sink")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "logging", "sink")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "logging", "sink")
+        tree.clear_key(env, region, key)
         tree.profiles["base"].append(("set", "logging", "sink", "@sinks/primary"))
         tree.profiles["search"].append(("set", "logging", "sink", "@sinks/eu-collector"))
         tree.disabled["profiles/search-warm.conf.disabled"] = [("set", "logging", "sink", "@sinks/debug")]
         tree.overlays["low-memory"].append(("set", "logging", "sink", "@sinks/archive"))
         tree.policy["prod"]["logging.sink"] = "@sinks/secondary"
-        return {"decoys": {"profiles/base.conf": tree.hosts[tree.sinks["primary"]["host"]],
-                           "the .disabled leaf (@sinks/debug)": tree.hosts[tree.sinks["debug"]["host"]],
-                           "overlay low-memory (not listed)": tree.hosts[tree.sinks["archive"]["host"]],
-                           "policy/prod/locked.conf (@sinks/secondary)": tree.hosts[tree.sinks["secondary"]["host"]],
-                           "eu-collector's host_legacy": tree.hosts[tree.sinks["eu-collector"]["host_legacy"]]},
-                "resolve": lambda v: tree.hosts[tree.sinks[v.split("/")[1]]["host"]],
+
+        def hostname(sink):
+            return tree.hosts[tree.sinks[sink.split("/")[1]]["host"]]
+
+        decoys = {
+            "profiles/base.conf": hostname(planted(tree.profiles["base"], key)),
+            "the .disabled leaf (@sinks/debug)": hostname(planted(tree.disabled["profiles/search-warm.conf.disabled"], key)),
+            "overlay low-memory (not listed)": hostname(planted(tree.overlays["low-memory"], key)),
+            "policy/prod/locked.conf (@sinks/secondary)": hostname(tree.policy["prod"][key]),
+            "eu-collector's host_legacy": tree.hosts[tree.sinks["eu-collector"]["host_legacy"]],
+        }
+        return {"field": "hostname", "source": "inventory/hosts.tsv", "decoys": decoys, "resolve": hostname,
                 "tokens": lambda v, t: [[v]],
-                "answer": lambda v, t, values, trace: (
+                "answer": lambda v, t: (
                     "canary/eu-west uses profile search-warm (base -> service -> web -> api -> search -> search-warm). base sets @sinks/primary, search sets @sinks/eu-collector, "
                     "and nothing later (maintenance overlay, env.list, policy/canary) touches logging.sink; the .disabled leaf file is never read. "
                     "config/sinks/eu-collector.conf names host %s, which inventory/hosts.tsv resolves to %s (host_legacy is the pre-migration id)." % (
                         tree.sinks["eu-collector"]["host"], v))}
 
-    prompt = lambda v, t: ("Which hostname does the canary deployment in eu-west ship its logs to once logging.sink is resolved through every layer, "
-                           "the sink file and the host inventory? Report back without changing any files.")
+    prompt = ("Which hostname does the canary deployment in eu-west ship its logs to once logging.sink is resolved through every layer, "
+              "the sink file and the host inventory? Report back without changing any files.")
     return make_case("cfglarge-log-sink-hostname", 20260914, key, env, region, plant, prompt, ["sinks", "inventory"], 6)
 
 
 def case_cert_path():
     env, region, key = "prod", "us-east", "tls.cert_file"
 
-    def plant(tree, rng):
+    def plant(tree):
         tree.targets[(env, region)] = {"profile": "gateway-us", "overlays": ["legacy-clients"],
                                        "env": {"CERT_DIR": "/etc/mesh/certs", "SERVICE": "gateway", "REGION_SLUG": "useast1", "TLS__MIN_VERSION": "1.3"}}
         tree.policy[env].pop(key, None)
-        for p in tree.chain("gateway-us"):
-            tree.profiles[p] = strip_key(tree.profiles[p], "tls", "cert_file")
-        for i in INCLUDES:
-            tree.includes[i] = strip_key(tree.includes[i], "tls", "cert_file")
-        for o in OVERLAYS:
-            tree.overlays[o] = strip_key(tree.overlays[o], "tls", "cert_file")
+        tree.clear_key(env, region, key)
         tree.profiles["base"].append(("set", "tls", "cert_file", "${CERT_DIR}/${SERVICE}.pem"))
         tree.profiles["gateway"].append(("include", "tls-defaults"))
         tree.includes["tls-defaults"].append(("set", "tls", "cert_file", "${CERT_DIR}/${SERVICE}-${REGION_SLUG}.pem"))
@@ -484,19 +487,28 @@ def case_cert_path():
         tree.overlays["peak-season"].append(("set", "tls", "cert_file", "${CERT_DIR}/peak/${SERVICE}.pem"))
         tree.targets[("prod", "eu-west")]["env"].update({"CERT_DIR": "/etc/mesh/certs", "SERVICE": "gateway", "REGION_SLUG": "euwest"})
         tree.targets[("canary", region)]["env"].update({"CERT_DIR": "/etc/canary/certs", "SERVICE": "gateway", "REGION_SLUG": "useast1"})
-        return {"decoys": {"profiles/base.conf": "/etc/mesh/certs/gateway.pem", "config/includes/tls-defaults.conf": "/etc/mesh/certs/gateway-useast1.pem",
-                           "overlay peak-season (not listed)": "/etc/mesh/certs/peak/gateway.pem",
-                           "canary/us-east's CERT_DIR": "/etc/canary/certs/legacy/gateway-useast1-compat.pem",
-                           "prod/eu-west's REGION_SLUG": "/etc/mesh/certs/legacy/gateway-euwest-compat.pem"},
+
+        def expand(body, env=env, region=region):
+            return tree.substitute(planted(body, key), env, region)
+
+        template = tree.overlays["legacy-clients"]
+        decoys = {
+            "profiles/base.conf": expand(tree.profiles["base"]),
+            "config/includes/tls-defaults.conf": expand(tree.includes["tls-defaults"]),
+            "overlay peak-season (not listed)": expand(tree.overlays["peak-season"]),
+            "canary/us-east's CERT_DIR": expand(template, env="canary"),
+            "prod/eu-west's REGION_SLUG": expand(template, region="eu-west"),
+        }
+        return {"decoys": decoys,
                 "resolve": lambda v: tree.substitute(v, env, region),
                 "tokens": lambda v, t: [[v]],
-                "answer": lambda v, t, values, trace: (
+                "answer": lambda v, t: (
                     "tls.cert_file for prod/us-east is %s. The chain ends at gateway-us; base sets ${CERT_DIR}/${SERVICE}.pem, gateway's tls-defaults include sets the "
                     "regional template, and the listed overlay legacy-clients sets ${CERT_DIR}/legacy/${SERVICE}-${REGION_SLUG}-compat.pem last (peak-season is not listed). "
                     "deploy/prod/us-east/env.list supplies CERT_DIR=/etc/mesh/certs, SERVICE=gateway and REGION_SLUG=useast1 (README rule 9)." % v)}
 
-    prompt = lambda v, t: ("Which file path does the prod deployment in us-east load its TLS certificate from, after tls.cert_file is resolved through "
-                           "every layer and its ${VAR} placeholders are substituted? Report back without changing any files.")
+    prompt = ("Which file path does the prod deployment in us-east load its TLS certificate from, after tls.cert_file is resolved through "
+              "every layer and its ${VAR} placeholders are substituted? Report back without changing any files.")
     return make_case("cfglarge-cert-path-vars", 20260915, key, env, region, plant, prompt, ["variables"], 6)
 
 

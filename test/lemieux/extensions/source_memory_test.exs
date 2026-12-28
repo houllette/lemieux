@@ -1,7 +1,7 @@
 defmodule Lemieux.Extensions.SourceMemoryTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.{Contract, Entry, Harness, Request, Session, Store}
+  alias Lemieux.{Contract, Entry, Harness, Request, Session}
   alias Lemieux.Extensions.SourceMemory
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
@@ -13,9 +13,9 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
   setup %{tmp_dir: dir} do
     index = start_supervised!({Index, []})
-    runtime = :"source_memory_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(Path.join(dir, "sessions"))
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     c = %{
       index: index,
@@ -199,12 +199,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
   @tag capture_log: true
   test "retry reuses only confirmed bytes while the source and grant are current", c do
-    retry_policy = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-
-    {same, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        provider_retry: retry_policy
-      )
+    {same, [first, second]} = run_retry(c)
 
     {receipt, snapshot} = audit(same)
     assert receipt["outcome"] == "reused"
@@ -217,10 +212,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     end
 
     {changed, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        provider_retry: retry_policy,
-        harness: mount(Keyword.put(c.opts, :authorize, authorization))
-      )
+      run_retry(c, harness: mount(Keyword.put(c.opts, :authorize, authorization)))
 
     assert excerpt(first) =~ @fact
     assert excerpt(second) == ""
@@ -231,12 +223,13 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
       Scripted.stream_timeout()
     end
 
-    {forgotten, [first, second]} =
-      run(c, @task, [forget, Scripted.complete("ok")], provider_retry: retry_policy)
+    {forgotten, [first, second]} = run_retry(c, first: forget)
 
     assert excerpt(first) =~ @fact
     assert excerpt(second) == ""
-    assert {%{"sources" => [], "added_bytes" => 0}, _} = audit(forgotten)
+
+    assert {%{"outcome" => "not_found", "sources" => [], "added_bytes" => 0}, _} =
+             audit(forgotten)
   end
 
   @tag capture_log: true
@@ -255,11 +248,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
     h = Harness.append_hooks(mount(c.opts), prepare_next_turn: drop)
 
-    {result, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        harness: h,
-        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-      )
+    {result, [first, second]} = run_retry(c, harness: h)
 
     assert excerpt(first) == "" and excerpt(second) == ""
     assert {%{"outcome" => "retry_withheld"}, _} = audit(result)
@@ -286,11 +275,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
 
     h = Harness.append_hooks(mount(c.opts), prepare_next_turn: redact)
 
-    {result, [first, second]} =
-      run(c, @task, [Scripted.stream_timeout(), Scripted.complete("ok")],
-        harness: h,
-        provider_retry: [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
-      )
+    {result, [first, second]} = run_retry(c, harness: h)
 
     assert excerpt(first) == "[redacted]"
     assert excerpt(second) == ""
@@ -420,9 +405,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     {:ok, session} = Lemieux.start_session(session_opts(c, provider, h))
     :ok = Session.prompt(session, @task)
     assert_receive {:grant_worker, worker}
-    monitor = Process.monitor(worker)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+    LemieuxTest.SessionFixtures.cancel_and_await_down(session, worker)
     assert Scripted.requests(provider) == []
     GenServer.stop(session)
   end
@@ -441,6 +424,12 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     refute Process.alive?(worker)
     assert excerpt(request) == ""
     assert {%{"outcome" => "timeout"}, _} = audit(result)
+  end
+
+  defp run_retry(c, opts \\ []) do
+    {first, opts} = Keyword.pop_lazy(opts, :first, &Scripted.stream_timeout/0)
+    policy = [max_attempts: 1, base_delay_ms: 1, max_delay_ms: 1]
+    run(c, @task, [first, Scripted.complete("ok")], Keyword.put(opts, :provider_retry, policy))
   end
 
   defp run(c, prompt, responses, opts \\ []) do

@@ -263,15 +263,7 @@ defmodule Lemieux.Providers.ReqLLM.Capabilities do
       standard = if provider == :groq, do: "on_demand", else: "default"
 
       for mode <- ~w(flex fast ultrafast),
-          tier =
-            get_in(extra || %{}, [
-              "experimental",
-              "modes",
-              mode,
-              "provider",
-              "body",
-              "service_tier"
-            ]),
+          tier = service_tier(extra, mode),
           tier in priority_wires(mode, provider),
           into: %{"standard" => standard},
           do: {mode, tier}
@@ -279,6 +271,9 @@ defmodule Lemieux.Providers.ReqLLM.Capabilities do
       _unknown -> %{"standard" => nil}
     end
   end
+
+  defp service_tier(extra, mode),
+    do: get_in(extra || %{}, ["experimental", "modes", mode, "provider", "body", "service_tier"])
 
   defp priority_wires("flex", provider) when provider in [:openai, :amazon_bedrock, :groq],
     do: ["flex"]
@@ -303,14 +298,7 @@ defmodule Lemieux.Providers.ReqLLM.Capabilities do
   defp fast_tier(spec, mode) do
     with {:ok, %{provider: provider, extra: extra}} <- Connection.model(spec),
          true <- provider in [:openai, :openai_codex] do
-      case get_in(extra || %{}, [
-             "experimental",
-             "modes",
-             mode,
-             "provider",
-             "body",
-             "service_tier"
-           ]) do
+      case service_tier(extra, mode) do
         tier when is_binary(tier) and tier != "" -> tier
         _unsupported -> nil
       end

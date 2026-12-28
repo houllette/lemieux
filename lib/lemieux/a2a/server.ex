@@ -452,12 +452,14 @@ defmodule Lemieux.A2A.Server do
     after_time =
       params["statusTimestampAfter"] && Message.nanoseconds(params["statusTimestampAfter"])
 
+    status = params["status"] && A2ATask.from_wire(params["status"])
+
     tasks =
       for {_, tracked} <- state.tasks,
           tracked.owner == principal(opts),
           task = tracked.task,
           is_nil(params["contextId"]) or task.context_id == params["contextId"],
-          is_nil(params["status"]) or {:ok, task.state} == A2ATask.from_wire(params["status"]),
+          is_nil(status) or {:ok, task.state} == status,
           is_nil(after_time) or status_time(task) >= after_time,
           do: task
 
@@ -575,23 +577,9 @@ defmodule Lemieux.A2A.Server do
     }
 
     case Content.prepare(message, context, state.opts) do
-      {:prompt, text, render} ->
-        start(
-          state,
-          message,
-          config,
-          Keyword.merge(opts, prompt: text, render: render, challenge: nil),
-          from
-        )
-
-      {:auth_required, reason, text, render} ->
-        start(
-          state,
-          message,
-          config,
-          Keyword.merge(opts, prompt: text, render: render, challenge: reason),
-          from
-        )
+      {:prompt, text, render, challenge} ->
+        opts = Keyword.merge(opts, prompt: text, render: render, challenge: challenge)
+        start(state, message, config, opts, from)
 
       {:message, response} ->
         receipt = %{
@@ -869,9 +857,8 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp answer(message, _question) do
-    if Message.text_only?(message) and Message.text(message) != "",
-      do: {:ok, Message.text(message)},
-      else: {:error, :invalid_answer}
+    text = if Message.text_only?(message), do: Message.text(message), else: ""
+    if text == "", do: {:error, :invalid_answer}, else: {:ok, text}
   end
 
   defp append_output(%{render: nil} = tracked, chunk) do
@@ -904,12 +891,9 @@ defmodule Lemieux.A2A.Server do
       %{session: session} = tracked when is_pid(session) ->
         {:ok, task} = A2ATask.transition(tracked.task, :input_required, question.question)
 
-        task = %{
-          task
-          | status_message:
-              Message.agent(question.question)
-              |> Map.update!("parts", &(&1 ++ [%{"data" => Lemieux.Contract.json(question)}]))
-        }
+        message = task.status_message || Message.agent(question.question)
+        part = %{"data" => Lemieux.Contract.json(question)}
+        task = %{task | status_message: Map.update!(message, "parts", &(&1 ++ [part]))}
 
         broadcast(tracked, {:status, task})
         respond(tracked, task)
@@ -1037,23 +1021,8 @@ defmodule Lemieux.A2A.Server do
         task = complete_usage(task)
         cleanup(tracked)
 
-        finished = %{
-          tracked
-          | task: task,
-            session: nil,
-            output: "",
-            render: nil,
-            from: nil,
-            awaiting: nil,
-            question: nil,
-            monitor: nil,
-            guard: nil,
-            timer: nil,
-            watchers: %{},
-            expires: expiry(state)
-        }
-
-        state = put_in(state.tasks[id], finished) |> persist()
+        finished = Recovery.retained(task, tracked.owner, tracked.accepted, expiry(state))
+        state = put_in(state.tasks[id], %{finished | push: tracked.push}) |> persist()
 
         if tracked.render,
           do: Enum.each(task.artifacts, &broadcast(tracked, {:artifact, &1, false, true}))
@@ -1111,10 +1080,9 @@ defmodule Lemieux.A2A.Server do
   end
 
   defp watch_add(tracked, watcher) when is_pid(watcher) do
-    if A2ATask.terminal?(tracked.task) or
-         Enum.any?(tracked.watchers, fn {_ref, pid} -> pid == watcher end),
-       do: tracked,
-       else: %{tracked | watchers: Map.put(tracked.watchers, Process.monitor(watcher), watcher)}
+    if Enum.any?(tracked.watchers, fn {_ref, pid} -> pid == watcher end),
+      do: tracked,
+      else: %{tracked | watchers: Map.put(tracked.watchers, Process.monitor(watcher), watcher)}
   end
 
   defp watch_add(tracked, _watcher), do: tracked

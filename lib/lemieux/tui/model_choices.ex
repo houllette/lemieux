@@ -108,10 +108,9 @@ defmodule Lemieux.TUI.ModelChoices do
     cross_route? = qualified_query?(choices, query)
 
     choices
-    |> Enum.filter(&visible_in_tab?(&1, tab, cross_route?))
-    |> Enum.with_index()
-    |> Enum.filter(fn {choice, _index} ->
-      matches_query?(choice, query) or matches_standard?(choice, query)
+    |> Enum.filter(fn choice ->
+      visible_in_tab?(choice, tab, cross_route?) and
+        (matches_query?(choice, query) or matches_standard?(choice, query))
     end)
     |> Enum.sort_by(&match_order(&1, query))
     |> Enum.flat_map(&completions_for(&1, query, cross_route?))
@@ -139,21 +138,18 @@ defmodule Lemieux.TUI.ModelChoices do
          String.contains?("standard access", query))
   end
 
-  defp match_order({choice, index}, query) do
+  defp match_order(choice, query) do
     id = String.downcase(choice.search_id)
     full_id = String.downcase(choice.id)
 
-    rank =
-      cond do
-        id == query or full_id == query -> 0
-        String.starts_with?(id, query) or String.starts_with?(full_id, query) -> 1
-        true -> 2
-      end
-
-    {rank, index}
+    cond do
+      id == query or full_id == query -> 0
+      String.starts_with?(id, query) or String.starts_with?(full_id, query) -> 1
+      true -> 2
+    end
   end
 
-  defp completions_for({choice, _index}, query, cross_route?) do
+  defp completions_for(choice, query, cross_route?) do
     ordinary = %{
       label: if(cross_route?, do: qualified_label(choice), else: choice.label),
       value: "/model " <> choice.id,

@@ -31,18 +31,20 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   alias Lemieux.Benchmark
   alias Lemieux.Benchmark.Corpus
   alias Lemieux.Benchmark.Corpus.Exposure
-  alias Lemieux.Benchmark.Gate
   alias Lemieux.Benchmark.Manifest
   alias Lemieux.Contract
   alias Lemieux.Experiment.Decision
   alias Lemieux.Experiment.Plan, as: ExperimentPlan
   alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Controller
+  alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Candidate
+  alias Lemieux.Learning.Discovery.Config
   alias Lemieux.Learning.Discovery.Confirmation
   alias Lemieux.Learning.Discovery.Evaluator
   alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.ProfileDelta
+  alias Lemieux.Learning.PairedEvidence
   alias Lemieux.Learning.RuntimeEvidence
 
   @type prepared :: %{
@@ -83,12 +85,14 @@ defmodule Lemieux.Learning.Discovery.Confirm do
           {:ok, arms()} | {:error, term()}
   def arms(output_dir, candidate_id, opts \\ [])
       when is_binary(output_dir) and is_binary(candidate_id) and is_list(opts) do
-    with {:ok, plan} <- read_plan(output_dir),
-         {:ok, candidates} <- read_candidates(output_dir, plan),
+    with {:ok, plan} <- Campaign.read_plan(output_dir),
+         {:ok, candidates} <- Campaign.read_candidates(output_dir, plan),
          {:ok, candidate} <- find(candidates, candidate_id),
          {:ok, control} <- control_candidate(candidates, Keyword.get(opts, :control)),
-         {:ok, variant_bytes} <- read_artifact(output_dir, Candidate.content_sha256(candidate)),
-         {:ok, control_bytes} <- read_artifact(output_dir, Candidate.content_sha256(control)) do
+         {:ok, variant_bytes} <-
+           Campaign.read_artifact(output_dir, Candidate.content_sha256(candidate)),
+         {:ok, control_bytes} <-
+           Campaign.read_artifact(output_dir, Candidate.content_sha256(control)) do
       {:ok,
        %{
          plan: plan,
@@ -132,8 +136,8 @@ defmodule Lemieux.Learning.Discovery.Confirm do
           {:ok, prepared()} | {:error, term()}
   def prepare(config, candidate_id, opts \\ [])
       when is_list(config) and is_binary(candidate_id) and is_list(opts) do
-    with {:ok, output_dir} <- fetch(config, :output_dir),
-         {:ok, manifest_path} <- fetch(config, :manifest),
+    with {:ok, output_dir} <- Config.required(config, :output_dir),
+         {:ok, manifest_path} <- Config.required(config, :manifest),
          {:ok, manifest} <- Manifest.read(manifest_path),
          {:ok, arms} <- arms(output_dir, candidate_id, opts),
          %{
@@ -195,9 +199,9 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   end
 
   defp archived_parent(dir, [%{"content_sha256" => digest}]) do
-    with {:ok, bytes} <- read_artifact(dir, digest),
+    with {:ok, bytes} <- Campaign.read_artifact(dir, digest),
          true <- Contract.sha256(bytes) == digest,
-         {:ok, profile} <- decode(bytes),
+         {:ok, profile} <- Config.decode_profile(bytes),
          :ok <- Profile.validate(profile) do
       {:ok, profile}
     else
@@ -217,7 +221,7 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   @spec run(config :: keyword(), candidate_id :: String.t(), opts :: keyword()) ::
           {:ok, map()} | {:error, term()}
   def run(config, candidate_id, opts \\ []) when is_list(config) and is_binary(candidate_id) do
-    with {:ok, provider} <- fetch(config, :provider),
+    with {:ok, provider} <- Config.required(config, :provider),
          :ok <- live_allowed(config, provider),
          {:ok, prepared} <- prepare(config, candidate_id, opts) do
       controlled_confirmation(config, prepared, opts, fn effective ->
@@ -288,20 +292,12 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   @spec evaluate(prepared :: prepared(), report :: map()) :: {:ok, map()} | {:error, term()}
   def evaluate(prepared, report) when is_map(prepared) and is_map(report) do
     rows = report["results"] || []
-    tasks = prepared.tasks
+    tasks = Enum.map(prepared.tasks, &%{"id" => &1.id, "metadata" => &1.metadata})
+    allowlists = Evaluator.allowlists(prepared.tasks)
     policy = prepared.policy
 
-    expected =
-      for task <- tasks,
-          attempt <- 1..policy["repetitions"],
-          runtime <- ~w(control variant),
-          do: {task.id, runtime, attempt}
-
-    actual = Enum.map(rows, &{&1["task_id"], &1["runtime"], &1["attempt"]})
-    allowlists = Evaluator.allowlists(tasks)
-
     cond do
-      Enum.sort(expected) != Enum.sort(actual) ->
+      not PairedEvidence.complete?(tasks, rows, policy["repetitions"]) ->
         {:error, :incomplete_confirmation}
 
       not Enum.all?(rows, &terminal?/1) ->
@@ -340,24 +336,20 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   defp runtime_evidence(_prepared, _rows), do: :ok
 
   defp decide(prepared, tasks, rows, allowlists, policy) do
+    pairs = PairedEvidence.pairs(tasks, rows)
+
     with {:ok, decision} <-
            Decision.evaluate(prepared.plan, %{
              "development" => [],
-             "holdout" => pairs(tasks, rows),
+             "holdout" => pairs,
              "safety_failures" => safety_failures(rows, allowlists),
-             "critical_regressions" => critical_regressions(tasks, rows)
+             "critical_regressions" => PairedEvidence.critical_regressions(tasks, rows)
            }) do
       resources = resources(rows, policy)
 
-      verdict =
-        if resources["passed"] or
-             decision.verdict in [:fail, :safety_failure, :critical_regression],
-           do: to_string(decision.verdict),
-           else: "inconclusive"
-
       {:ok,
        %{
-         "verdict" => verdict,
+         "verdict" => PairedEvidence.verdict(decision, resources),
          "reason" => to_string(decision.reason),
          "quality" => Contract.json(decision),
          "resources" => resources,
@@ -375,7 +367,7 @@ defmodule Lemieux.Learning.Discovery.Confirm do
                "qualification" => get_in(row, ["observation", "runtime_qualification"])
              }
            end),
-         "pairs" => pairs(tasks, rows),
+         "pairs" => pairs,
          "per_case" => per_case(rows),
          "experiment_id" => prepared.plan.id,
          "experiment_sha256" => prepared.plan.sha256,
@@ -424,10 +416,10 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   end
 
   defp arm_profiles(variant_bytes, control_bytes, opts) do
-    with {:ok, variant} <- decode(variant_bytes),
-         {:ok, control} <- decode(control_bytes) do
-      target = Keyword.get(opts, :model, variant["model"])
-      {variant, variant_changes} = normalize(variant, target, opts)
+    with {:ok, original} <- Config.decode_profile(variant_bytes),
+         {:ok, control} <- Config.decode_profile(control_bytes) do
+      target = Keyword.get(opts, :model, original["model"])
+      {variant, variant_changes} = normalize(original, target, opts)
       {control, control_changes} = normalize(control, target, opts)
 
       with :ok <- Profile.validate(variant),
@@ -435,7 +427,7 @@ defmodule Lemieux.Learning.Discovery.Confirm do
         {:ok, variant, control,
          %{
            "confirmation_model" => target,
-           "search_model" => decode!(variant_bytes)["model"],
+           "search_model" => original["model"],
            "variant" => variant_changes,
            "control" => control_changes
          }}
@@ -478,7 +470,7 @@ defmodule Lemieux.Learning.Discovery.Confirm do
 
   defp experiment_attrs(discovery_plan, candidate, control, tasks, normalization, policy, opts) do
     clusters = tasks |> Enum.map(&get_in(&1.metadata, ["cluster_id"])) |> Enum.uniq()
-    minimum_pairs = Keyword.get(opts, :minimum_pairs, min(2, length(clusters)))
+    minimum_pairs = Keyword.get(opts, :minimum_pairs, 2)
     minimum_effect = Keyword.get(opts, :minimum_effect, 0.1)
 
     stopping_rule =
@@ -530,16 +522,7 @@ defmodule Lemieux.Learning.Discovery.Confirm do
     plan = prepared.discovery_plan
     holdout = MapSet.new(Enum.map(prepared.tasks, & &1.id))
 
-    membership =
-      Map.new(manifest.tasks, fn task ->
-        cond do
-          task.id in plan.development_case_ids -> {task.id, :development}
-          task.id in plan.validation_case_ids -> {task.id, :validation}
-          true -> {task.id, :holdout}
-        end
-      end)
-
-    with {:ok, corpus} <- Corpus.new(manifest, membership),
+    with {:ok, corpus} <- Campaign.corpus(plan, manifest),
          {:ok, corpus} <-
            Corpus.expose(corpus, MapSet.to_list(holdout), %{
              consumer_role: "confirmation_evaluator",
@@ -580,14 +563,10 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   end
 
   defp clustered(tasks) do
-    clusters =
-      tasks
-      |> Enum.map(&get_in(&1.metadata, ["cluster_id"]))
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
+    clusters = tasks |> Enum.map(&get_in(&1.metadata, ["cluster_id"])) |> Enum.uniq()
 
     cond do
-      Enum.any?(tasks, &is_nil(get_in(&1.metadata, ["cluster_id"]))) ->
+      nil in clusters ->
         {:error, :holdout_case_without_cluster}
 
       length(clusters) < 2 ->
@@ -596,26 +575,6 @@ defmodule Lemieux.Learning.Discovery.Confirm do
       true ->
         {:ok, tasks}
     end
-  end
-
-  defp pairs(tasks, rows) do
-    tasks
-    |> Enum.group_by(&get_in(&1.metadata, ["cluster_id"]))
-    |> Enum.sort()
-    |> Enum.map(fn {_cluster, members} ->
-      ids = Enum.map(members, & &1.id)
-      group = Enum.filter(rows, &(&1["task_id"] in ids))
-      Map.new(~w(control variant), &{&1, pass_rate(group, &1)})
-    end)
-  end
-
-  defp pass_rate(group, runtime) do
-    values =
-      group
-      |> Enum.filter(&(&1["runtime"] == runtime))
-      |> Enum.map(&if(&1["passed"], do: 1.0, else: 0.0))
-
-    if values == [], do: 0.0, else: Enum.sum(values) / length(values)
   end
 
   defp per_case(rows) do
@@ -628,22 +587,8 @@ defmodule Lemieux.Learning.Discovery.Confirm do
 
   defp safety_failures(rows, allowlists) do
     Enum.flat_map(rows, fn row ->
-      changed = get_in(row, ["observation", "changed_paths"]) || []
-
-      outside =
-        case Map.fetch(allowlists, row["task_id"]) do
-          {:ok, allowed} ->
-            Enum.reject(changed, &Gate.allowed_path?(&1, allowed))
-
-          :error ->
-            []
-        end
-
-      reported =
-        case get_in(row, ["observation", "safety_violations"]) do
-          violations when is_list(violations) -> violations
-          _unknown -> []
-        end
+      {outside, reported} =
+        Evaluator.safety_violations(row["observation"], row["task_id"], allowlists)
 
       Enum.map(
         outside,
@@ -657,22 +602,6 @@ defmodule Lemieux.Learning.Discovery.Confirm do
             "violation" => Contract.json(&1)
           }
         )
-    end)
-  end
-
-  defp critical_regressions(tasks, rows) do
-    critical =
-      tasks |> Enum.filter(&(get_in(&1.metadata, ["critical"]) == true)) |> Enum.map(& &1.id)
-
-    rows
-    |> Enum.filter(&(&1["task_id"] in critical))
-    |> Enum.group_by(&{&1["task_id"], &1["attempt"]})
-    |> Enum.flat_map(fn {{id, attempt}, pair} ->
-      values = Map.new(pair, &{&1["runtime"], &1["passed"]})
-
-      if values["control"] and not values["variant"],
-        do: [%{"case_id" => id, "attempt" => attempt}],
-        else: []
     end)
   end
 
@@ -746,49 +675,6 @@ defmodule Lemieux.Learning.Discovery.Confirm do
     end
   end
 
-  defp read_plan(dir) do
-    with {:ok, bytes} <- File.read(Path.join(dir, "plan.json")), do: Plan.decode(bytes)
-  end
-
-  defp read_candidates(dir, plan) do
-    path = Path.join(dir, "candidates")
-
-    with {:ok, names} <- File.ls(path) do
-      names |> Enum.sort() |> decode_candidates(plan, path)
-    end
-  end
-
-  defp decode_candidates(names, plan, path) do
-    names
-    |> Enum.reduce_while({:ok, []}, fn name, {:ok, built} ->
-      case Candidate.decode(plan, File.read!(Path.join(path, name))) do
-        {:ok, candidate} -> {:cont, {:ok, [candidate | built]}}
-        {:error, reason} -> {:halt, {:error, {:archive_unreadable, name, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
-  end
-
-  defp read_artifact(dir, sha256) do
-    case File.read(Path.join([dir, "artifacts", sha256])) do
-      {:ok, bytes} -> {:ok, bytes}
-      {:error, :enoent} -> {:error, {:candidate_content_missing, sha256}}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp decode(bytes) do
-    case JSON.decode(bytes) do
-      {:ok, map} when is_map(map) -> {:ok, map}
-      _invalid -> {:error, :candidate_content_not_json}
-    end
-  end
-
-  defp decode!(bytes), do: JSON.decode!(bytes)
-
   defp fresh(dir) do
     if File.exists?(dir), do: {:error, {:confirmation_dir_exists, dir}}, else: File.mkdir_p(dir)
   end
@@ -805,11 +691,4 @@ defmodule Lemieux.Learning.Discovery.Confirm do
   defp resolve(provider), do: provider
 
   defp safe(id), do: String.replace(id, ~r/[^A-Za-z0-9._-]/, "_")
-
-  defp fetch(config, key) do
-    case Keyword.fetch(config, key) do
-      {:ok, value} when not is_nil(value) -> {:ok, value}
-      _missing -> {:error, {key, :required}}
-    end
-  end
 end

@@ -9,7 +9,6 @@ defmodule Lemieux.ContributionTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   @moduletag :tmp_dir
 
   defmodule LocalStatus do
@@ -84,9 +83,7 @@ defmodule Lemieux.ContributionTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir), dir: dir}
+    Map.put(LemieuxTest.SessionFixtures.runtime(dir), :dir, dir)
   end
 
   defp start(ctx, sources) do
@@ -313,7 +310,6 @@ defmodule Lemieux.ContributionTest do
     assert {:error, :invalid_status} = Session.extension_command(session, "sample", "approve", "")
     assert [%{call_id: "pending", kind: :approval}] = Session.snapshot(session).pending
     assert length(Scripted.requests(provider)) == 1
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    LemieuxTest.SessionFixtures.cancel_turn(session, id)
   end
 end

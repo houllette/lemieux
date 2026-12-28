@@ -38,7 +38,6 @@ defmodule Lemieux.Learning.PromotionTest do
   alias Lemieux.Asset.Proposal
   alias Lemieux.Asset.Registry
   alias Lemieux.Asset.Version
-  alias Lemieux.Extension.Profile
   alias Lemieux.Harness
   alias Lemieux.Learning.Experience.Lessons
   alias Lemieux.Learning.Experience.Lessons.File, as: LessonFiles
@@ -73,24 +72,7 @@ defmodule Lemieux.Learning.PromotionTest do
         "canary" => %{"percent" => 100, "salt" => "fixture-v1", "minimum_observations" => 2}
       })
 
-    baseline =
-      Profile.quota(
-        %{
-          "execution" => "live",
-          "model" => "test:model",
-          "tools" => ["read"],
-          "options" => %{
-            "system" => "portable",
-            "max_turns" => 4,
-            "max_tokens" => 100,
-            "temperature" => 0.0,
-            "max_cost_usd" => 1.0,
-            "reasoning_effort" => "default",
-            "tool_descriptions" => %{}
-          }
-        },
-        4
-      )
+    baseline = LemieuxTest.DiscoveryConfig.quota("portable", 100, 4, ["read"])
 
     selected = put_in(baseline, ["options", "system"], "portable GOOD")
 
@@ -250,8 +232,7 @@ defmodule Lemieux.Learning.PromotionTest do
     assert hd(harness.harness_context["resolved_assets"])["policy_sha256"] ==
              ctx.context.policy["sha256"]
 
-    runtime = :"promotion_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     owner = self()
 
     provider =
@@ -400,13 +381,15 @@ defmodule Lemieux.Learning.PromotionTest do
              Promotion.promote(ctx.host, "canary", canary(ctx), ctx.authority)
   end
 
-  test "a failed assembly or restart preparation preserves registry and runtime atomically",
-       ctx do
-    for phase <- [:apply, :restart] do
+  test "rejected and raised preparation failures preserve registry and runtime atomically", ctx do
+    for {id, prepare} <- [
+          rejected: fn _, _, _ -> {:error, :rejected} end,
+          raised: fn _, _, _ -> raise "preparation failed" end
+        ] do
       server =
         start_supervised!(
-          {Memory, base: ctx.base, scope: F.scope(), prepare: fn _, _, _ -> {:error, phase} end},
-          id: phase
+          {Memory, base: ctx.base, scope: F.scope(), prepare: prepare},
+          id: id
         )
 
       original = Memory.snapshot(server)
@@ -540,30 +523,7 @@ defmodule Lemieux.Learning.PromotionTest do
   end
 
   test "a declared personal description change preserves its executor", ctx do
-    attrs =
-      ctx.context.policy |> Map.drop(~w(schema_version sha256)) |> Map.put("trust", "personal")
-
-    {:ok, policy} = Policy.new(attrs)
-
-    profile =
-      put_in(ctx.request.refinement["selected_profile"], ["options", "tool_descriptions"], %{
-        "read" => "NEW PERSONAL READ"
-      })
-
-    receipt =
-      ctx.request.refinement
-      |> Map.put("selected_profile", profile)
-      |> Map.put("selected_sha256", Contract.digest(profile))
-      |> seal()
-
-    update_context(
-      ctx,
-      &Map.merge(&1, %{
-        policy: policy,
-        description_tools: ["read"],
-        refinements: [receipt["sha256"]]
-      })
-    )
+    receipt = personal_description(ctx, "NEW PERSONAL READ")
 
     assert {:ok, harness, record} =
              Promotion.promote(
@@ -623,16 +583,7 @@ defmodule Lemieux.Learning.PromotionTest do
 
   test "installed text matches the effective CLI edit that refinement evaluated", ctx do
     {:ok, options} =
-      Options.parse([
-        "--config",
-        "none",
-        "--bare",
-        "--no-delegate",
-        "--permission-mode",
-        "off",
-        "--model",
-        "test:model"
-      ])
+      Options.parse(LemieuxTest.QualificationFixtures.bare_evaluation_argv())
 
     host = [cwd: ctx.tmp_dir, provider: Scripted.new([])]
     {:ok, control} = CLI.prepare(options, host, surface: ["system_suffix"])
@@ -695,30 +646,7 @@ defmodule Lemieux.Learning.PromotionTest do
   end
 
   test "current use rechecks a revoked tool-description capability", ctx do
-    attrs =
-      ctx.context.policy |> Map.drop(~w(schema_version sha256)) |> Map.put("trust", "personal")
-
-    {:ok, policy} = Policy.new(attrs)
-
-    profile =
-      put_in(ctx.request.refinement["selected_profile"], ["options", "tool_descriptions"], %{
-        "read" => "LEARNED READ"
-      })
-
-    receipt =
-      ctx.request.refinement
-      |> Map.put("selected_profile", profile)
-      |> Map.put("selected_sha256", Contract.digest(profile))
-      |> seal()
-
-    update_context(
-      ctx,
-      &Map.merge(&1, %{
-        policy: policy,
-        description_tools: ["read"],
-        refinements: [receipt["sha256"]]
-      })
-    )
+    receipt = personal_description(ctx, "LEARNED READ")
 
     assert {:ok, changed, _} =
              Promotion.promote(
@@ -735,30 +663,7 @@ defmodule Lemieux.Learning.PromotionTest do
   end
 
   test "commit rechecks a tool-description capability revoked during preparation", ctx do
-    attrs =
-      ctx.context.policy |> Map.drop(~w(schema_version sha256)) |> Map.put("trust", "personal")
-
-    {:ok, policy} = Policy.new(attrs)
-
-    profile =
-      put_in(ctx.request.refinement["selected_profile"], ["options", "tool_descriptions"], %{
-        "read" => "LEARNED READ"
-      })
-
-    receipt =
-      ctx.request.refinement
-      |> Map.put("selected_profile", profile)
-      |> Map.put("selected_sha256", Contract.digest(profile))
-      |> seal()
-
-    update_context(
-      ctx,
-      &Map.merge(&1, %{
-        policy: policy,
-        description_tools: ["read"],
-        refinements: [receipt["sha256"]]
-      })
-    )
+    receipt = personal_description(ctx, "LEARNED READ")
 
     server =
       start_supervised!(
@@ -782,5 +687,34 @@ defmodule Lemieux.Learning.PromotionTest do
 
     refute match?({:ok, _, _}, result), "withdrawn description capability still committed"
     assert Memory.snapshot(server).grant == nil
+  end
+
+  defp personal_description(ctx, description) do
+    attrs =
+      ctx.context.policy |> Map.drop(~w(schema_version sha256)) |> Map.put("trust", "personal")
+
+    {:ok, policy} = Policy.new(attrs)
+
+    profile =
+      put_in(ctx.request.refinement["selected_profile"], ["options", "tool_descriptions"], %{
+        "read" => description
+      })
+
+    receipt =
+      ctx.request.refinement
+      |> Map.put("selected_profile", profile)
+      |> Map.put("selected_sha256", Contract.digest(profile))
+      |> seal()
+
+    update_context(
+      ctx,
+      &Map.merge(&1, %{
+        policy: policy,
+        description_tools: ["read"],
+        refinements: [receipt["sha256"]]
+      })
+    )
+
+    receipt
   end
 end

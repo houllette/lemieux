@@ -62,8 +62,7 @@ defmodule Lemieux.Eval.AttachTest do
     # nothing to do with what it was testing.
     {:ok, _apps} = :erpc.call(target, :application, :ensure_all_started, [:elixir])
 
-    runtime = :"lemieux_attach_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     context = %{
       cwd: tmp_dir,

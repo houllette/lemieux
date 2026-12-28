@@ -96,39 +96,39 @@ defmodule Lemieux.Evidence.Run do
     with :ok <- required_strings(attrs),
          :ok <- outcome(attrs["outcome"]),
          :ok <- maps(attrs),
-         {:ok, created_at} <- parse_time(attrs["created_at"]),
+         {:ok, created_at} <- Contract.parse_created_at(attrs["created_at"]),
          {:ok, artifacts} <- artifact_references(attrs["artifacts"]),
          :ok <- transcript_reference(attrs["transcript"], artifacts),
          :ok <- completeness(attrs["completeness"]),
          :ok <- harness_reference(attrs["harness_snapshot"]),
          :ok <- validate_request_references(attrs["requests"]) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "created_at" => DateTime.to_iso8601(created_at),
-        "correlations" => attrs["correlations"],
-        "provider" => attrs["provider"],
-        "model" => attrs["model"],
-        "outcome" => attrs["outcome"],
-        "stop_reason" => attrs["stop_reason"],
-        "timing" => attrs["timing"],
-        "usage" => attrs["usage"],
-        "cost" => attrs["cost"],
-        "cache" => attrs["cache"],
-        "retries" => attrs["retries"],
-        "observations" => attrs["observations"],
-        "artifacts" => Enum.map(artifacts, &ArtifactReference.to_map/1),
-        "transcript" => attrs["transcript"],
-        "completeness" => attrs["completeness"],
-        "harness_snapshot" => attrs["harness_snapshot"],
-        "requests" => attrs["requests"],
-        "extensions" => Map.get(attrs, "extensions", %{})
+      run = %__MODULE__{
+        id: attrs["id"],
+        sha256: "",
+        created_at: created_at,
+        correlations: attrs["correlations"],
+        provider: attrs["provider"],
+        model: attrs["model"],
+        outcome: attrs["outcome"],
+        stop_reason: attrs["stop_reason"],
+        timing: attrs["timing"],
+        usage: attrs["usage"],
+        cost: attrs["cost"],
+        cache: attrs["cache"],
+        retries: attrs["retries"],
+        observations: attrs["observations"],
+        artifacts: artifacts,
+        transcript: attrs["transcript"],
+        completeness: attrs["completeness"],
+        harness_snapshot: attrs["harness_snapshot"],
+        requests: attrs["requests"],
+        extensions: Map.get(attrs, "extensions", %{})
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(run), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok, from_verified_map(Map.put(base, "sha256", sha256), artifacts, created_at)}
+        {:ok, %{run | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -232,7 +232,6 @@ defmodule Lemieux.Evidence.Run do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
          :ok <- verify(map) do
       new(map)
     end
@@ -242,11 +241,7 @@ defmodule Lemieux.Evidence.Run do
   @spec verify(run_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = run), do: run |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_run_evidence}
 
@@ -319,25 +314,10 @@ defmodule Lemieux.Evidence.Run do
     end
   end
 
-  defp parse_time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, 0} -> {:ok, time}
-      _invalid -> {:error, :invalid_created_at}
-    end
-  end
-
-  defp parse_time(_value), do: {:error, :invalid_created_at}
-
   defp artifact_references(references) do
-    Enum.reduce_while(references, {:ok, []}, fn reference, {:ok, built} ->
-      case ArtifactReference.from_map(reference) do
-        {:ok, value} -> {:cont, {:ok, [value | built]}}
-        {:error, reason} -> {:halt, {:error, {:invalid_artifact_reference, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
+    case Lemieux.Result.traverse(references, &ArtifactReference.from_map/1) do
+      {:error, reason} -> {:error, {:invalid_artifact_reference, reason}}
+      other -> other
     end
   end
 
@@ -562,7 +542,7 @@ defmodule Lemieux.Evidence.Run do
   defp error_observation(_entry), do: []
 
   defp artifact_map(%ArtifactReference{} = reference), do: ArtifactReference.to_map(reference)
-  defp artifact_map(reference) when is_map(reference), do: Contract.json(reference)
+  defp artifact_map(reference) when is_map(reference), do: reference
 
   @doc false
   @spec snapshot_reference(snapshot :: Snapshot.t() | map()) :: map()
@@ -579,9 +559,8 @@ defmodule Lemieux.Evidence.Run do
   end
 
   defp verify_snapshot(%Snapshot{} = snapshot), do: Snapshot.verify(snapshot)
-  defp verify_snapshot(reference) when is_map(reference), do: harness_reference(reference)
   defp verify_snapshot(nil), do: {:error, {:missing_field, "harness_snapshot"}}
-  defp verify_snapshot(_reference), do: {:error, :invalid_harness_snapshot_reference}
+  defp verify_snapshot(reference), do: harness_reference(reference)
 
   defp request_references(entries) do
     Enum.flat_map(entries, fn
@@ -600,80 +579,33 @@ defmodule Lemieux.Evidence.Run do
     end)
   end
 
-  defp transcript_range([], artifact_id) do
-    %{
-      "artifact_id" => artifact_id,
-      "entry_count" => 0,
-      "entry_ids" => [],
-      "first_entry_id" => nil,
-      "last_entry_id" => nil,
-      "first_seq" => nil,
-      "last_seq" => nil,
-      "sequences" => [],
-      "encoding" => "jsonl-no-trailing-newline"
-    }
-  end
-
   defp transcript_range(entries, artifact_id) do
-    first = List.first(entries)
-    last = List.last(entries)
+    ids = Enum.map(entries, & &1.id)
+    sequences = Enum.map(entries, & &1.seq)
 
     %{
       "artifact_id" => artifact_id,
       "entry_count" => length(entries),
-      "entry_ids" => Enum.map(entries, & &1.id),
-      "first_entry_id" => first.id,
-      "last_entry_id" => last.id,
-      "first_seq" => first.seq,
-      "last_seq" => last.seq,
-      "sequences" => Enum.map(entries, & &1.seq),
+      "entry_ids" => ids,
+      "first_entry_id" => List.first(ids),
+      "last_entry_id" => List.last(ids),
+      "first_seq" => List.first(sequences),
+      "last_seq" => List.last(sequences),
+      "sequences" => sequences,
       "encoding" => "jsonl-no-trailing-newline"
     }
   end
 
-  defp terminal_outcome(reason) when reason in [:stop, "stop"], do: "succeeded"
-  defp terminal_outcome(reason) when reason in [:cancelled, "cancelled"], do: "canceled"
-
-  defp terminal_outcome(reason) when reason in [:timeout, :timed_out, "timeout", "timed_out"],
-    do: "timed_out"
-
-  defp terminal_outcome({:budget, _payload}), do: "budget_stopped"
+  defp terminal_outcome("stop"), do: "succeeded"
+  defp terminal_outcome("cancelled"), do: "canceled"
+  defp terminal_outcome(reason) when reason in ["timeout", "timed_out"], do: "timed_out"
   defp terminal_outcome(["budget", _payload]), do: "budget_stopped"
   defp terminal_outcome("budget"), do: "budget_stopped"
-
-  defp terminal_outcome(reason) when reason in [:error, :hook_failed, "error", "hook_failed"],
-    do: "failed"
-
+  defp terminal_outcome(reason) when reason in ["error", "hook_failed"], do: "failed"
   defp terminal_outcome(_reason), do: "stopped"
 
-  defp normalize_stop_reason({reason, _payload}) when is_atom(reason), do: Atom.to_string(reason)
   defp normalize_stop_reason([reason, _payload]) when is_binary(reason), do: reason
   defp normalize_stop_reason(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp normalize_stop_reason(reason) when is_binary(reason) and reason != "", do: reason
   defp normalize_stop_reason(_reason), do: "other"
-
-  defp from_verified_map(map, artifacts, created_at) do
-    %__MODULE__{
-      id: map["id"],
-      sha256: map["sha256"],
-      created_at: created_at,
-      correlations: map["correlations"],
-      provider: map["provider"],
-      model: map["model"],
-      outcome: map["outcome"],
-      stop_reason: map["stop_reason"],
-      timing: map["timing"],
-      usage: map["usage"],
-      cost: map["cost"],
-      cache: map["cache"],
-      retries: map["retries"],
-      observations: map["observations"],
-      artifacts: artifacts,
-      transcript: map["transcript"],
-      completeness: map["completeness"],
-      harness_snapshot: map["harness_snapshot"],
-      requests: map["requests"],
-      extensions: map["extensions"]
-    }
-  end
 end

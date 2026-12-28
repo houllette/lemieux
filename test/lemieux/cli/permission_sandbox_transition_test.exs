@@ -12,7 +12,7 @@ defmodule Lemieux.CLI.PermissionSandboxTransitionTest do
     tmp_dir: dir
   } do
     original = System.get_env("PATH")
-    on_exit(fn -> restore_path(original) end)
+    LemieuxTest.GlobalState.preserve_env(["PATH"])
     # Exercise both the real sandbox and the unavailable-sandbox branch on
     # every platform, rather than leaving that branch to Linux CI alone.
     for path <- [original, dir] do
@@ -25,8 +25,8 @@ defmodule Lemieux.CLI.PermissionSandboxTransitionTest do
   defp restore_path(path), do: System.put_env("PATH", path)
 
   defp assert_implicit_transition(dir) do
-    protected = Path.join(dir, "protected")
-    File.mkdir_p!(protected)
+    protected = LemieuxTest.Paths.directory!(dir, "protected")
+
     File.write!(Path.join(protected, "fixture"), "fixture")
     {:ok, options} = Options.parse(["--config", "none", "--bare", "--no-delegate"])
 
@@ -52,12 +52,7 @@ defmodule Lemieux.CLI.PermissionSandboxTransitionTest do
       assert {:ok, "fixture"} = Environment.read_file(environment, dir, "protected/fixture")
 
       assert {:ok, events} =
-               Environment.run(
-                 environment,
-                 "cat " <> LemieuxTest.Shell.quoted(Path.join(protected, "fixture")),
-                 cwd: dir,
-                 timeout_ms: 5000
-               )
+               Environment.run(environment, command, cwd: dir, timeout_ms: 5000)
 
       assert Enum.to_list(events) |> Enum.any?(&(&1 == {:data, "fixture"}))
       :ok = Permissions.set_mode(prepared.permissions, :auto)

@@ -20,18 +20,19 @@ defmodule Lemieux.Extensions.A2UIValidationTest do
     [failure] = Validation.diagnostics("```mermaid Request flow\n" <> invalid <> "\n```")
     assert failure =~ "line 2"
 
-    for fixture <- ["invalid_diagram_gallery.jsonl"] do
-      source = File.read!("test/fixtures/a2ui/" <> fixture)
-      assert {:error, error} = Rendering.prepare(source)
-      assert A2UI.rows(source) == {:error, error}
-    end
+    source = File.read!("test/fixtures/a2ui/invalid_diagram_gallery.jsonl")
+    assert {:error, error} = Rendering.prepare(source)
+    assert A2UI.rows(source) == {:error, error}
   end
 
   test "fence recognition handles captions, tilde, incomplete drawings and ordinary examples" do
     assert Validation.diagnostics("~~~MERMAID Request\nflowchart LR\nA --> B\n~~~") == []
+    [failure] = Validation.diagnostics("~~~MERMAID Request\nflowchart LR\nclick A callback\n~~~")
+    assert failure =~ "Request"
+    assert failure =~ "line 2"
     assert Validation.diagnostics("````markdown\n```a2ui\n{}\n```\n````") == []
     assert Validation.diagnostics("```elixir\ntext = \"```a2ui\"\n```") == []
-    [failure] = Validation.diagnostics("```mermaid Request\nflowchart LR\nA --> B\n~~")
+    [failure] = Validation.diagnostics("```mermaid Request\nflowchart LR\nA --> B\n~~~")
     assert failure =~ "Missing closing fence"
     [failure] = Validation.diagnostics("````mermaid\nflowchart LR\nA --> B\n```")
     assert failure =~ "Missing closing fence"

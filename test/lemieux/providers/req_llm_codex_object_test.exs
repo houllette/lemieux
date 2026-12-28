@@ -91,18 +91,13 @@ defmodule Lemieux.Providers.ReqLLMCodexObjectTest do
       }
     ]
 
-    body = Enum.map_join(events, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
+    body = HTTPFixture.openai_sse(events, nil)
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, request_body, _socket ->
+    url =
+      HTTPFixture.url(fn path, headers, request_body, _socket ->
         send(owner, {:wire, path, headers, JSON.decode!(request_body)})
         %{status: 200, headers: [{"content-type", "text/event-stream"}], body: body}
       end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     Adapter.new(
       api_key: "fixture-key",

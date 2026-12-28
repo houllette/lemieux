@@ -55,9 +55,6 @@ defmodule ActivityDigest do
          :ok <- File.mkdir_p(dir) do
       path = Path.join(dir, "digest-#{DateTime.to_unix(time, :microsecond)}.json")
       publish(path, JSON.encode!(value) <> "\n")
-    else
-      {:error, reason} -> {:error, reason}
-      _other -> {:error, :no_validated_digest}
     end
   end
 

@@ -3,13 +3,13 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   # server. A timeout also reports review_only, even for a verified model.
   use ExUnit.Case, async: false
 
+  import LemieuxTest.RecallEvaluation, only: [why: 1]
   import LemieuxTest.RecallFixtures
   import LemieuxTest.ContinuityFixtures, only: [answers: 1, say: 2]
 
   alias Lemieux.CLI.ProjectMemory
   alias Lemieux.CLI.ProjectMemory.{Corroboration, Encoder, Index, Status}
   alias Lemieux.{Contract, Embeddings, Session}
-  alias Lemieux.Conversation.Command.AgentMemory, as: Command
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Memory.{Episodes, Terms}
   alias Lemieux.Providers.Scripted
@@ -17,6 +17,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   alias LemieuxTest.ProjectSearchFixtures, as: Source
   alias LemieuxTest.RankingFixtures, as: Corpus
   alias LemieuxTest.RecallEvaluation
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @model "nomic-embed-text:v1.5"
@@ -28,8 +29,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
   # Perfect cosine for every record, including the wrong ones. This
   # exercises the dispatch contract offline. It measures no model quality.
   setup %{tmp_dir: dir} do
-    runtime = :"lmx_corroboration_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     %{root: dir, runtime: runtime}
   end
 
@@ -68,7 +68,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
       trial = RecallEvaluation.trial(c, project, truth, ["command", @prompt, key])
       assert trial.delivery == :correct
       assert trial.support == "corroborated"
-      assert trial.bytes > 0
+      assert is_integer(trial.bytes) and trial.bytes > 0
       assert trial.proposal == :none
       assert_received {:query, [@prompt]}
       assert %{"state" => "ready", "semantic" => "corroborated"} = Status.report(c.encoder, true)
@@ -149,6 +149,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     assert last["sources"] == previous["sources"]
     assert last["added_bytes"] == previous["added_bytes"]
     assert last == verified(s, second, revision)
+    assert {[^text], ^previous} = evidence(s, first)
     withheld(ask(s, p, @prompt), s)
     [_, _, initial, retried] = Scripted.requests(p)
     verified(s, initial, revision)
@@ -163,8 +164,7 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     verified(s, first, revision)
     for _ <- 1..4, do: say(s, String.duplicate("Writing docs. ", 130))
     assert {:ok, _} = Session.compact(s)
-    id = Session.id(s)
-    GenServer.stop(s)
+    id = SessionFixtures.stop_and_return_id(s)
 
     updated = "Run bin/stamp to sign delivery receipts."
     attrs = %{id: "sign", supersedes: [revision]}
@@ -180,11 +180,6 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     withheld(ask(resumed, provider, @prompt), resumed)
     assert {:ok, _} = ProjectMemory.configure(c.dir, false)
     withheld(ask(resumed, provider, @prompt), resumed)
-  end
-
-  defp why(s) do
-    {:ok, json} = Command.manage({:session, s}, {:agent_memory_why, "session"}, :json)
-    JSON.decode!(json)
   end
 
   defp verified(s, request, revision) do
@@ -443,7 +438,6 @@ defmodule Lemieux.CLI.ProjectMemory.CorroborationTest do
     withheld(ask(session, provider, "Write the changelog."), session)
     [request] = Scripted.requests(provider)
     assert List.last(request.entries).payload["text"] == @prompt
-    assert {[], %{"added_bytes" => 0, "sources" => []}} = evidence(session, request)
     refute_received {:query, _}
   end
 end

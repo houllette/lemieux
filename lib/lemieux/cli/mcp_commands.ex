@@ -32,6 +32,8 @@ defmodule Lemieux.CLI.MCPCommands do
   over the command it was asking about (2026-10).
   """
 
+  import Lemieux.CLI.Errors, only: [fail: 1]
+
   alias Lemieux.CLI
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.MCPAdd
@@ -135,7 +137,6 @@ defmodule Lemieux.CLI.MCPCommands do
     end
   end
 
-  # With every server replaced there is nothing of the file's own to trust.
   defp offered_status(_options, _file, [], [_ | _]), do: "nothing of its own to start"
 
   defp offered_status(options, file, offered, _replaced),
@@ -294,17 +295,8 @@ defmodule Lemieux.CLI.MCPCommands do
 
   # Servers already in the file keep what the person wrote there.
   defp merge(settings, servers) do
-    imported = Map.new(servers, &{&1["name"], written(&1)})
+    imported = Map.new(servers, &{&1["name"], MCPConfig.written(&1)})
     Map.update(settings, "mcp_servers", imported, &Map.merge(imported, &1))
-  end
-
-  defp written(server) do
-    server = Map.drop(server, ["name", "source"])
-
-    case Map.pop(server, "transport") do
-      {transport, rest} when transport in ["stdio", "http"] -> Map.put(rest, "type", transport)
-      {_other, _rest} -> server
-    end
   end
 
   defp config_path(options) do
@@ -312,10 +304,5 @@ defmodule Lemieux.CLI.MCPCommands do
       nil -> {:error, "importing needs a config file; --config none has none"}
       path -> {:ok, path}
     end
-  end
-
-  defp fail(message) do
-    IO.puts(:stderr, "lmx: #{message}")
-    {:error, 1}
   end
 end

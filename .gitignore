@@ -17,21 +17,14 @@ erl_crash.dump
 /dist/lmx/_build/
 /dist/lmx/deps/
 /dist/lmx/tmp/
-/dist/lmx/erl_crash.dump
 # Extensions bundled with the lmx release (System One compaction) are Mix projects of
 # their own, built and fetched in place like the examples below.
 /dist/lmx/extensions/*/_build/
 /dist/lmx/extensions/*/deps/
 /dist/lmx/extensions/*/tmp/
-# The standalone research example resolves its own local build and keeps
-# credential-free but bulky live benchmark transcripts on the developer host.
-/examples/extensions/research/_build/
-/examples/extensions/research/deps/
-/examples/extensions/research/tmp/
-# Every example is its own Mix project with its own build, dependencies and
-# run output. Several examples shipped without an ignore file of their own, so
-# one `git add -A` swept megabytes of local reports into the index; ignoring
-# the whole class here keeps a new example from repeating it.
+# Examples own their builds and run output, including research transcripts.
+# Keep the defaults here so a new example cannot stage megabytes of reports
+# when it ships without an ignore file of its own.
 /examples/**/_build/
 /examples/**/deps/
 /examples/extensions/*/tmp/

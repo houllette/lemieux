@@ -85,21 +85,11 @@ defmodule Lemieux.CLI.Learning.Journal do
   @doc "Serializes a change to the learning controls under their lock."
   @spec update(root :: Path.t(), change :: function()) :: :ok | {:error, term()}
   def update(root, change) do
-    lock = Path.join(root, "control.lock")
-
-    with :ok <- safe(root),
-         :ok <- File.mkdir_p(root),
-         :ok <- File.chmod(root, 0o700),
-         :ok <- lock_file(lock),
-         {:ok, claim} <- JSONL.lock(%{dir: root}, "control") do
-      try do
-        with {:ok, control} <- control(root),
-             {:ok, next} <- change.(control),
-             do: write(root, "control.json", next)
-      after
-        JSONL.unlock(%{dir: root}, "control", claim)
-      end
-    end
+    with_lock(root, "control", fn ->
+      with {:ok, control} <- control(root),
+           {:ok, next} <- change.(control),
+           do: write(root, "control.json", next)
+    end)
   end
 
   defp lock_file(path) do
@@ -113,16 +103,18 @@ defmodule Lemieux.CLI.Learning.Journal do
   @doc "Serializes workspace retention with bounded learning workers; a busy writer refuses cleanup."
   @spec operation(root :: Path.t(), work :: (-> result)) :: result | {:error, term()}
         when result: var
-  def operation(root, work) do
+  def operation(root, work), do: with_lock(root, "operation", work)
+
+  defp with_lock(root, name, work) do
     with :ok <- safe(root),
          :ok <- File.mkdir_p(root),
          :ok <- File.chmod(root, 0o700),
-         :ok <- lock_file(Path.join(root, "operation.lock")),
-         {:ok, claim} <- JSONL.lock(%{dir: root}, "operation") do
+         :ok <- lock_file(Path.join(root, name <> ".lock")),
+         {:ok, claim} <- JSONL.lock(%{dir: root}, name) do
       try do
         work.()
       after
-        JSONL.unlock(%{dir: root}, "operation", claim)
+        JSONL.unlock(%{dir: root}, name, claim)
       end
     end
   end

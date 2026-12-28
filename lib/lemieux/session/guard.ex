@@ -102,8 +102,6 @@ defmodule Lemieux.Session.Guard do
   alias Lemieux.Messages
   alias Lemieux.Progress
 
-  # Two identical rounds are a model retrying, which is often right. Three is
-  # a model that has stopped reading.
   @max_repeats 3
 
   @typedoc "How a session guards its loop: a module implementing this behaviour, or one paired with state."

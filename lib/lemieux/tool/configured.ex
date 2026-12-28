@@ -33,7 +33,6 @@ defmodule Lemieux.Tool.Configured do
   """
 
   alias Lemieux.Tool
-  alias Lemieux.Tool.Result
 
   @doc "The name the model calls this tool by."
   @callback name(tool :: struct()) :: String.t()
@@ -48,7 +47,7 @@ defmodule Lemieux.Tool.Configured do
   Does the thing. The contract is `c:Lemieux.Tool.run/2`'s, with the struct in front.
   """
   @callback run(tool :: struct(), args :: Tool.args(), context :: Tool.context()) ::
-              {:ok, iodata() | Result.t()} | {:error, term()} | {:stream, Enumerable.t()}
+              Tool.run_return()
 
   @doc "See `c:Lemieux.Tool.parallel_safe?/0`; the default is `false`."
   @callback parallel_safe?(tool :: struct()) :: boolean()

@@ -20,24 +20,7 @@ defmodule Lemieux.CLI.OllamaDiscoveryRequestsTest do
     %{options: options}
   end
 
-  defp daemon do
-    test = self()
-
-    [
-      get: fn url, _request ->
-        send(test, {:get, url})
-        {:ok, %Req.Response{status: 200, body: %{"models" => @tags}}}
-      end,
-      post: fn _url, request ->
-        send(test, {:show, request[:json]["model"]})
-        name = request[:json]["model"]
-        tag = Enum.find(@tags, &(&1["name"] == name))
-        {:ok, %Req.Response{status: 200, body: %{"capabilities" => tag["capabilities"]}}}
-      end,
-      recent: [],
-      api_key: nil
-    ]
-  end
+  defp daemon, do: LemieuxTest.OllamaFixture.daemon(@tags)
 
   defp gets do
     receive do

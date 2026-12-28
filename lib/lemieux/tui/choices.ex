@@ -147,12 +147,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Composer.edited(%{state | model_tab: "Automatic"})
     end
 
-    # The model ends the flow: the levels belong to it, so a switch both changes
-    # which are offered and resets which is current, and opening the menu is the only
-    # thing that says either. A model with no levels ends with an empty box rather
-    # than a command whose menu is empty, which reads as a broken one. Reached from
-    # `/model` typed directly as well as from `/provider`, so the flow is one however
-    # far into it somebody started.
+    # Both /model and /provider reach this step. Skip the menu if the
+    # selected model offers no effort levels, as an empty menu looks broken.
     @doc false
     @spec open_effort_completions(TUI.t()) :: TUI.t()
     def open_effort_completions(%TUI{catalog: %{efforts: []}} = state), do: state
@@ -180,7 +176,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec elixir_mode(TUI.t(), [String.t()]) :: TUI.t()
-    def elixir_mode(state, names), do: %{state | elixir_mode?: elixir_mode?(names)}
+    def elixir_mode(state, names), do: %{state | elixir_mode?: Conversation.elixir_mode?(names)}
 
     @doc false
     @spec toggle_elixir_mode(TUI.t()) :: TUI.t()
@@ -210,11 +206,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    # What `/elixir` off goes back to. The `delegate` tool is a struct the host
-    # built and handed to the session in `:tools`; `:delegation` is the one the
-    # session held when the mode went on, read back so the mode can restore it.
-    # Without it, toggling the mode left the session unable to delegate for the
-    # rest of its life.
     defp standard_tools(state),
       do: state.tool_choices.standard ++ List.wrap(state.tool_choices.delegation)
 
@@ -228,7 +219,5 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       put_in(state.tool_choices.delegation, delegate)
     end
-
-    defp elixir_mode?(names) when is_list(names), do: Conversation.elixir_mode?(names)
   end
 end

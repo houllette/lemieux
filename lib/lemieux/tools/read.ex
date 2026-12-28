@@ -193,9 +193,8 @@ defmodule Lemieux.Tools.Read do
     end
   end
 
-  # Up to one byte past `limit`, which is how an oversized file is known to be
-  # one without being read whole. The hash is `nil` once that happens: a file
-  # not read to its end has no fingerprint.
+  # Keep the entire chunk crossing `limit` and stop. Without a complete
+  # read there is no fingerprint.
   defp gather(chunks, limit) do
     Enum.reduce_while(chunks, {[], 0, :crypto.hash_init(:sha256)}, fn chunk, {data, size, hash} ->
       size = size + byte_size(chunk)
@@ -383,9 +382,8 @@ defmodule Lemieux.Tools.Read do
 
   defp window_done?(state), do: state.cut_at != nil or state.line >= state.last
 
-  # Splits a chunk into lines, carrying the unfinished last one into the next
-  # chunk. The carried line is held only up to the display cap: a 100MB line
-  # with no newline would otherwise be 100MB of memory to show 2KB of it.
+  # Carry only a prefix of an unfinished line. A 100 MB line without a
+  # newline would otherwise take 100 MB of memory to show 2 KB of it.
   defp lines(state, chunk) do
     [first | rest] = :binary.split(chunk, "\n", [:global])
     state = extend(state, first)
@@ -395,8 +393,7 @@ defmodule Lemieux.Tools.Read do
     end)
   end
 
-  # One byte more than the cap is held, which is how `display/2` knows a line
-  # was longer without holding it.
+  # Count all bytes but retain only the cap plus room for a trailing CR.
   defp extend(state, piece) do
     room = @max_line_bytes + 1 - IO.iodata_length(state.partial)
 

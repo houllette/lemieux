@@ -40,7 +40,9 @@ defmodule Lemieux.Learning.RuntimeEvidence do
   # Workspace paths intentionally differ between fresh leases. The immutable
   # code/configuration invariants above must not differ; each request still
   # binds its own full workspace qualification below.
-  defp authority(freeze) do
+  @doc "Projects the authority that must stay fixed across an evaluation."
+  @spec authority(freeze :: map()) :: map()
+  def authority(freeze) do
     freeze
     |> Map.drop(~w(sha256 system catalog generation))
     |> Map.update!("session_configuration", &Map.drop(&1, ~w(params reasoning_effort)))
@@ -76,14 +78,10 @@ defmodule Lemieux.Learning.RuntimeEvidence do
       Enum.find(evidence["artifacts"], &(&1["id"] == evidence["transcript"]["artifact_id"]))
 
     with true <- Enum.map(selected, & &1["id"]) == ids,
-         {:ok, reference} <- ArtifactReference.from_map(artifact),
-         {:ok, decoded} <- decode(selected) do
+         {:ok, reference} <- ArtifactReference.from_map(artifact) do
+      decoded = Enum.map(selected, &Entry.decode!(JSON.encode!(&1)))
       ArtifactReference.verify_bytes(reference, Enum.map_join(decoded, "\n", &Entry.encode!/1))
     end
-  end
-
-  defp decode(entries) do
-    {:ok, Enum.map(entries, &Entry.decode!(JSON.encode!(&1)))}
   end
 
   defp terminal_snapshot(entries, evidence, qualification) do

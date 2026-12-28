@@ -142,14 +142,28 @@ defmodule Lemieux.AgentTest do
   end
 
   test "post-run snapshot failure retains the agent's paid observation", context do
-    cwd = Path.join(context.tmp_dir, "removed")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(context.tmp_dir, "removed")
     task = %Task{id: "removed", prompt: "work", cwd: cwd, grader: %Command{command: ["true"]}}
 
     assert {:error, {:snapshot_list, "", :enoent}, observation} =
              AgentRuntime.run(task, agent: RemovesWorkspace)
 
     assert observation["usage"]["cost_usd"] == 0.2
+  end
+
+  defp run_session(context, supervisor, provider, timeout, opts \\ []) do
+    defaults = [
+      provider: provider,
+      model: "test:model",
+      supervisor: supervisor,
+      sessions_dir: Path.join(context.tmp_dir, "sessions")
+    ]
+
+    CustomAgent.run(
+      AgentSession,
+      %{prompt: "work", cwd: context.tmp_dir, timeout_ms: timeout},
+      Keyword.merge(defaults, opts)
+    )
   end
 
   # A CDN answered streaming requests with a bare 408. The category says
@@ -160,14 +174,7 @@ defmodule Lemieux.AgentTest do
     provider = Scripted.new([Scripted.http_error(408, reason: "HTTP 408")])
 
     assert {:error, :agent_failed, observation} =
-             CustomAgent.run(
-               AgentSession,
-               %{prompt: "work", cwd: context.tmp_dir, timeout_ms: 60_000},
-               provider: provider,
-               model: "test:model",
-               supervisor: supervisor,
-               sessions_dir: Path.join(context.tmp_dir, "sessions"),
-               # Inspect the first failure; this test does not exercise recovery.
+             run_session(context, supervisor, provider, 60_000,
                session_options: [provider_retry: false]
              )
 
@@ -204,14 +211,7 @@ defmodule Lemieux.AgentTest do
       ])
 
     assert {:error, :agent_failed, observation} =
-             CustomAgent.run(
-               AgentSession,
-               %{prompt: "work", cwd: context.tmp_dir, timeout_ms: 60_000},
-               provider: refused,
-               model: "test:model",
-               supervisor: supervisor,
-               sessions_dir: Path.join(context.tmp_dir, "sessions")
-             )
+             run_session(context, supervisor, refused, 60_000)
 
     assert %{"category" => "refused", "code" => "cyber_policy", "http_status" => nil} =
              observation["provider_error"]
@@ -232,14 +232,10 @@ defmodule Lemieux.AgentTest do
     for {session_options, expected} <- [{[], 60_000}, {[deadline_ms: 45_000], 45_000}] do
       supervisor = :"agent_session_deadline_#{System.unique_integer([:positive])}"
 
+      provider = Scripted.new([Scripted.complete("done")])
+
       assert {:ok, observation} =
-               CustomAgent.run(
-                 AgentSession,
-                 %{prompt: "work", cwd: context.tmp_dir, timeout_ms: 60_000},
-                 provider: Scripted.new([Scripted.complete("done")]),
-                 model: "test:model",
-                 supervisor: supervisor,
-                 sessions_dir: Path.join(context.tmp_dir, "sessions"),
+               run_session(context, supervisor, provider, 60_000,
                  session_options: session_options
                )
 
@@ -249,23 +245,15 @@ defmodule Lemieux.AgentTest do
 
   test "the reusable session deadline is measured on the clock it is given", context do
     clock = Manual.new()
-    supervisor = :"agent_session_clock_#{System.unique_integer([:positive])}"
+
     # The assertion outlives the worker. Let the test own the runtime so the
     # worker's normal exit cannot race the registry query after Task.await/1.
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    supervisor = LemieuxTest.SessionFixtures.new_runtime()
     silent = Scripted.new([fn _request -> receive do: (:never -> :ok) end])
 
     run =
       Elixir.Task.async(fn ->
-        CustomAgent.run(
-          AgentSession,
-          %{prompt: "work", cwd: context.tmp_dir, timeout_ms: 600_000},
-          provider: silent,
-          model: "test:model",
-          supervisor: supervisor,
-          sessions_dir: Path.join(context.tmp_dir, "sessions"),
-          clock: clock
-        )
+        run_session(context, supervisor, silent, 600_000, clock: clock)
       end)
 
     assert %{due_in: 600_000} =
@@ -281,21 +269,14 @@ defmodule Lemieux.AgentTest do
   end
 
   # The real-time check of the same deadline: 100 ms against a provider that
-  # answers in five seconds, so only the outcome is asserted.
+  # answers in a minute, so only the outcome is asserted.
   test "the reusable session deadline retains evidence and terminates the temporary session",
        context do
     supervisor = :"agent_session_deadline_#{System.unique_integer([:positive])}"
-    provider = Scripted.new([Scripted.delayed(5_000, Scripted.complete("too late"))])
+    provider = Scripted.new([Scripted.delayed(:timer.minutes(1), Scripted.complete("too late"))])
 
     assert {:error, :timeout, observation} =
-             CustomAgent.run(
-               AgentSession,
-               %{prompt: "work", cwd: context.tmp_dir, timeout_ms: 100},
-               provider: provider,
-               model: "test:model",
-               supervisor: supervisor,
-               sessions_dir: Path.join(context.tmp_dir, "sessions")
-             )
+             run_session(context, supervisor, provider, 100)
 
     assert observation["finish_reason"] == ":agent_timeout"
     assert observation["usage"]["cost_usd"] == nil

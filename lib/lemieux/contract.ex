@@ -46,6 +46,34 @@ defmodule Lemieux.Contract do
     end
   end
 
+  @doc false
+  @spec decode(binary :: String.t(), invalid :: atom()) :: {:ok, map()} | {:error, atom()}
+  def decode(binary, invalid) do
+    case decode(binary) do
+      {:ok, _map} = result -> result
+      {:error, _reason} -> {:error, invalid}
+    end
+  end
+
+  @doc false
+  @spec parse_created_at(value :: term()) :: {:ok, DateTime.t()} | {:error, :invalid_created_at}
+  def parse_created_at(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, time, 0} -> {:ok, time}
+      _invalid -> {:error, :invalid_created_at}
+    end
+  end
+
+  def parse_created_at(_value), do: {:error, :invalid_created_at}
+
+  @doc "Checks the schema before interpreting the manifest's SHA-256 field."
+  @spec verify_manifest(map :: map(), expected :: pos_integer()) :: :ok | {:error, term()}
+  def verify_manifest(map, expected) do
+    with :ok <- verify_version(map, "schema_version", expected) do
+      verify_digest(map, "sha256")
+    end
+  end
+
   @doc "Checks a schema version without guessing how an unknown object works."
   @spec verify_version(map :: map(), key :: String.t(), expected :: pos_integer()) ::
           :ok | {:error, term()}
@@ -66,7 +94,7 @@ defmodule Lemieux.Contract do
     case Map.get(map, digest_key) do
       expected when is_binary(expected) and byte_size(expected) == 64 ->
         actual = digest(map, Enum.uniq([digest_key | excluded_keys]))
-        if secure_equal?(actual, expected), do: :ok, else: {:error, :digest_mismatch}
+        if :crypto.hash_equals(actual, expected), do: :ok, else: {:error, :digest_mismatch}
 
       _missing ->
         {:error, :missing_digest}
@@ -89,9 +117,4 @@ defmodule Lemieux.Contract do
   def json(value) when is_list(value), do: Enum.map(value, &json/1)
   def json(value) when is_tuple(value), do: value |> Tuple.to_list() |> Enum.map(&json/1)
   def json(_value), do: "[not serializable]"
-
-  defp secure_equal?(left, right) when byte_size(left) == byte_size(right),
-    do: :crypto.hash_equals(left, right)
-
-  defp secure_equal?(_left, _right), do: false
 end

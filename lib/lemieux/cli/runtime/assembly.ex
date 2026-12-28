@@ -8,8 +8,8 @@ defmodule Lemieux.CLI.Runtime.Assembly do
   alias Lemieux.Tools
 
   # This is CLI reconstruction data, not executable configuration. Equipment
-  # (profiles, interactive tools, network tools and delegation) is resolved by
-  # the current host. Workspace/user transformations then run once over that
+  # (profiles, interactive tools and network tools) comes from the current
+  # host. Workspace and user transformations then run once over that
   # equipment. Recording only the final module catalog loses wrapped tools;
   # replaying transforms over their final output duplicates added tools.
   @doc "Restores a recorded tool catalog after checking the required extensions."

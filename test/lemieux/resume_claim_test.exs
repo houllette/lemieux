@@ -32,9 +32,7 @@ defmodule Lemieux.ResumeClaimTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"resume_claim_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = Store.JSONL.new(dir)
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     first = Entry.new(:session, %{"model" => "test:resume", "system" => "first"})
     :ok = Store.append(store, "current", [first])
 

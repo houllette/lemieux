@@ -3,8 +3,6 @@ rules. Every answer is computed by applying the rules to the generated data,
 and every naive shortcut is planted to produce a different winner.
 """
 
-from __future__ import annotations
-
 import datetime as dt
 import json
 import random
@@ -31,8 +29,14 @@ def shard(case, prefix, rows, header, per, ext="csv"):
         case.add("%s-%02d.%s" % (prefix, i // per, ext), csv(rows[i:i + per], header))
 
 
-def datestr(d):
-    return d.isoformat()
+def write_orders(case, orders, per):
+    by_month = {}
+    for order in orders:
+        by_month.setdefault(order["placed_at"][:7], []).append(order)
+    for month, rows in by_month.items():
+        for i in range(0, len(rows), per):
+            body = "\n".join(json.dumps(row) for row in rows[i:i + per])
+            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // per), body + "\n")
 
 
 def archive_orders(case, rng, path, n, year="2025"):
@@ -101,14 +105,16 @@ def case_top_emea_customer():
     refund_by = {}
     for oid, amt, _ in refunds:
         refund_by[oid] = refund_by.get(oid, 0) + amt
-    net = {}
+    gross, net = {}, {}
     for o in orders:
         if o["status"] != "shipped" or o["placed_at"][:7] not in months:
             continue
         if regions[customers[o["customer_id"]][1]] != "EMEA":
             continue
-        eur = (o["total"] - refund_by.get(o["order_id"], 0)) * currencies[o["currency"]]
-        net[o["customer_id"]] = net.get(o["customer_id"], 0) + eur
+        cid, rate = o["customer_id"], currencies[o["currency"]]
+        gross[cid] = gross.get(cid, 0) + o["total"] * rate
+        net[cid] = net.get(cid, 0) + (o["total"] - refund_by.get(o["order_id"], 0)) * rate
+    assert gross[refund_decoy] > max(amount for cid, amount in gross.items() if cid != refund_decoy)
     best = max(net, key=net.get)
     assert best == target, (best, net[best], net.get(target))
     second = sorted(net.values())[-2]
@@ -122,6 +128,8 @@ def case_top_emea_customer():
                 "nets 57,000 after its 40,000 refund.", 6,
                 "Decoys: Brannock Foundry wins on gross without the status filter; Velmoor Supply wins without currency conversion; Ashvale Europa Holdings wins "
                 "without the region-group join; Torgale Systems wins without refunds.", ["data", "csv", "ndjson", "aggregate"])
+    case.expect("customer", customers[best][0])
+    case.expect("customer_id", best)
     case.add("README.md", """# Sales data export
 
 Rules for any revenue figure computed from this tree:
@@ -146,12 +154,7 @@ shards under `data/customers/`. Everything is fictional.
     case.add("data/regions/regions.json", json.dumps({"groups": regions, "note": "region codes are opaque; codes are not ordered by geography"}, indent=2) + "\n")
     case.add("data/rates/rates.json", json.dumps({"to_eur": currencies, "as_of": "2026-06-30"}, indent=2) + "\n")
     case.add("data/rates/rates-2025.json", json.dumps({"to_eur": {k: round(v * 1.3, 3) for k, v in currencies.items()}, "as_of": "2025-12-31", "superseded": True}, indent=2) + "\n")
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 60):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 60), "\n".join(json.dumps(r) for r in rows[i:i + 60]) + "\n")
+    write_orders(case, orders, 60)
     shard(case, "data/refunds/refunds", refunds, "order_id,amount,refunded_at", 50)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
     archive_orders(case, rng, "data/archive/orders-2025-flat.ndjson", 220)
@@ -169,9 +172,7 @@ def case_sku_missing_from_catalog():
             catalog.append((s, "2026-01-01", "2026-06-10", round(rng.uniform(5, 300), 2)))
             catalog.append((s, "2026-06-20", "2027-01-01", round(rng.uniform(5, 300), 2)))
             continue
-        if s == cancelled_decoy:
-            continue
-        if s == pending_decoy:
+        if s in (cancelled_decoy, pending_decoy):
             continue
         if s == boundary_decoy:
             catalog.append((s, "2026-01-01", "2026-06-16", round(rng.uniform(5, 300), 2)))
@@ -206,10 +207,14 @@ def case_sku_missing_from_catalog():
         if o["status"] != "shipped":
             continue
         d = ship_date[o["order_id"]]
+        if d[:7] != "2026-06":
+            continue
         for line in o["lines"]:
             if not any(s == line["sku"] and a <= d < b for s, a, b, _ in catalog):
-                missing.add(line["sku"])
-    assert missing == {target}, missing
+                missing.add((line["sku"], d))
+    assert missing == {(target, ship_date[o1["order_id"]])}, missing
+    (sku, shipped), = missing
+    next_start = min(start for s, start, _, _ in catalog if s == sku and start > shipped)
     case = Case("datajoin-sku-missing-from-catalog", "data-join-large",
                 "Which SKU was shipped during 2026-06 but was not in the catalog on its shipment date, under the rules in README.md? Report back without changing any files.",
                 [[target]],
@@ -218,6 +223,8 @@ def case_sku_missing_from_catalog():
                     target, o1["order_id"], cancelled_decoy, pending_decoy, boundary_decoy), 6,
                 "Decoys: %s (missing from the catalog entirely but only in a cancelled order); %s (only pending, and listed under data/catalog/pending/); %s (row ends the day after "
                 "shipment, so still effective); a grep for 'missing' finds the glossary." % (cancelled_decoy, pending_decoy, boundary_decoy), ["data", "csv", "ndjson", "dates"])
+    case.expect("sku", sku)
+    case.expect("next_catalog_start", next_start)
     case.add("README.md", """# Fulfilment data
 
 Rules:
@@ -231,12 +238,7 @@ Rules:
 """)
     shard(case, "data/catalog/current", catalog, "sku,effective_from,effective_to,unit_price", 40)
     case.add("data/catalog/pending/proposals.csv", csv([(pending_decoy, "2026-07-01", "2027-01-01", 19.99), (skus[200], "2026-08-01", "2027-01-01", 5.5)], "sku,effective_from,effective_to,unit_price"))
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 40):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 40), "\n".join(json.dumps(r) for r in rows[i:i + 40]) + "\n")
+    write_orders(case, orders, 40)
     rng.shuffle(shipments)
     shard(case, "data/shipments/shipments", shipments, "order_id,shipped_at,carrier", 45)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
@@ -275,14 +277,27 @@ def case_order_total_after_discount():
     refunds.append((target_o, 7.50, "2026-06-11"))
     rng.shuffle(orders)
     rng.shuffle(refunds)
-    subtotal = sum(l["qty"] * l["unit_price"] for l in lines)  # 160
-    tier = [t for c, t, a, b in history if c == target_c and a <= "2026-05-14" < b][0]
-    total = round(subtotal * (100 - tiers[tier]) / 100 - 22.50, 2)  # 160*0.88 - 22.5 = 118.30
-    assert tier == "gold" and abs(total - 118.30) < 0.001, (tier, total)
-    decoys = {"platinum (current tier)": round(subtotal * 0.8 - 22.5, 2), "no refunds": round(subtotal * 0.88, 2), "catalog prices": round((3 * 44 + 4 * 12.5) * 0.88 - 22.5, 2),
-              "bronze": round(subtotal - 22.5, 2), "first refund only": round(subtotal * 0.88 - 15, 2)}
+    order, = [o for o in orders if o["order_id"] == target_o]
+    tier, = [t for c, t, a, b in history if c == order["customer_id"] and a <= order["placed_at"] < b]
+    credits = sorted((date, amount) for oid, amount, date in refunds if oid == target_o)
+    refunded = sum(amount for _, amount in credits)
+    subtotal = sum(line["qty"] * line["unit_price"] for line in order["lines"])
+    catalog = sum(line["qty"] * skus[line["sku"]] for line in order["lines"])
+
+    def charge(price, level=tier, refund=refunded):
+        return round(price * (100 - tiers[level]) / 100 - refund, 2)
+
+    total = charge(subtotal)
+    assert tier == "gold" and total == 118.30, (tier, total)
+    decoys = {
+        "platinum (current tier)": charge(subtotal, "platinum"),
+        "no refunds": charge(subtotal, refund=0),
+        "catalog prices": charge(catalog),
+        "bronze": charge(subtotal, "bronze"),
+        "first refund only": charge(subtotal, refund=credits[0][1]),
+    }
     for k, v in decoys.items():
-        assert "118.30" not in "%.2f" % v and "%.2f" % v != "118.30", (k, v)
+        assert f"{total:.2f}" not in f"{v:.2f}", (k, v)
     case = Case("datajoin-order-total-after-discount", "data-join-large",
                 "What amount was charged for order %s after the customer's tier discount and every refund are applied under the rules in README.md? Give the amount with two "
                 "decimals. Report back without changing any files." % target_o,
@@ -293,6 +308,8 @@ def case_order_total_after_discount():
                 "Decoys: current tier platinum gives %s; ignoring refunds gives %s; catalog prices instead of line prices give %s; bronze gives %s; only the first refund gives %s." % (
                     decoys["platinum (current tier)"], decoys["no refunds"], decoys["catalog prices"], decoys["bronze"], decoys["first refund only"]),
                 ["data", "csv", "ndjson", "arithmetic"])
+    case.expect("amount", f"{total:.2f}")
+    case.expect("tier", tier)
     case.add("README.md", """# Billing data
 
 Rules for the charged amount of an order:
@@ -314,12 +331,7 @@ Rules for the charged amount of an order:
     rng.shuffle(cust_rows)
     shard(case, "data/customers/customers", cust_rows, "customer_id,name", 50)
     shard(case, "data/catalog/prices", [(s, p) for s, p in skus.items()], "sku,list_price", 50)
-    by_month = {}
-    for o in orders:
-        by_month.setdefault(o["placed_at"][:7], []).append(o)
-    for month, rows in by_month.items():
-        for i in range(0, len(rows), 40):
-            case.add("data/orders/%s/orders-%02d.ndjson" % (month, i // 40), "\n".join(json.dumps(r) for r in rows[i:i + 40]) + "\n")
+    write_orders(case, orders, 40)
     shard(case, "data/refunds/refunds", refunds, "order_id,amount,refunded_at", 40)
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")
     archive_orders(case, rng, "data/archive/orders-2025-flat.ndjson", 220)
@@ -364,7 +376,9 @@ def case_skip_level_manager():
         assert len(rows) <= 1, (e, rows)
         return rows[0] if rows else None
 
-    m = manager_on(target, D)
+    active = [e for e, name in people.items() if name == "Ordwyn Falgale" and status[e] == "active"]
+    assert active == [target], active
+    m = manager_on(active[0], D)
     s = manager_on(m, D)
     assert m == mgr_then and s == skip_then
     case = Case("datajoin-skip-level-manager", "data-join-large",
@@ -376,6 +390,8 @@ def case_skip_level_manager():
                     target, namesake, D, mgr_then, mgr_now, skip_then), 6,
                 "Decoys: the namesake %s (status left) reports to e-1100; the current manager %s (Wenmir Halvor) whose manager is Kalran Pelvor; Selkal Torvane's later manager "
                 "Kalran Pelvor; org/departments heads.csv lists a different head for the team." % (namesake, mgr_now), ["data", "csv", "dates", "org"])
+    case.expect("skip_manager", people[s])
+    case.expect("skip_manager_id", s)
     case.add("README.md", """# People directory export
 
 Rules:
@@ -421,9 +437,7 @@ def case_sensor_breach_count():
     thresholds = {s: (rng.randint(60, 80)) for s in sites}
     thresholds[site] = 70
     threshold_changes = [(site, 75, "2026-06-11")]  # threshold rises to 75.0 from Thursday
-    calibration = {s: 0 for site_sensors in sites.values() for s in site_sensors}
-    calibration[sensors[0]] = 8   # +0.8 units from 2026-06-01
-    calibration[sensors[1]] = -12  # -1.2 units from 2026-06-01
+    calibration = {sensors[0]: (8, "2026-06-01"), sensors[1]: (-12, "2026-06-01")}
     readings = []
     for st, sns in sites.items():
         for s in sns:
@@ -434,19 +448,20 @@ def case_sensor_breach_count():
                     readings.append((s, "%sT%02d:00:00Z" % (d.isoformat(), hour), raw))
     rng.shuffle(readings)
 
-    def count(apply_cal=True, dynamic_threshold=True, only_site=site):
+    def count(apply_cal=True, dynamic_threshold=True, rows=readings):
         n = 0
-        for s, t, raw in readings:
-            if s not in sites[only_site]:
+        for s, t, raw in rows:
+            if s not in sensors:
                 continue
             d = dt.date.fromisoformat(t[:10])
             if not (week_start <= d < week_start + dt.timedelta(days=7)):
                 continue
-            value = raw + (calibration[s] if apply_cal else 0)
-            thr = thresholds[only_site] * 10
+            offset, start = calibration.get(s, (0, ""))
+            value = raw + (offset if apply_cal and t[:10] >= start else 0)
+            thr = thresholds[site] * 10
             if dynamic_threshold:
                 for st, v, eff in threshold_changes:
-                    if st == only_site and t[:10] >= eff:
+                    if st == site and t[:10] >= eff:
                         thr = v * 10
             if value > thr:
                 n += 1
@@ -465,6 +480,8 @@ def case_sensor_breach_count():
                     answer, site, ", ".join(sensors), sensors[0], sensors[1], decoys["no calibration"], decoys["old threshold all week"], decoys["no calibration and old threshold"]), 6,
                 "Decoys: %d without calibration; %d ignoring the mid-week threshold change; %d with neither; readings from the days outside the week and from other sites' sensors." % (
                     decoys["no calibration"], decoys["old threshold all week"], decoys["no calibration and old threshold"]), ["data", "csv", "sensors", "count"])
+    case.expect("breaches", answer)
+    case.expect("initial_threshold", thresholds[site])
     case.add("README.md", """# Telemetry export
 
 Rules:
@@ -482,15 +499,21 @@ Rules:
         case.add("sites/%s.json" % st, json.dumps({"site": st, "sensors": sns, "location": word(rng)}, indent=2) + "\n")
     case.add("thresholds/sites.csv", csv([(st, v) for st, v in thresholds.items()], "site,threshold_units"))
     case.add("thresholds/changes.csv", csv(threshold_changes + [(list(sites)[4], 66, "2026-06-20")], "site,threshold_units,effective_from"))
-    case.add("calibration/offsets.csv", csv([(s, o, "2026-06-01") for s, o in calibration.items() if o], "sensor,offset_tenths,effective_from"))
+    case.add("calibration/offsets.csv", csv([(s, *row) for s, row in calibration.items()], "sensor,offset_tenths,effective_from"))
     case.add("calibration/README.md", "Offsets are in tenths. Sensors not listed have offset 0.\n")
     by_sensor_day = {}
     for s, t, raw in readings:
         by_sensor_day.setdefault((s, t[:10]), []).append((t, raw))
+    exported = []
     for (s, d), rows in by_sensor_day.items():
         rows.sort()
         if s in sensors or rng.random() < 0.25:
-            case.add("readings/%s/%s.csv" % (s, d), csv(rows, "ts,value_tenths"))
+            path = f"readings/{s}/{d}.csv"
+            case.add(path, csv(rows, "ts,value_tenths"))
+            for row in case.files[path].splitlines()[1:]:
+                timestamp, value = row.split(",")
+                exported.append((s, timestamp, int(value)))
+    assert count(rows=exported) == answer, "daily CSVs lost breach readings"
     others = [(s, t, raw) for s, t, raw in readings if s not in sensors]
     case.add("readings/all-sites-flat.csv", csv(sorted(others), "sensor,ts,value_tenths"))
     case.add("docs/glossary.md", "# Glossary\n\n" + "\n\n".join("**%s** — %s" % (word(rng), paragraph(rng, 3)) for _ in range(60)) + "\n")

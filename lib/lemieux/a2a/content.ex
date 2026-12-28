@@ -121,8 +121,8 @@ defmodule Lemieux.A2A.Content do
   defp validate({:auth_required, reason, prompt}, message, opts)
        when is_binary(reason) and reason != "" and elem(prompt, 0) == :prompt do
     with true <- within_limit?(reason, opts),
-         {:prompt, text, render} <- validate(prompt, message, opts) do
-      {:auth_required, reason, text, render}
+         {:prompt, text, render, nil} <- validate(prompt, message, opts) do
+      {:prompt, text, render, reason}
     else
       _ -> invalid()
     end
@@ -141,7 +141,7 @@ defmodule Lemieux.A2A.Content do
         {:error, "ContentTypeNotSupported", "text output not accepted"}
 
       true ->
-        {:prompt, text, render}
+        {:prompt, text, render, nil}
     end
   end
 

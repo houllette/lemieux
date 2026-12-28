@@ -19,18 +19,6 @@ defmodule Lemieux.TUI.EffectsTest do
     state
   end
 
-  # What the screen said, oldest first, as one text: the rows `Transcript.say`
-  # stored, rather than a rendered frame that a long listing would scroll.
-  defp lmx_text(state) do
-    state.lines
-    |> Enum.reverse()
-    |> Enum.flat_map(fn
-      {:lmx, text} when is_binary(text) -> [text]
-      _other -> []
-    end)
-    |> Enum.join("\n")
-  end
-
   defp position(text, part) do
     case :binary.match(text, part) do
       {start, _length} -> start

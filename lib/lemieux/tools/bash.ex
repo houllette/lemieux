@@ -119,9 +119,6 @@ defmodule Lemieux.Tools.Bash do
   alias Lemieux.Tool.Result
 
   @max_bytes 30_000
-  # Bounds memory rather than context: everything past this is thrown away as
-  # it arrives, because a runaway command can produce gigabytes faster than
-  # anyone notices.
   @default_timeout 120_000
   @max_timeout 600_000
   @default_background_timeout :timer.hours(1)
@@ -305,18 +302,14 @@ defmodule Lemieux.Tools.Bash do
   @spec non_interactive_env() :: [{String.t(), String.t()}]
   def non_interactive_env, do: @non_interactive
 
-  # A provider that fills every optional field sends `"task_id": null` beside a
-  # command, and the model is then told it asked for both. Absent and null are
-  # the same request; so is the empty string, which no task is ever called.
   defp present(args) do
     args
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.reject(fn {key, value} -> key == "task_id" and value == "" end)
   end
 
-  # `runner` is nil for the environment's own commands and the host's callback
-  # for a configured tool; everything but a foreground command is the same
-  # either way.
+  # Foreground and background launches use the host runner when supplied.
+  # Polling and cancellation always go through the task API.
   defp dispatch(%{"command" => _command, "task_id" => _task_id}, _context, _runner) do
     {:error, "bash accepts a command or a task_id, not both"}
   end
@@ -362,7 +355,7 @@ defmodule Lemieux.Tools.Bash do
         note = if status == 0, do: nil, else: "[exit status #{status}]"
 
         {:ok,
-         command_result(render([Escapes.strip(output)], note), %{
+         command_result(render(Escapes.strip(output), note), %{
            "status" => "exited",
            "exit_status" => status
          })}
@@ -386,7 +379,7 @@ defmodule Lemieux.Tools.Bash do
         Process.exit(pid, :kill)
 
         {:ok,
-         command_result(render([], timed_out(timeout, cut)), %{
+         command_result(render("", timed_out(timeout, cut)), %{
            "status" => "timed_out",
            "timeout_ms" => timeout
          })}
@@ -585,10 +578,8 @@ defmodule Lemieux.Tools.Bash do
       events,
       fn -> {false, ""} end,
       fn
-        # A chunk that carried no bytes is not output. Counting it as output
-        # suppresses the ending below, and the command comes back as the empty
-        # string — the exact shape a model reads as "ran fine, said nothing".
-        # A chunk that was nothing but colour codes is no output either.
+        # Empty or colour-only chunks must leave the command-specific
+        # success message intact.
         {:data, data}, {seen?, pending} ->
           case Escapes.strip_chunk(pending, data) do
             {"", pending} -> {[], {seen?, pending}}
@@ -596,7 +587,7 @@ defmodule Lemieux.Tools.Bash do
           end
 
         {:failed, reason}, {seen?, _pending} ->
-          message = "[the command's output stream failed: #{describe(reason)}]"
+          message = "[the command's output stream failed: #{Environment.command_error(reason)}]"
           {[{:error, message}], {seen?, ""}}
 
         {:exit_status, 0}, {seen?, _pending} ->
@@ -646,21 +637,13 @@ defmodule Lemieux.Tools.Bash do
   defp note(true, text), do: "\n\n" <> text
   defp note(false, text), do: text
 
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
-
   # An environment that could not start the shell at all says why in a
   # sentence (no bash on PATH, say); show the sentence rather than its tuple.
   defp describe_start({:command_start_failed, reason}) when is_binary(reason), do: reason
-  defp describe_start(reason), do: describe(reason)
+  defp describe_start(reason), do: Environment.command_error(reason)
 
-  defp render(acc, note) do
-    output =
-      acc
-      |> Enum.reverse()
-      |> IO.iodata_to_binary()
-      |> Tool.sanitize()
-      |> Tool.truncate(@max_bytes)
+  defp render(output, note) do
+    output = output |> Tool.sanitize() |> Tool.truncate(@max_bytes)
 
     [text(output), note]
     |> Enum.reject(&is_nil/1)

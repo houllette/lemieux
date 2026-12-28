@@ -26,6 +26,7 @@ defmodule Lemieux.Subagent.Admission do
 
   use GenServer
 
+  alias Lemieux.Options
   alias Lemieux.Subagent.Budget
   alias Lemieux.Subagent.Money
 
@@ -42,7 +43,6 @@ defmodule Lemieux.Subagent.Admission do
     GenServer.start_link(__MODULE__, opts, if(name, do: [name: name], else: []))
   end
 
-  # A tree's request ceiling: a positive count, or none declared.
   defguardp is_request_ceiling(requests)
             when is_nil(requests) or (is_integer(requests) and requests > 0)
 
@@ -134,8 +134,8 @@ defmodule Lemieux.Subagent.Admission do
   def init(opts) do
     {:ok,
      %{
-       max_active_runtime: positive!(opts, :max_active_runtime, 8),
-       max_active_root: positive!(opts, :max_active_root, 3),
+       max_active_runtime: Options.positive!(opts, :max_active_runtime, 8),
+       max_active_root: Options.positive!(opts, :max_active_root, 3),
        active: %{},
        queued: %{},
        root_queues: %{},
@@ -224,7 +224,6 @@ defmodule Lemieux.Subagent.Admission do
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
     cond do
       group_id = state.group_monitors[monitor] ->
-        state = %{state | group_monitors: Map.delete(state.group_monitors, monitor)}
         {:noreply, state |> do_release_group(group_id, false) |> dispatch()}
 
       root_id = state.root_monitors[monitor] ->
@@ -336,7 +335,6 @@ defmodule Lemieux.Subagent.Admission do
           settlement(location, record, actual_cost, actual_requests)
 
         account = Map.fetch!(state.root_accounts, record.root_id)
-        reserved_requests = Map.get(record, :reserved_requests, 0)
 
         account = %{
           account
@@ -344,7 +342,7 @@ defmodule Lemieux.Subagent.Admission do
             spent_micros: account.spent_micros + charged,
             unmeasured_micros:
               account.unmeasured_micros + if(unmeasured_delta == 0, do: 0, else: charged),
-            reserved_requests: max(account.reserved_requests - reserved_requests, 0),
+            reserved_requests: max(account.reserved_requests - record.reserved_requests, 0),
             spent_requests: account.spent_requests + charged_requests,
             unmeasured: account.unmeasured + unmeasured_delta,
             children: MapSet.delete(account.children, child_id)
@@ -387,8 +385,7 @@ defmodule Lemieux.Subagent.Admission do
   defp settlement(_location, record, actual_cost, actual_requests) do
     charged = Money.charge(actual_cost, record.reserved_micros)
     measured? = Money.to_micros(actual_cost) != :unknown
-    reserved_requests = Map.get(record, :reserved_requests, 0)
-    charged_requests = actual_requests || reserved_requests
+    charged_requests = actual_requests || record.reserved_requests
     {charged, charged_requests, if(measured?, do: 0, else: 1)}
   end
 
@@ -570,27 +567,20 @@ defmodule Lemieux.Subagent.Admission do
     end
   end
 
-  # Compared in micros and reported in both, so a refusal a person reads is in
-  # dollars while the arithmetic that produced it is exact.
-  #
   # No declared ceiling is no constraint: an unpriced route that named no tree bound
   # is exactly the state this dimension exists to make expressible, and refusing
   # there would be worse than the dollar cap it replaces.
-  defp request_capacity(state, root_id, children, nil) do
-    case state.root_accounts[root_id] do
-      %{budget_requests: ceiling} when is_integer(ceiling) ->
-        request_capacity(state, root_id, children, ceiling)
-
-      _unbounded ->
-        :ok
-    end
-  end
-
   defp request_capacity(state, root_id, children, root_requests) do
     account = state.root_accounts[root_id]
+    ceiling = Budget.narrowest(account && account.budget_requests, root_requests)
+    request_capacity(account, children, ceiling)
+  end
+
+  defp request_capacity(_account, _children, nil), do: :ok
+
+  defp request_capacity(account, children, ceiling) do
     reserved = if account, do: account.reserved_requests, else: 0
     spent = if account, do: account.spent_requests, else: 0
-    ceiling = Budget.narrowest(account && account.budget_requests, root_requests)
     incoming = Enum.sum(Enum.map(children, &reserved_requests/1))
 
     if spent + reserved + incoming <= ceiling,
@@ -621,12 +611,5 @@ defmodule Lemieux.Subagent.Admission do
            cap: Money.to_usd(ceiling),
            micros: %{spent: spent, reserved: reserved, requested: incoming, cap: ceiling}
          }}
-  end
-
-  defp positive!(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 -> value
-      value -> raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(value)}"
-    end
   end
 end

@@ -83,8 +83,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
             text: String.t() | nil
           }
 
-    @typedoc "A row selected for the visible transcript window."
-    @type row ::
+    @typedoc "A transcript row that can be stored and rendered."
+    @type transcript_row ::
             {:lmx
              | :you
              | :space
@@ -94,7 +94,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
              | :hook, String.t()}
             | {:verification, term(), String.t()}
             | {:bug_hint | :bug_summary, String.t(), String.t()}
-            | {:activity, String.t(), String.t()}
+            | {:compacting, reference(), String.t()}
+            | {:compact_space, reference()}
+            | {:compact_result, String.t()}
             | {:steer, :pending | :sent | :not_sent | :revoked, String.t()}
             | {:assistant_start, String.t()}
             | Blocks.row()
@@ -105,6 +107,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
             | Lemieux.TUI.ToolText.row()
             | {:notice_box, reference(), [Notices.item()]}
             | {:background_result, map()}
+
+    @typedoc "A transcript row or the live activity drawn below it."
+    @type row :: transcript_row() | {:activity, String.t(), String.t()}
 
     @doc """
     Renders rows as rich-text lines no wider than `width` visible graphemes.
@@ -352,12 +357,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         option_description(description, theme)
     end
 
-    defp styled({:tool_answer, _id, text}, theme) do
-      [
-        {"› ", %Style{fg: theme.voices.you, modifiers: [:bold]}},
-        {text, %Style{fg: theme.voices.you_text}}
-      ]
-    end
+    defp styled({:tool_answer, _id, text}, theme), do: styled({:you, text}, theme)
 
     defp styled({:tool_code, _id, change, spans}, theme) do
       {marker, style} = diff_marker(change, theme)

@@ -2,12 +2,19 @@ defmodule Lmx.Update.CallbacksTest do
   use ExUnit.Case, async: true
   alias Lmx.Update.Callbacks
 
+  defmodule Unchanged do
+    @moduledoc false
+
+    @spec wrap(callback :: (-> term())) :: (-> term())
+    def wrap(callback), do: fn -> callback.() end
+  end
+
   test "retained local callbacks and callbacks captured in other closures require restart" do
     local = fn -> :retained end
     changed = [Atom.to_string(__MODULE__)]
     refute Callbacks.safe_term?(%{hook: local}, changed)
-    wrapper = fn -> local.() end
-    refute Callbacks.safe_term?([%{nested: {wrapper, :other}}], changed)
+    refute Callbacks.safe_term?([%{nested: {Unchanged.wrap(local), :other}}], changed)
+    assert Callbacks.safe_term?([%{nested: {Unchanged.wrap(&System.pid/0), :other}}], changed)
     assert Callbacks.safe_term?(local, ["Elixir.Unrelated"])
     assert Callbacks.safe_term?(&String.trim/1, ["Elixir.String"])
   end

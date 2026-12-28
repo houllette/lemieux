@@ -9,10 +9,10 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     blank rows and leading spaces. Projection covers the full answer, independent
     of viewport height. It runs on demand, never in the model loop or render path.
     """
+    alias Lemieux.Extensions.A2UI.Validation
     alias Lemieux.TUI.{A2UI, Diagrams, RichText, Theme}
 
     @fence ~r/^\s{0,3}(`{3,}|~{3,})\s*([^\s`]*)/u
-    @closing ~r/^\s{0,3}(`{3,}|~{3,})\s*$/u
 
     @doc "Replaces closed visualizations with a colour-free, geometry-preserving text fence."
     @spec presentation(source :: String.t(), width :: pos_integer(), theme :: Theme.t()) ::
@@ -40,22 +40,11 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     defp line(line, {out, open}, width, theme) do
-      if closes?(line, open.fence) do
+      if Validation.closes?(line, open.fence) do
         block = [line | open.lines] |> Enum.reverse()
         {[project(block, open.language, width, theme) | out], nil}
       else
         {out, %{open | lines: [line | open.lines]}}
-      end
-    end
-
-    defp closes?(line, opener) do
-      case Regex.run(@closing, line) do
-        [_, fence] ->
-          String.first(fence) == String.first(opener) and
-            String.length(fence) >= String.length(opener)
-
-        _line ->
-          false
       end
     end
 

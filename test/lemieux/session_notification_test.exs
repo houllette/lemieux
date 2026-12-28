@@ -3,7 +3,7 @@ defmodule Lemieux.SessionNotificationTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -27,23 +27,13 @@ defmodule Lemieux.SessionNotificationTest do
     end
   end
 
-  setup %{tmp_dir: dir} do
-    runtime = :"notification_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "notification delivery spends nothing and a follow-up is deduplicated across resume",
        ctx do
     provider = Scripted.new([Scripted.complete("inspected")])
 
-    opts = [
-      supervisor: ctx.runtime,
-      store: ctx.store,
-      provider: provider,
-      model: "test:model",
-      subscriber: self()
-    ]
+    opts = session_options(ctx, provider)
 
     {:ok, session} = Lemieux.start_session(opts)
     id = Session.id(session)
@@ -56,8 +46,7 @@ defmodule Lemieux.SessionNotificationTest do
     assert :ok =
              Session.deliver_notification(session, %{event | "id" => "ci-124"}, follow_up: true)
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 1
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 1)
 
     DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(ctx.runtime), session)
     {:ok, restored} = Lemieux.resume_session([resume: id] ++ opts)
@@ -72,13 +61,7 @@ defmodule Lemieux.SessionNotificationTest do
        ctx do
     provider = Scripted.new([Scripted.complete("Both tasks completed.")])
 
-    opts = [
-      supervisor: ctx.runtime,
-      store: ctx.store,
-      provider: provider,
-      model: "test:model",
-      subscriber: self()
-    ]
+    opts = session_options(ctx, provider)
 
     {:ok, session} = Lemieux.start_session(opts)
     id = Session.id(session)
@@ -117,18 +100,10 @@ defmodule Lemieux.SessionNotificationTest do
   test "follow-ups use current prompt policy and remaining allowance", ctx do
     provider = Scripted.new([Scripted.complete("must not run")])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:model",
-        subscriber: self(),
-        max_requests: 1
-      )
+    {:ok, session} = Lemieux.start_session(session_options(ctx, provider, max_requests: 1))
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "use the allowance")
+    id = SessionFixtures.begin_turn(session, "use the allowance")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     event = %{"id" => "denied", "text" => "External result"}
     assert :ok = Session.deliver_notification(session, event, follow_up: true)
@@ -144,18 +119,11 @@ defmodule Lemieux.SessionNotificationTest do
         Scripted.complete("The remaining result arrived.")
       ])
 
-    opts = [
-      supervisor: ctx.runtime,
-      store: ctx.store,
-      provider: provider,
-      model: "test:model",
-      tools: [Collected],
-      subscriber: self()
-    ]
+    opts = session_options(ctx, provider, tools: [Collected])
 
     {:ok, session} = Lemieux.start_session(opts)
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Collect it.")
+    id = SessionFixtures.begin_turn(session, "Collect it.")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(ctx.runtime), session)
     {:ok, session} = Lemieux.resume_session([resume: id] ++ opts)
@@ -183,8 +151,7 @@ defmodule Lemieux.SessionNotificationTest do
                follow_up: true
              )
 
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 3
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 3)
   end
 
   test "failed inspection does not acknowledge a queued result", ctx do
@@ -194,18 +161,10 @@ defmodule Lemieux.SessionNotificationTest do
         Scripted.complete("Could not collect it.")
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:model",
-        tools: [Collected],
-        subscriber: self()
-      )
+    {:ok, session} = Lemieux.start_session(session_options(ctx, provider, tools: [Collected]))
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "Try collecting it.")
+    id = SessionFixtures.begin_turn(session, "Try collecting it.")
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
     assert :ok =
@@ -218,15 +177,7 @@ defmodule Lemieux.SessionNotificationTest do
     provider = Scripted.new([Scripted.complete("done")])
     hooks = [user_prompt: fn _text, _context -> {:deny, "no autonomous inference"} end]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:model",
-        hooks: hooks,
-        subscriber: self()
-      )
+    {:ok, session} = Lemieux.start_session(session_options(ctx, provider, hooks: hooks))
 
     id = Session.id(session)
 
@@ -239,14 +190,7 @@ defmodule Lemieux.SessionNotificationTest do
     assert reason =~ "no autonomous inference"
     assert Scripted.requests(provider) == []
 
-    {:ok, permitted} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:model",
-        subscriber: self()
-      )
+    {:ok, permitted} = Lemieux.start_session(session_options(ctx, provider))
 
     id = Session.id(permitted)
 
@@ -278,15 +222,7 @@ defmodule Lemieux.SessionNotificationTest do
 
     hooks = [before_tool_call: fn _call, _context -> {:deny, "current permission"} end]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: ctx.store,
-        provider: provider,
-        model: "test:model",
-        hooks: hooks,
-        subscriber: self()
-      )
+    {:ok, session} = Lemieux.start_session(session_options(ctx, provider, hooks: hooks))
 
     id = Session.id(session)
 
@@ -299,5 +235,18 @@ defmodule Lemieux.SessionNotificationTest do
     assert payload["error"]
     assert payload["output"] =~ "current permission"
     assert_receive {:lemieux, ^id, {:finished, :stop}}
+  end
+
+  defp session_options(ctx, provider, extra \\ []) do
+    Keyword.merge(
+      [
+        supervisor: ctx.runtime,
+        store: ctx.store,
+        provider: provider,
+        model: "test:model",
+        subscriber: self()
+      ],
+      extra
+    )
   end
 end

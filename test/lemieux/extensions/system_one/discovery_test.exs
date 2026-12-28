@@ -12,8 +12,7 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   @routing_timeout 10_000
 
   setup do
-    runtime = Module.concat(__MODULE__, "D#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     {:ok, store} = Memory.new()
 
     {:ok, session} =
@@ -46,14 +45,14 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
         session: session,
         session_id: id,
         root_session_id: id,
-        prompt_entry: %{
-          id: user.id,
-          digest: Lemieux.RequestSnapshot.entry_digest(user),
-          authored?: true
-        }
+        prompt_entry: prompt_entry(user)
       },
       request: request
     }
+  end
+
+  defp prompt_entry(user) do
+    %{id: user.id, digest: Lemieux.RequestSnapshot.entry_digest(user), authored?: true}
   end
 
   defp select(data, mode) do
@@ -79,22 +78,16 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   test "a named automatic provider needs one wide decision per committed goal", data do
     pick = Inference.selector(client: data.client, timeout_ms: @routing_timeout)
     scores = Map.new(1..12, &{"tool_#{&1}", {:noul, &1 / 12}})
-    Test.stub_sequence(data.client, [{:answers, scores}, {:answers, scores}])
+    next = Map.new(1..12, &{"tool_#{&1}", {:noul, (13 - &1) / 12}})
+    Test.stub_sequence(data.client, [{:answers, scores}, {:answers, next}])
     assert ["ops__l", "ops__k"] = pick.(data.request, data.ctx, 2)
     user = Entry.new(:user, %{"text" => "Which billing records are available?"})
     req = %{data.request | entries: data.request.entries ++ [Entry.new(:assistant, %{}), user]}
 
-    ctx = %{
-      data.ctx
-      | prompt_entry: %{
-          id: user.id,
-          digest: Lemieux.RequestSnapshot.entry_digest(user),
-          authored?: true
-        }
-    }
+    ctx = %{data.ctx | prompt_entry: prompt_entry(user)}
 
-    assert ["ops__l"] = pick.(req, ctx, 1)
-    assert ["ops__l"] = pick.(req, ctx, 1)
+    assert ["ops__a"] = pick.(req, ctx, 1)
+    assert ["ops__a"] = pick.(req, ctx, 1)
     assert length(Test.requests(data.client)) == 2
     Test.verify!(data.client)
   end
@@ -117,8 +110,6 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
         ] do
       assert :manual = local_choice(data, tools, goal)
     end
-
-    assert Test.requests(data.client) == []
   end
 
   test "a repeated topic and a generic description cannot establish the operation", data do
@@ -177,14 +168,7 @@ defmodule Lemieux.Extensions.SystemOne.DiscoveryTest do
   defp local_choice(data, tools, goal) do
     user = Entry.new(:user, %{"text" => goal})
 
-    ctx = %{
-      data.ctx
-      | prompt_entry: %{
-          id: user.id,
-          digest: Lemieux.RequestSnapshot.entry_digest(user),
-          authored?: true
-        }
-    }
+    ctx = %{data.ctx | prompt_entry: prompt_entry(user)}
 
     req = %{data.request | tools: tools, entries: [user]}
     Inference.selector([]).(req, ctx, 2)

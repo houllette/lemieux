@@ -19,12 +19,7 @@ defmodule Lemieux.CLI.ConfigureTest do
 
     on_exit(fn ->
       Logger.configure(level: old_level)
-      for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-      for %{id: id} = config <- handlers do
-        _ = :logger.remove_handler(id)
-        :ok = :logger.add_handler(id, config.module, config)
-      end
+      LemieuxTest.GlobalState.restore_handlers(handlers)
 
       case old_warning do
         nil -> Application.delete_env(:req_llm, :warn_unverified_models)

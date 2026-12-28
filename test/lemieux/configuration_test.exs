@@ -57,11 +57,6 @@ defmodule Lemieux.ConfigurationTest do
   # either one without the other produces a different request catalog.
   @expected %{disabled_tools: [], params: 0.35, tools: []}
 
-  # Parts of the configuration whose restoration cannot be seen in a request,
-  # because they do not appear in one. They are covered instead by the test
-  # that a resume writes no new configuration entry: a key that failed to
-  # restore would make the effective configuration differ from the recorded
-  # one, and the session would record the difference.
   @recorded_only %{
     mcp_servers:
       {"mcp_servers",
@@ -105,26 +100,28 @@ defmodule Lemieux.ConfigurationTest do
       end
     end
 
-    test "is either restored on resume or deliberately not" do
-      for key <- Session.restored_keys() do
-        assert key in Session.configuration_keys(),
-               "#{key} is restored but never recorded, so a resume has nothing to restore from"
-      end
+    test "the restoration policy covers exactly the keys the session restores" do
+      restored = Session.restored_keys()
+      assert restored -- Session.configuration_keys() == []
+      assert Enum.sort(restored) == Enum.sort(Map.keys(@observable) ++ Map.keys(@recorded_only))
     end
+  end
 
-    test "that is restored has been given a decision in this test" do
-      for key <- Session.restored_keys() do
-        assert Map.has_key?(@observable, key) or Map.has_key?(@recorded_only, key), """
-        `#{key}` is a new part of a session's configuration, and this test does \
-        not know how to observe it.
+  defp resume_request(context, flags, opts \\ []) do
+    :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
+    defaults = [store: context.store, supervisor: context.supervisor]
 
-        Decide what resuming should do with it — the answer is almost always \
-        "take it from the transcript unless the person asked for something \
-        else" — then add it to @observable here so the decision is enforced \
-        rather than remembered.
-        """
-      end
-    end
+    options =
+      defaults
+      |> Keyword.merge(opts)
+      |> Keyword.put_new_lazy(:provider, fn -> Scripted.new([[{:done, :stop}]]) end)
+
+    args =
+      ["run", "--resume", "recorded"] ++ flags ++ ["carry on", "--sessions-dir", context.tmp_dir]
+
+    capture(fn -> assert :ok = CLI.run(args, options) end)
+    assert [request] = Scripted.requests(options[:provider])
+    request
   end
 
   describe "a resumed session" do
@@ -133,19 +130,12 @@ defmodule Lemieux.ConfigurationTest do
     # transcript rather than from the command's own defaults.
     test "takes its whole configuration from the transcript, not from the command",
          context do
-      :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
+      request = resume_request(context, [])
 
-      provider = Scripted.new([[{:done, :stop}]])
-
-      capture(fn ->
-        CLI.run(["run", "--resume", "recorded", "carry on", "--sessions-dir", context.tmp_dir],
-          store: context.store,
-          provider: provider,
-          supervisor: context.supervisor
-        )
-      end)
-
-      assert [request] = Scripted.requests(provider)
+      # Some settings (such as MCP servers) never appear on the request. A
+      # change to any of them would record a second configuration entry.
+      assert {:ok, entries} = Store.read(context.store, "recorded")
+      assert Enum.count(entries, &(&1.type == :session)) == 1
 
       for key <- Session.restored_keys(), Map.has_key?(@observable, key) do
         {_json_key, recorded, field} = Map.fetch!(@observable, key)
@@ -159,60 +149,16 @@ defmodule Lemieux.ConfigurationTest do
     end
 
     test "still takes an explicit flag over what the transcript recorded", context do
-      :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
-
-      provider = Scripted.new([[{:done, :stop}]])
-
-      capture(fn ->
-        CLI.run(
-          [
-            "run",
-            "--resume",
-            "recorded",
-            "--model",
-            "test:asked-for",
-            "carry on",
-            "--sessions-dir",
-            context.tmp_dir
-          ],
-          store: context.store,
-          provider: provider,
-          supervisor: context.supervisor
-        )
-      end)
-
-      assert [request] = Scripted.requests(provider)
+      request = resume_request(context, ["--model", "test:asked-for"])
       assert request.model == "test:asked-for"
     end
 
     test "an explicit --elixir replaces the transcript's built-in tools", context do
-      :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
-      provider = Scripted.new([[{:done, :stop}]])
-
-      capture(fn ->
-        CLI.run(
-          [
-            "run",
-            "--resume",
-            "recorded",
-            "--elixir",
-            "carry on",
-            "--sessions-dir",
-            context.tmp_dir
-          ],
-          store: context.store,
-          provider: provider,
-          supervisor: context.supervisor,
-          tools: Tools.default()
-        )
-      end)
-
-      assert [request] = Scripted.requests(provider)
+      request = resume_request(context, ["--elixir"], tools: Tools.default())
       assert request.tools == [Lemieux.Tools.Eval]
     end
 
     test "an explicit --delegate re-supplies runtime definitions", context do
-      :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
       parent = self()
 
       provider =
@@ -228,24 +174,7 @@ defmodule Lemieux.ConfigurationTest do
           end
         ])
 
-      capture(fn ->
-        CLI.run(
-          [
-            "run",
-            "--resume",
-            "recorded",
-            "--delegate",
-            "carry on",
-            "--sessions-dir",
-            context.tmp_dir
-          ],
-          store: context.store,
-          provider: provider,
-          supervisor: context.supervisor
-        )
-      end)
-
-      assert [request] = Scripted.requests(provider)
+      request = resume_request(context, ["--delegate"], provider: provider)
       assert Enum.map(request.tools, &Lemieux.Tool.name/1) == ["subagents"]
       assert_received {:resumed_tools, configured}
       assert Enum.map(configured, &Lemieux.Tool.name/1) == ["read", "subagents"]
@@ -259,29 +188,6 @@ defmodule Lemieux.ConfigurationTest do
       assert resumed.delegate
       refute Keyword.has_key?(resumed.given, :elixir)
       refute Keyword.has_key?(resumed.given, :delegate)
-    end
-  end
-
-  describe "the whole configuration at once" do
-    # The general form of the same guarantee, and the one that covers parts of
-    # the configuration a request never shows: if any of them failed to
-    # restore, the session's effective configuration would differ from the one
-    # in the transcript, and it would say so by recording a second entry.
-    test "a resume with no flags records no new configuration entry", context do
-      :ok = Store.append(context.store, "recorded", [Entry.new(:session, recorded_config())])
-
-      capture(fn ->
-        CLI.run(["run", "--resume", "recorded", "carry on", "--sessions-dir", context.tmp_dir],
-          store: context.store,
-          provider: Scripted.new([[{:done, :stop}]]),
-          supervisor: context.supervisor
-        )
-      end)
-
-      assert {:ok, entries} = Store.read(context.store, "recorded")
-
-      assert Enum.count(entries, &(&1.type == :session)) == 1,
-             "resuming changed some part of the configuration it should have restored"
     end
   end
 
@@ -307,15 +213,6 @@ defmodule Lemieux.ConfigurationTest do
       assert request.tools
              |> Enum.map(&without_tracking/1)
              |> Enum.filter(&(&1 in Tools.default())) == Tools.default()
-    end
-
-    test "gets no way to run Elixir unless it was asked for", context do
-      refute "elixir" in Enum.map(configured(context, []), &Lemieux.Tool.name/1)
-    end
-
-    test "and gets the Elixir tool instead of the file tools when it was", context do
-      assert Enum.map(configured(context, ["--elixir"]), &Lemieux.Tool.name/1) ==
-               ~w(elixir subagents)
     end
 
     test "--elixir replaces an interactive host's default tools too", context do

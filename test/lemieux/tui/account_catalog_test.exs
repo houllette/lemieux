@@ -28,7 +28,6 @@ defmodule Lemieux.TUI.AccountCatalogTest do
     assert "openai_codex:new-model" in state.catalog.models
     refute "openai_codex:old-account" in state.catalog.models
     assert state.conversation == before
-    assert state.conversation.reasoning_effort == "high"
     assert state.catalog.preferred_models == %{"openai_codex" => current}
     assert state.catalog.recent_models == recent
     assert Enum.any?(state.catalog.model_choices, &(&1.spec == "openai_codex:new-model"))

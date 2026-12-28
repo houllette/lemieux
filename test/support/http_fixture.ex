@@ -1,5 +1,56 @@
 defmodule LemieuxTest.HTTPFixture do
   @moduledoc false
+  import ExUnit.Assertions, only: [assert_receive: 1]
+
+  @doc "Runs a loopback server for the lifetime of this test."
+  @spec url(handler :: function(), opts :: keyword()) :: String.t()
+  def url(handler, opts \\ []) do
+    {url, listener, server} = server(handler, opts)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Process.exit(server, :kill)
+      :gen_tcp.close(listener)
+    end)
+
+    url
+  end
+
+  @doc "Serves a streaming chat completion and exposes the incoming request."
+  @spec chat_completion(observe :: (String.t(), map(), binary() -> term()), text :: String.t()) ::
+          String.t()
+  def chat_completion(observe, text \\ "ok") do
+    url(fn path, headers, body, _socket ->
+      observe.(path, headers, body)
+      choice = %{index: 0, delta: %{content: text}, finish_reason: "stop"}
+
+      %{
+        status: 200,
+        headers: [{"content-type", "text/event-stream"}],
+        body: openai_sse([%{choices: [choice]}])
+      }
+    end)
+  end
+
+  @doc "Frames JSON events with a [DONE] marker, a raw error event, or no tail at all."
+  @spec openai_sse(chunks :: [map()], tail :: String.t() | nil) :: String.t()
+  def openai_sse(chunks, tail \\ "[DONE]") do
+    body = Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n"))
+    if tail, do: body <> "data: " <> tail <> "\n\n", else: body
+  end
+
+  @doc "Returns the bound port and waits for the server to stop on listener close."
+  @spec loopback_port(handler :: function()) :: :inet.port_number()
+  def loopback_port(handler) do
+    {base, socket, pid} = server(handler)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      ref = Process.monitor(pid)
+      :gen_tcp.close(socket)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    end)
+
+    URI.parse(base).port
+  end
 
   @spec server(handler :: function(), opts :: keyword()) :: {String.t(), port(), pid()}
   def server(handler, opts \\ []) do
@@ -20,30 +71,40 @@ defmodule LemieuxTest.HTTPFixture do
     # A timer can retire the server while a slow client is still starting,
     # leaving it connected to a listening socket with nobody to answer.
     with {:ok, socket} <- :gen_tcp.accept(listener) do
-      {head, rest} = read_head(socket, "")
-      headers = headers(head)
+      {:ok, head, rest} = read_head(socket, 10_000)
+      [request | lines] = String.split(head, "\r\n")
+      headers = headers(lines)
       body = read_body(socket, rest, String.to_integer(headers["content-length"] || "0"))
-      send_response(socket, invoke(handler, head, headers, body, socket))
+      send_response(socket, invoke(handler, request, lines, headers, body, socket))
       :gen_tcp.close(socket)
       serve(listener, handler, remaining - 1)
     end
   end
 
-  defp invoke(handler, head, headers, body, socket) when is_function(handler, 4) do
-    [request_line | _] = String.split(head, "\r\n")
-    [_method, path, _version] = String.split(request_line, " ")
-    handler.(path, headers, body, socket)
+  defp invoke(handler, _request, _lines, headers, body, socket) when is_function(handler, 3),
+    do: handler.(headers, body, socket)
+
+  defp invoke(handler, request, lines, headers, body, socket) do
+    [_method, path, _version] = String.split(request, " ")
+
+    # Keep individual header lines for tests that must detect duplicates.
+    if is_function(handler, 5),
+      do: handler.(path, headers, body, socket, lines),
+      else: handler.(path, headers, body, socket)
   end
 
-  defp invoke(handler, _head, headers, body, socket), do: handler.(headers, body, socket)
-
-  defp headers(head) do
-    [_ | lines] = String.split(head, "\r\n")
-
+  defp headers(lines) do
     Map.new(lines, fn line ->
       [key, value] = String.split(line, ":", parts: 2)
       {String.downcase(key), String.trim(value)}
     end)
+  end
+
+  @doc "Writes the response inside a handler when a disconnected client must fail the send."
+  @spec send_response!(socket :: :gen_tcp.socket(), response :: map()) :: :sent
+  def send_response!(socket, response) do
+    :ok = send_response(socket, response)
+    :sent
   end
 
   defp send_response(_socket, :sent), do: :ok
@@ -65,14 +126,20 @@ defmodule LemieuxTest.HTTPFixture do
     ])
   end
 
-  defp read_head(socket, acc) do
-    case String.split(acc, "\r\n\r\n", parts: 2) do
+  @doc "Reads through the header delimiter, retaining any body bytes in the same packet."
+  @spec read_head(socket :: :gen_tcp.socket(), timeout :: timeout()) ::
+          {:ok, binary(), binary()} | {:error, term()}
+  def read_head(socket, timeout), do: read_head(socket, timeout, "")
+
+  defp read_head(socket, timeout, acc) do
+    case :binary.split(acc, "\r\n\r\n") do
       [head, rest] ->
-        {head, rest}
+        {:ok, head, rest}
 
       [_] ->
-        {:ok, bytes} = :gen_tcp.recv(socket, 0, 10_000)
-        read_head(socket, acc <> bytes)
+        with {:ok, more} <- :gen_tcp.recv(socket, 0, timeout) do
+          read_head(socket, timeout, acc <> more)
+        end
     end
   end
 

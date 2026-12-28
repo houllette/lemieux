@@ -9,20 +9,15 @@ defmodule Lemieux.CLI.DiagnosticsTest do
   test "explain reports presence and selected limits without credential or URL values", %{
     tmp_dir: dir
   } do
-    path = Path.join(dir, "config.json")
     secret = "private-diagnostic-canary"
 
-    File.write!(
-      path,
-      JSON.encode!(%{
+    path =
+      LemieuxTest.Paths.write_config(dir, %{
         "model" => "openai:gpt-4o-mini",
         "providers" => %{"openai" => %{"api_key" => secret}},
         "base_url" => "https://gateway.example/private-path",
         "max_requests" => 4
       })
-    )
-
-    File.chmod!(path, 0o600)
 
     output =
       capture_io(fn ->
@@ -48,6 +43,20 @@ defmodule Lemieux.CLI.DiagnosticsTest do
     refute output =~ "gateway.example"
   end
 
+  test "explain leaves Vertex OAuth to request time", %{tmp_dir: dir} do
+    output =
+      capture_io(fn ->
+        args =
+          ~w(explain --config none --model google_vertex:gemini-2.5-flash --no-project-mcp --no-delegate)
+
+        assert :ok = CLI.run(args, cwd: dir, provider: Provider.new())
+      end)
+
+    diagnostics = JSON.decode!(output)["diagnostics"]
+    assert diagnostics["credentials"] == %{"status" => "not_required"}
+    assert diagnostics["provider_access"]["access"]["credential_status"] == "not_required"
+  end
+
   test "project MCP is explained without launching its command", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, ".git"))
     path = Path.join(dir, ".mcp.json")
@@ -70,15 +79,19 @@ defmodule Lemieux.CLI.DiagnosticsTest do
   # is (Lemieux.CLI.RuntimeTest): this suite pins LMX_PROJECT_MCP=0.
   test "explain says what lmx turned on", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, ".git"))
-    config = Path.join(dir, "config.json")
-    File.write!(config, ~s({"version":1,"credential_allowlist":["GH_TOKEN"]}))
-    File.chmod!(config, 0o600)
+
+    config =
+      LemieuxTest.Paths.private_file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"credential_allowlist":["GH_TOKEN"]})
+      )
 
     # An Ollama daemon that does not answer: explain asks the daemon as
     # `lmx run` does, and this machine's must not decide what the test sees.
     no_daemon = [
       get: fn _url, _opts -> {:error, %Req.TransportError{reason: :econnrefused}} end,
-      post: fn _url, _opts -> flunk("nothing answered /api/tags, so nothing is described") end
+      post: LemieuxTest.OllamaFixture.unexpected_request()
     ]
 
     output =
@@ -97,5 +110,6 @@ defmodule Lemieux.CLI.DiagnosticsTest do
     assert diagnostics["checkpoints"] == Path.join(dir, "checkpoints")
     assert diagnostics["subprocess_credentials"] == %{"scrubbed" => true, "allow" => ["GH_TOKEN"]}
     assert diagnostics["model_source"] in ~w(fallback credential last_used)
+    refute_received {:unexpected_ollama_request, _}
   end
 end

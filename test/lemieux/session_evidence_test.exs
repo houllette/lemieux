@@ -7,22 +7,17 @@ defmodule Lemieux.SessionEvidenceTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_session_evidence_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   test "every successful accepted prompt persists and emits exactly one reconstructable manifest",
        context do
     {session, _provider} = start_session(context, [[{:text_delta, "done"}, {:done, :stop}]])
-    id = Session.id(session)
+    id = SessionFixtures.begin_turn(session, "secret prompt")
 
-    assert :ok = Session.prompt(session, "secret prompt")
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = snapshot}}
     assert_receive {:lemieux, ^id, {:run_evidence, %Run{} = evidence}}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -50,8 +45,8 @@ defmodule Lemieux.SessionEvidenceTest do
         harness_context: %{"environment_context" => %{"id" => "sandbox-7"}}
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "where am I?")
+    id = SessionFixtures.begin_turn(session, "where am I?")
+
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = snapshot}}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
 
@@ -107,9 +102,8 @@ defmodule Lemieux.SessionEvidenceTest do
   test "a request-hook denial still gets a fresh reconstructable harness and run", context do
     hook = fn _request, _context -> {:deny, "policy"} end
     {session, _provider} = start_session(context, [], hooks: [prepare_next_turn: hook])
-    id = Session.id(session)
+    id = SessionFixtures.begin_turn(session, "denied")
 
-    assert :ok = Session.prompt(session, "denied")
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = snapshot}}
     assert_receive {:lemieux, ^id, {:run_evidence, %Run{} = evidence}}
     assert_receive {:lemieux, ^id, {:finished, :hook_failed}}
@@ -209,8 +203,8 @@ defmodule Lemieux.SessionEvidenceTest do
         }
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "one")
+    id = SessionFixtures.begin_turn(session, "one")
+
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = first}}
     assert_receive {:lemieux, ^id, {:run_evidence, %Run{} = first_run}}
     assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -227,33 +221,22 @@ defmodule Lemieux.SessionEvidenceTest do
 
     assert first.system_prompt_sha256 == Contract.sha256(Lemieux.Prompt.default() <> "\nhost-v1")
 
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(context.runtime),
-        session
-      )
-
-    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
+    ^id = SessionFixtures.stop(context, session)
 
     next_hook = fn request, _hook_context ->
       {:ok, %{request | system: request.system <> "\nhost-v2"}}
     end
 
-    assert {:ok, resumed} =
-             Lemieux.resume_session(
-               supervisor: context.runtime,
-               provider: Scripted.new([[{:done, :stop}]]),
-               store: context.store,
-               subscriber: self(),
-               resume: id,
-               hooks: [prepare_next_turn: next_hook],
-               harness_context: %{"hooks" => %{"id" => "hooks-v2"}},
-               correlation_ids: %{
-                 "tenant_id" => "tenant-a",
-                 "project_id" => "project-a",
-                 "run_id" => "host-first-run"
-               }
-             )
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id,
+        hooks: [prepare_next_turn: next_hook],
+        harness_context: %{"hooks" => %{"id" => "hooks-v2"}},
+        correlation_ids: %{
+          "tenant_id" => "tenant-a",
+          "project_id" => "project-a",
+          "run_id" => "host-first-run"
+        }
+      )
 
     assert :ok = Session.prompt(resumed, "two")
     assert_receive {:lemieux, ^id, {:harness_snapshot, %Snapshot{} = second}}
@@ -265,29 +248,14 @@ defmodule Lemieux.SessionEvidenceTest do
   end
 
   defp start_session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    defaults = [
+      correlation_ids: %{
+        "tenant_id" => "tenant-a",
+        "project_id" => "project-a",
+        "attempt_id" => "attempt-a"
+      }
+    ]
 
-    options =
-      Keyword.merge(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          tools: [],
-          subscriber: self(),
-          correlation_ids: %{
-            "tenant_id" => "tenant-a",
-            "project_id" => "project-a",
-            "attempt_id" => "attempt-a"
-          }
-        ],
-        opts
-      )
-
-    {:ok, session} =
-      Lemieux.start_session(options)
-
-    {session, provider}
+    SessionFixtures.start_compacting(context, script, Keyword.merge(defaults, opts))
   end
 end

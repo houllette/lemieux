@@ -10,8 +10,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     alias ExRatatui.Event.Key
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
-    alias ExRatatui.Widgets.{Block, Clear, Paragraph}
+    alias ExRatatui.Widgets.{Block, Paragraph}
     alias Lemieux.TUI
     alias Lemieux.TUI.{Keys, Modal, PlanPanel, RichText, Screen, Width}
 
@@ -57,23 +56,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       body = %Paragraph{
         text: Enum.slice(lines, offset, max(area.height - 2, 0)),
-        wrap: false,
-        block: %Block{
-          title: " Todo List · revision #{Map.get(state.session_view, :plan_revision, 0)} ",
-          titles: [
-            %Block.Title{
-              content: footer(state, area.width),
-              position: :bottom
-            }
-          ],
-          borders: [:all],
-          border_type: :rounded,
-          border_style: %Style{fg: Screen.accent(state)},
-          padding: {1, 1, 0, 0}
-        }
+        wrap: false
       }
 
-      [{%Clear{}, area}, {body, area}]
+      title = " Todo List · revision #{Map.get(state.session_view, :plan_revision, 0)} "
+
+      footer = %Block.Title{
+        content: footer(state, area.width),
+        position: :bottom
+      }
+
+      Modal.frame(area, body, title, footer, Screen.accent(state))
     end
 
     defp footer(state, width) do

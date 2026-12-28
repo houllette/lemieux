@@ -11,14 +11,15 @@ defmodule Lemieux.Extensions.WorkflowTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Write
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   defp start(dir, script) do
-    runtime = :"workflow_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     provider = Scripted.new(script)
     {:ok, continuation} = Continuation.init([])
 
@@ -27,8 +28,6 @@ defmodule Lemieux.Extensions.WorkflowTest do
       |> Planning.apply([])
       |> Continuation.apply(continuation)
       |> Workflow.apply([])
-
-    store = JSONL.new(Path.join(dir, "sessions"))
 
     opts = [
       supervisor: runtime,
@@ -110,8 +109,7 @@ defmodule Lemieux.Extensions.WorkflowTest do
   test "resume retains review restrictions under the new host", %{tmp_dir: dir} do
     {session, _provider, opts} = start(dir, [])
     assert {:ok, _document} = Workflow.enter(session, "review", %{"target" => "staged"})
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = SessionFixtures.stop_and_return_id(session)
 
     provider =
       Scripted.new([

@@ -51,8 +51,8 @@ defmodule ResearchExtension.Discovery do
   conservatively consume their entire reserved byte allowance because the fetch
   tool cannot report how many bytes arrived before failure.
   """
-  alias Lemieux.Tools
   alias ResearchExtension.Discovery.Choice
+  alias ResearchExtension.Retrieval
   alias ResearchExtension.SystemOne
 
   @doc """
@@ -239,7 +239,9 @@ defmodule ResearchExtension.Discovery do
     tool = %Choice{classify: opts[:classify], request: request}
 
     {micros, receipt} =
-      :timer.tc(fn -> call(tool, "discovery-#{length(state.decisions) + 1}", request, config) end)
+      :timer.tc(fn ->
+        Retrieval.call(tool, "discovery-#{length(state.decisions) + 1}", request, config)
+      end)
 
     response = Map.get(receipt, :structured_content) || %{}
 
@@ -283,7 +285,12 @@ defmodule ResearchExtension.Discovery do
     tool = %{config.fetch | max_body_bytes: limit}
 
     receipt =
-      call(tool, "discovery-fetch-#{state.attempts + 1}", %{"url" => selected["url"]}, config)
+      Retrieval.call(
+        tool,
+        "discovery-fetch-#{state.attempts + 1}",
+        %{"url" => selected["url"]},
+        config
+      )
 
     seen = MapSet.put(state.seen, selected["url"])
 
@@ -296,14 +303,7 @@ defmodule ResearchExtension.Discovery do
 
     case receipt do
       %{error?: false, structured_content: %{"bytes" => bytes} = content} ->
-        page = %{
-          url: selected["url"],
-          final_url: content["url"],
-          bytes: bytes,
-          truncated?: content["truncated"] == true,
-          text: receipt.output
-        }
-
+        page = Retrieval.page(selected["url"], receipt)
         seen = MapSet.put(state.seen, canonical(page.final_url))
         links = links(content, selected, opts)
         frontier = unique(links ++ state.frontier, seen) |> Enum.take(20)
@@ -402,18 +402,4 @@ defmodule ResearchExtension.Discovery do
   defp usage(value) when is_map(value), do: Map.take(value, ~w(input_tokens output_tokens))
   defp usage(_), do: nil
   defp finish(state, reason), do: {:ok, %{state | stop_reason: reason}}
-
-  defp call(tool, id, args, config),
-    do:
-      Tools.run(
-        [tool],
-        config.hooks,
-        %{id: id, name: Lemieux.Tool.name(tool), arguments: args},
-        %{
-          cwd: config.cwd,
-          session_id: "research-pipeline",
-          call_id: id,
-          tool_output_bytes: config.fetch.max_text_chars * 4 + 8192
-        }
-      )
 end

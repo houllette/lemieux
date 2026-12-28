@@ -62,13 +62,10 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     defp trim_canvas(line, inset) do
       text = contents(line)
       trailing = byte_size(text) - byte_size(String.trim_trailing(text, " "))
-      spans = strip_spaces(line.spans, inset)
+      spans = trim_spans(line.spans, inset, :start)
 
-      %{line | spans: spans |> Enum.reverse() |> strip_end_spaces(trailing) |> Enum.reverse()}
+      %{line | spans: spans |> Enum.reverse() |> trim_spans(trailing, :end) |> Enum.reverse()}
     end
-
-    defp strip_spaces(spans, count), do: trim_spans(spans, count, :start)
-    defp strip_end_spaces(spans, count), do: trim_spans(spans, count, :end)
 
     defp trim_spans(spans, count, edge) do
       {spans, _count} = Enum.map_reduce(spans, count, &trim_span(&1, &2, edge))
@@ -142,28 +139,13 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       defp fit_line(line, width, theme) do
         {spans, _remaining} =
           Enum.map_reduce(line.spans, width, fn span, remaining ->
-            text = crop(span.content, remaining)
+            {text, remaining} = Width.clip(span.content, remaining)
             style = %{span.style | fg: semantic(span.style.fg, theme)}
 
-            {%{span | content: text, style: style}, max(remaining - Width.of(text), 0)}
+            {%{span | content: text, style: style}, remaining}
           end)
 
         %{line | spans: spans}
-      end
-
-      defp crop(text, width) do
-        text
-        |> String.graphemes()
-        |> Enum.reduce_while({[], 0}, fn grapheme, {acc, used} ->
-          size = Width.grapheme(grapheme)
-
-          if used + size <= width,
-            do: {:cont, {[grapheme | acc], used + size}},
-            else: {:halt, {acc, used}}
-        end)
-        |> elem(0)
-        |> Enum.reverse()
-        |> Enum.join()
       end
 
       defp semantic({:rgb, 88, 166, 255}, theme), do: theme.voices.activity

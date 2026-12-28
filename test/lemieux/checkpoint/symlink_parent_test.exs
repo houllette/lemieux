@@ -19,15 +19,8 @@ defmodule Lemieux.Checkpoint.SymlinkParentTest do
 
   setup %{tmp_dir: tmp_dir} = ctx do
     work = LemieuxTest.GitFixture.checkout(ctx, "work")
-    outside = Path.join(tmp_dir, "outside")
-    File.mkdir_p!(outside)
-
-    %{
-      work: work,
-      outside: outside,
-      store: Path.join(tmp_dir, "checkpoints"),
-      ctx: %{cwd: work, session_id: "s1", call_id: "c1", environment: Lemieux.Environment.local()}
-    }
+    outside = LemieuxTest.Paths.directory!(tmp_dir, "outside")
+    Map.put(LemieuxTest.CheckpointFixtures.workspace(ctx, work), :outside, outside)
   end
 
   defp put(path, contents) do

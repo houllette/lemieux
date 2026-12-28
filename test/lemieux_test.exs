@@ -46,8 +46,7 @@ defmodule LemieuxTest do
     @describetag :tmp_dir
 
     setup %{tmp_dir: tmp_dir} do
-      runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-      start_supervised!({Lemieux.Supervisor, name: runtime})
+      runtime = LemieuxTest.SessionFixtures.new_runtime()
 
       %{opts: complete_options(tmp_dir, runtime)}
     end

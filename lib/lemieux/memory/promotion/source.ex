@@ -35,8 +35,6 @@ defmodule Lemieux.Memory.Promotion.Source do
       _ ->
         {:error, :stale}
     end
-  rescue
-    _ -> {:error, :unavailable}
   catch
     _, _ -> {:error, :unavailable}
   end

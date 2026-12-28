@@ -2,8 +2,9 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
   # stderr is a named device shared by the VM. An unrelated CLI refusal
   # once landed inside the exact operator fallback warning under test.
   use ExUnit.Case, async: false
+  import LemieuxTest.RecallEvaluation, only: [why: 1]
   import ExUnit.CaptureIO
-  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1]
+  import LemieuxTest.ContinuityFixtures, only: [say: 2, input: 1, injected: 1, requests_after: 3]
   import LemieuxTest.ProjectMemoryFixtures
 
   alias Lemieux.CLI
@@ -106,8 +107,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     c = configured(c)
     command(c, ["set", "paper", @decision])
     {original, _} = start(c, [])
-    id = Session.id(original)
-    GenServer.stop(original)
+    id = LemieuxTest.SessionFixtures.stop_and_return_id(original)
     assert [] == command(c, ["search", "sheet dimensions"])
     command(c, ["enable"])
     assert [] == command(c, ~w(search sheet dimensions --no-memory-search))
@@ -184,8 +184,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     {session, provider} = start(c, script, ~w(--permission-mode full_auto))
     assert_receive {:document, ["Use quartz."]}
     await_rows(c, session, 1)
-    say(session, "Check my past decisions.")
-    [request, result] = Scripted.requests(provider)
+    [request, result] = requests_after(session, provider, "Check my past decisions.")
     refute Enum.any?(request.tools, &(Tool.name(&1) == "episode_fetch"))
     refute_received {:query, _}
     assert input(result) =~ "[Historical evidence withheld]"
@@ -433,13 +432,18 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     assert Enum.sort(again) == Enum.sort(docs)
   end
 
-  test "changed model identity, unavailable metadata and damaged vectors have separate safe actions",
-       c do
+  defp indexed_paper(c) do
     c = configured(c)
     command(c, ["enable"])
     command(c, ["set", "paper", @decision])
     assert %{"reindexed" => 1} = command(c, ["reindex"])
     assert_received {:document, [_]}
+    c
+  end
+
+  test "changed model identity, unavailable metadata and damaged vectors have separate safe actions",
+       c do
+    c = indexed_paper(c)
     path = Vectors.path(c.dir)
     published = File.read!(path)
 
@@ -502,11 +506,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
 
   test "manual repair runs off the screen, can be cancelled and leaves the previous generation searchable",
        c do
-    c = configured(c)
-    command(c, ["enable"])
-    command(c, ["set", "paper", @decision])
-    assert %{"reindexed" => 1} = command(c, ["reindex"])
-    assert_received {:document, [_]}
+    c = indexed_paper(c)
     saved = File.read!(Vectors.path(c.dir))
     owner = self()
 
@@ -572,8 +572,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     key = command(c, ["set", "labels.paper", @decision])
     {reader, provider} = start(c, [Scripted.complete("ok")])
     assert why(reader)["outcome"] == "not_requested"
-    say(reader, "Parcel labels paper?")
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, "Parcel labels paper?")
 
     [body] =
       for %{payload: %{"source" => "source_memory"} = payload} <- request.entries, do: payload
@@ -648,7 +647,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     refute slash(reader, "why") =~ @decision
     shown = slash(reader, "suggestion")
     assert shown =~ key
-    assert shown =~ entry.id
+    assert shown =~ "entry #{entry.id}"
     assert shown =~ @decision
     assert shown =~ "alias project"
     refute command(c, ["show", key])["alias"]
@@ -699,20 +698,11 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     assert {:ok, _} = Session.put_document(session, ns, doc.revision, value)
   end
 
-  defp why(session) do
-    {:ok, json} = Command.manage({:session, session}, {:agent_memory_why, "session"}, :json)
-    JSON.decode!(json)
-  end
-
   test "keyboard navigation on a narrow screen reaches status, why and cancel without running a prompt",
        c do
     alias Lemieux.TUI
     alias Lemieux.TUI.TestSupport, as: UI
-    c = configured(c)
-    command(c, ["enable"])
-    command(c, ["set", "paper", @decision])
-    assert %{"reindexed" => 1} = command(c, ["reindex"])
-    assert_received {:document, [_]}
+    c = indexed_paper(c)
     {s, p} = start(c, [])
     frame = %ExRatatui.Frame{width: 36, height: 16}
     screen = UI.tui(commands: [Command], session: s, test_mode: {36, 16})

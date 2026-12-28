@@ -222,10 +222,7 @@ defmodule Lemieux.Memory.Promotion do
 
     case Memory.record(grant, {p.source["session_id"], entry}, attrs) do
       {:ok, row} ->
-        with :ok <- finish(m.promotion, staged, row),
-             {:ok, [^row]} <- read_after(m, staged, row) do
-          {:ok, row}
-        end
+        with :ok <- finish(m.promotion, staged, row), do: read_after(m, staged, row)
 
       {:error, reason} = error
       when reason in [
@@ -261,7 +258,7 @@ defmodule Lemieux.Memory.Promotion do
 
     with {:ok, [^row]} <- Memory.recall(raw(m), [key]),
          true <- current?(m.promotion, staged["pending"]["link"], row) do
-      {:ok, [row]}
+      {:ok, row}
     else
       _ -> {:error, :stale}
     end

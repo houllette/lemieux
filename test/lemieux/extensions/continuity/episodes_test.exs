@@ -36,8 +36,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
 
     stop_supervised!(c.scope)
     {reader, provider} = managed(c, history(c, c.scope), answers(1), id: "fresh")
-    say(reader, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, c.task)
     assert request.tools == []
     assert {:ok, receipt} = SourceMemory.receipt(reader, "continuity.recall")
 
@@ -51,8 +50,7 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
     GenServer.stop(reader)
 
     {other, provider} = managed(c, history(c, c.other), answers(1), id: "other-project")
-    say(other, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(other, provider, c.task)
     assert injected(request) == []
     refute input(request) =~ ~r/amber|quartz/i
     assert {:ok, miss} = SourceMemory.receipt(other, "continuity.recall")
@@ -113,34 +111,20 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
                {c.id, source, %{kind: :decision, excerpt: c.original}}
              ])
 
-    say(owner, c.task)
-    visible = List.last(Scripted.requests(provider))
+    visible = last_request_after(owner, provider, c.task)
     assert injected(visible) == [] and input(visible) =~ c.original
     assert :ok = Episodes.forget(grant, rev)
-    say(owner, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(owner, provider, c.task)) =~ c.original
     assert {:ok, _} = Session.clear(owner)
-    say(owner, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.original
+    refute input(last_request_after(owner, provider, c.task)) =~ c.original
     GenServer.stop(owner)
   end
 
   defp delayed(c, grant, id, source) do
-    observer = self()
-
-    finish = fn request ->
-      send(observer, {:summarizing, id, self(), input(request)})
-
-      receive do
-        :finish -> Scripted.complete(c.summary)
-      after
-        :timer.minutes(1) -> Scripted.error(:abandoned)
-      end
-    end
-
     script =
       [Scripted.complete(c.original)] ++
-        answers(3) ++ [Scripted.complete(c.summary)] ++ answers(3) ++ [finish]
+        answers(3) ++
+        [Scripted.complete(c.summary)] ++ answers(3) ++ [delayed_summary(id, c.summary)]
 
     {session, provider} = managed(c, grant, script, id: id)
     say(session, c.task)
@@ -148,26 +132,14 @@ defmodule Lemieux.Extensions.Continuity.EpisodesTest do
     assert quote =~ source.id
     assert cut(session) == c.summary
     assert input(List.last(Scripted.requests(provider))) =~ c.original
-    for prompt <- ~w(one two three), do: say(session, prompt)
-    work = Task.async(fn -> Session.compact(session) end)
-    assert_receive {:summarizing, ^id, worker, input}
-    assert input =~ c.original
-    %{session: session, worker: worker, work: work}
+    begin_second_cut(session, c.original)
   end
 
   defp history(c, scope) do
     path = Path.join(c.tmp_dir, scope)
     server = start_supervised!({Local, scope: scope, path: path}, id: scope)
 
-    {:ok, grant} =
-      Episodes.new(
-        backend: {Local, server},
-        scope: scope,
-        epoch: "one",
-        authorize: fn _, _ -> :allow end
-      )
-
-    grant
+    episode_grant(server, scope, "one")
   end
 
   defp save(c, grant, origin, text, parents \\ []) do

@@ -78,15 +78,14 @@ defmodule Lemieux.Extensions.Continuity.EpisodeHistory do
     end
   end
 
-  @doc "Drops obsolete references while preserving dependencies of recent entries."
-  @spec prune(refs :: map(), recent :: [map()], floor :: integer()) :: map()
+  @doc "Drops obsolete references from chronological entries, preserving recent dependencies."
+  @spec prune(refs :: map(), entries :: [map()], floor :: integer()) :: map()
   def prune(refs, _, -1), do: refs
 
-  def prune(refs, recent, floor) do
+  def prune(refs, entries, floor) do
     # A pruned batch no longer carries its source IDs. Withhold the entire
     # retired prefix using physical positions, including legacy transcripts.
-    recent
-    |> Enum.reverse()
+    entries
     |> Enum.take(floor + 1)
     |> Enum.reduce(refs, &Map.put(&2, &1.id, :withheld))
   end

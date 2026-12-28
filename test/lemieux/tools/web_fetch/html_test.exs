@@ -141,7 +141,6 @@ defmodule Lemieux.WebFetch.HTMLTest do
     page = HTML.to_text("<p>Readable prefix</p>" <> String.duplicate("<div>", 200) <> "Too deep")
     assert page.parser_truncated
     assert page.text == "Readable prefix"
-    refute page.text =~ "Too deep"
   end
 
   test "article links precede repository or site controls inside the same main container" do

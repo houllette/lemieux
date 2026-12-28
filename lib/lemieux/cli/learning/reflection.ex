@@ -12,12 +12,12 @@ defmodule Lemieux.CLI.Learning.Reflection do
   allowance. No model work or executable adoption happens in `build/5`.
   """
   alias Lemieux.Agent.Session
+  alias Lemieux.CLI.Learning.LessonBundle
   alias Lemieux.CLI.Learning.Reflection.SharedTuples
   alias Lemieux.CLI.Learning.Reflection.SharedValues
   alias Lemieux.Contract
   alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Extension.Profile
-  alias Lemieux.Learning.Experience.Bundle
   alias Lemieux.Learning.Experience.Lesson
   alias Lemieux.Learning.Promotion
 
@@ -306,37 +306,13 @@ defmodule Lemieux.CLI.Learning.Reflection do
       finding = "finding-" <> Contract.digest(hypothesis)
 
       with {:ok, bundle} <-
-             Bundle.new(%{
-               "id" => "reflection-" <> reference.sha256,
-               "scope" => context.scope,
-               "plan" => %{
-                 "id" => "whole-record-reflection/v1",
-                 "sha256" => Contract.sha256("whole-record-reflection/v1"),
-                 "scope" => context.scope
-               },
-               "seeds" => [],
-               "candidates" => [],
-               "evaluations" => [],
-               "exposures" => [],
-               "raw" => [
-                 %{
-                   "id" => "record",
-                   "scope" => context.scope,
-                   "case_id" => task_id,
-                   "reference" => ArtifactReference.to_map(reference)
-                 }
-               ],
-               "derived" => [
-                 %{"id" => finding, "scope" => context.scope, "source_references" => ["record"]}
-               ],
-               "artifacts" => [
-                 %{
-                   "id" => "record-bytes",
-                   "scope" => context.scope,
-                   "path" => "public-record.json",
-                   "reference" => ArtifactReference.to_map(reference)
-                 }
-               ]
+             LessonBundle.new(reference, task_id, %{
+               id: "reflection-" <> reference.sha256,
+               plan: "whole-record-reflection/v1",
+               raw: "record",
+               finding: finding,
+               artifact: "record-bytes",
+               path: "public-record.json"
              }) do
         negative? = hypothesis["outcome"] in ~w(rejected contradicted)
 

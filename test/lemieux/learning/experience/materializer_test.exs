@@ -1,6 +1,8 @@
 defmodule Lemieux.Learning.Experience.MaterializerTest do
   use ExUnit.Case, async: true
 
+  import Lemieux.TestSupport.HarnessLearningFixtures, only: [make_tree_writable: 1]
+
   alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Learning.Experience.Bundle
   alias Lemieux.Learning.Experience.Materializer
@@ -105,9 +107,8 @@ defmodule Lemieux.Learning.Experience.MaterializerTest do
 
   test "rejects a symlinked destination ancestor", %{tmp_dir: tmp_dir} do
     {bundle, artifacts} = bundle_fixture()
-    real = Path.join(tmp_dir, "real")
     link = Path.join(tmp_dir, "link")
-    File.mkdir!(real)
+    real = LemieuxTest.Paths.new_directory!(tmp_dir, "real")
     File.ln_s!(real, link)
 
     assert {:error, {:symlink_component, ^link}} =
@@ -217,13 +218,4 @@ defmodule Lemieux.Learning.Experience.MaterializerTest do
   end
 
   defp mode(path), do: Bitwise.band(File.stat!(path).mode, 0o777)
-
-  defp make_tree_writable(root) do
-    root
-    |> Path.join("**/*")
-    |> Path.wildcard(match_dot: true)
-    |> then(&[root | &1])
-    |> Enum.filter(&File.dir?/1)
-    |> Enum.each(&File.chmod(&1, 0o755))
-  end
 end

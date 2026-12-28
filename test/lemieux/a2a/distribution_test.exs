@@ -29,7 +29,7 @@ defmodule Lemieux.A2A.DistributionTest do
   end
 
   setup %{tmp_dir: tmp_dir} do
-    {:ok, _peer, agent} =
+    {:ok, peer, agent} =
       :peer.start_link(%{
         name: :"agent#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
@@ -39,7 +39,7 @@ defmodule Lemieux.A2A.DistributionTest do
 
     {:ok, _apps} = :erpc.call(agent, :application, :ensure_all_started, [:elixir])
 
-    %{agent: agent, tmp_dir: tmp_dir}
+    %{peer: peer, agent: agent, tmp_dir: tmp_dir}
   end
 
   # Every call to the far node names a module it can resolve. Anonymous
@@ -99,12 +99,15 @@ defmodule Lemieux.A2A.DistributionTest do
 
     test "a part it cannot read is rejected without spending a provider turn",
          %{agent: agent, tmp_dir: tmp_dir} do
-      :ok = serving(agent, tmp_dir, :echo_prompt)
+      :ok = serving(agent, tmp_dir, {:says, "unused"})
 
       message = %{"parts" => [%{"text" => "look at"}, %{"url" => "https://example.com/x"}]}
 
       assert {:error, message} = Distribution.send_message(agent, message)
       assert message =~ "ContentTypeNotSupported"
+
+      assert {:ok, %A2ATask{state: :completed, artifacts: [%{"text" => "unused"}]}} =
+               Distribution.send_message(agent, asking("try again"))
     end
 
     test "a remote task gets the read-only tools and nothing else",
@@ -115,9 +118,6 @@ defmodule Lemieux.A2A.DistributionTest do
       assert [%{"text" => offered}] = task.artifacts
 
       assert offered == "read"
-      refute offered =~ "bash"
-      refute offered =~ "write"
-      refute offered =~ "edit"
     end
 
     test "even when the operator's own session has more", %{agent: agent, tmp_dir: tmp_dir} do
@@ -131,7 +131,6 @@ defmodule Lemieux.A2A.DistributionTest do
       assert [%{"text" => offered}] = task.artifacts
 
       assert offered == "read"
-      refute offered =~ "elixir"
     end
   end
 
@@ -191,7 +190,10 @@ defmodule Lemieux.A2A.DistributionTest do
   end
 
   describe "the card" do
-    test "says who the agent is and how to reach it", %{agent: agent, tmp_dir: tmp_dir} do
+    test "advertises the agent's name, distribution address and read-only skill", %{
+      agent: agent,
+      tmp_dir: tmp_dir
+    } do
       :ok = serving(agent, tmp_dir, {:says, "hi"})
 
       assert {:ok, %Card{} = card} = Distribution.card(agent)
@@ -199,12 +201,7 @@ defmodule Lemieux.A2A.DistributionTest do
       assert card.name == "the backend"
       assert {:ok, ^agent} = Card.reachable(card, :distribution)
       assert Card.reachable(card, :jsonrpc) == :error
-    end
 
-    test "and promises only what it will actually do", %{agent: agent, tmp_dir: tmp_dir} do
-      :ok = serving(agent, tmp_dir, {:says, "hi"})
-
-      assert {:ok, card} = Distribution.card(agent)
       assert [skill] = card.skills
 
       assert skill.description =~ "will not change anything"
@@ -236,14 +233,7 @@ defmodule Lemieux.A2A.DistributionTest do
       assert message =~ "not answering to other agents"
     end
 
-    test "a node that has gone away says that", %{tmp_dir: _tmp_dir} do
-      {:ok, peer, gone} =
-        :peer.start_link(%{
-          name: :"gone#{System.unique_integer([:positive])}",
-          host: ~c"127.0.0.1",
-          longnames: true
-        })
-
+    test "a node that has gone away says that", %{peer: peer, agent: gone} do
       :peer.stop(peer)
 
       assert {:error, message} = Distribution.card(gone)

@@ -9,17 +9,16 @@ defmodule Lemieux.NativeWatchPolicyTest do
   alias Lemieux.Store.Memory
   alias Lemieux.Tool.Descriptor
   alias Lemieux.Tools.Bash
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   test "a background command requiring approval cannot start before that approval", %{
     tmp_dir: dir
   } do
-    runtime = :"native_watch_approval_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
 
-    config = Path.join(dir, "config.json")
-    File.write!(config, JSON.encode!(%{"verify" => false}))
+    config = LemieuxTest.Paths.file!(dir, "config.json", JSON.encode!(%{"verify" => false}))
 
     {:ok, options} =
       Options.parse(["--config", config, "--bare", "--no-delegate", "--no-sandbox"])
@@ -59,15 +58,14 @@ defmodule Lemieux.NativeWatchPolicyTest do
         tools: [tool]
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Run the analysis.")
+    id = SessionFixtures.begin_turn(session, "Run the analysis.")
+
     assert_receive {:lemieux, ^id, {:tool_approval, %{id: "start"}}}
     assert Lemieux.Background.list(runtime, id) == []
     refute_receive {:command_started, _}, 20
     assert :ok = Session.resolve_tool(session, "start", :allow)
     assert_receive {:command_started, worker}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{rows: [%{running?: true, watching?: true}]}} = Tasks.snapshot(session)
     send(worker, :finish)
     assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -116,40 +114,13 @@ defmodule Lemieux.NativeWatchPolicyTest do
   end
 
   test "automatic completion preserves the existing turn allowance", %{tmp_dir: dir} do
-    runtime = :"native_watch_budget_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     {:ok, options} = Options.parse(["--config", "none", "--bare", "--no-delegate"])
-
-    provider =
-      Scripted.new([
-        Scripted.tool_call("observe", "watch", %{
-          "action" => "register",
-          "source" => "build",
-          "target" => %{"run_id" => "42"}
-        }),
-        Scripted.complete("Waiting.")
-      ])
-
-    {:ok, store} = Memory.new()
-
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
-        provider: provider,
-        max_turns: 2,
-        state_dir: dir,
-        cwd: dir,
-        store: store,
-        watch_sources: %{"build" => {Source, self()}}
-      )
-
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Watch the build.")
+    {session, provider, store} = watch_build(dir, options, [], max_turns: 2)
+    id = SessionFixtures.begin_turn(session, "Watch the build.")
     assert_receive {:observing, reader}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     send(reader, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 2)
 
     stop_session(session, store)
   end
@@ -158,8 +129,6 @@ defmodule Lemieux.NativeWatchPolicyTest do
        %{
          tmp_dir: dir
        } do
-    runtime = :"native_watch_policy_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     config = Path.join(dir, "config.json")
 
     File.write!(
@@ -173,39 +142,18 @@ defmodule Lemieux.NativeWatchPolicyTest do
     {:ok, options} =
       Options.parse(["--config", config, "--bare", "--no-delegate", "--no-sandbox"])
 
-    provider =
-      Scripted.new([
-        Scripted.tool_call("observe", "watch", %{
-          "action" => "register",
-          "source" => "build",
-          "target" => %{"run_id" => "42"}
-        }),
-        Scripted.complete("Waiting."),
-        Scripted.tool_call("outside", "bash", %{"command" => "touch forbidden"}),
-        Scripted.complete("The build finished; the command remains denied.")
-      ])
+    follow_up = [
+      Scripted.tool_call("outside", "bash", %{"command" => "touch forbidden"}),
+      Scripted.complete("The build finished; the command remains denied.")
+    ]
 
-    {:ok, store} = Memory.new()
-
-    {:ok, session} =
-      Runtime.start_session(options,
-        supervisor: runtime,
-        provider: provider,
-        state_dir: dir,
-        cwd: dir,
-        store: store,
-        watch_sources: %{"build" => {Source, self()}}
-      )
-
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Watch this build and continue when it completes.")
+    {session, provider, store} = watch_build(dir, options, follow_up, [])
+    id = SessionFixtures.begin_turn(session, "Watch this build and continue when it completes.")
     assert_receive {:observing, reader}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 2)
     assert {:ok, %{rows: [%{follow_up?: true}]}} = Tasks.snapshot(session)
     send(reader, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 4
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 4)
     refute File.exists?(Path.join(dir, "forbidden"))
 
     assert Enum.any?(Session.snapshot(session).entries, fn entry ->
@@ -214,6 +162,30 @@ defmodule Lemieux.NativeWatchPolicyTest do
            end)
 
     stop_session(session, store)
+  end
+
+  defp watch_build(dir, options, follow_up, extra) do
+    register =
+      Scripted.tool_call("observe", "watch", %{
+        "action" => "register",
+        "source" => "build",
+        "target" => %{"run_id" => "42"}
+      })
+
+    provider = Scripted.new([register, Scripted.complete("Waiting.") | follow_up])
+    {:ok, store} = Memory.new()
+
+    opts = [
+      supervisor: SessionFixtures.new_runtime(),
+      provider: provider,
+      state_dir: dir,
+      cwd: dir,
+      store: store,
+      watch_sources: %{"build" => {Source, self()}}
+    ]
+
+    {:ok, session} = Runtime.start_session(options, opts ++ extra)
+    {session, provider, store}
   end
 
   # The test owns the store. ExUnit stops supervised sessions after the

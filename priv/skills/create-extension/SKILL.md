@@ -90,8 +90,9 @@ loads with `lmx --extension NAME` or `lmx --extension-dir PATH`, and
 `lmx extension list` says whether each installed one would load.
 
 A compiled bundle records `extension_api` and must match the binary's OTP major
-version and extension API, on the same or a newer Elixir of the same major; a
-script only needs its Lemieux requirement to hold. Settings a person chooses
+version and extension API on the same or a newer Elixir of the same major.
+A script must satisfy its Lemieux requirement and match any declared
+`extension_api`. Settings a person chooses
 belong in `~/.lmx/config.json` under `"extension_options": {"NAME": {...}}`,
 which survives a rebuild; the manifest's `options` are the defaults. Do not
 silently activate it in personal config.

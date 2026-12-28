@@ -18,6 +18,13 @@ defmodule Lemieux.MCP.ClientFailuresTest do
   defp rpc_error(method, message, params \\ %{}, code \\ -32_603),
     do: %{method: method, params: params, reply: %{error: %{code: code, message: message}}}
 
+  defp unsupported_version(data) do
+    %{
+      method: "server/discover",
+      reply: %{error: %{code: -32_022, message: "unsupported version", data: data}}
+    }
+  end
+
   defp initialization(reply) do
     %{
       method: "initialize",
@@ -36,9 +43,8 @@ defmodule Lemieux.MCP.ClientFailuresTest do
     do: [rpc_error("server/discover", "method not found", %{}, -32_601), initialization(reply)]
 
   defp start(dir, script) do
-    path = Path.join(dir, "script.json")
     journal = Path.join(dir, "requests.jsonl")
-    File.write!(path, JSON.encode!(script))
+    path = LemieuxTest.Paths.file!(dir, "script.json", JSON.encode!(script))
 
     client =
       start_supervised!(
@@ -236,16 +242,7 @@ defmodule Lemieux.MCP.ClientFailuresTest do
   } do
     {client, _journal} =
       start(dir, [
-        %{
-          method: "server/discover",
-          reply: %{
-            error: %{
-              code: -32_022,
-              message: "unsupported version",
-              data: %{supported: ["2026-07-28"]}
-            }
-          }
-        },
+        unsupported_version(%{supported: ["2026-07-28"]}),
         page("tools/list", %{"tools" => []})
       ])
 
@@ -264,16 +261,7 @@ defmodule Lemieux.MCP.ClientFailuresTest do
     } do
       {client, _journal} =
         start(dir, [
-          %{
-            method: "server/discover",
-            reply: %{
-              error: %{
-                code: -32_022,
-                message: "unsupported version",
-                data: unquote(Macro.escape(data))
-              }
-            }
-          }
+          unsupported_version(unquote(Macro.escape(data)))
         ])
 
       info = Client.info(client)

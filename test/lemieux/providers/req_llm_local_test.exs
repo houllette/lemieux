@@ -11,6 +11,7 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
 
   alias Lemieux.Entry
   alias Lemieux.Provider
+  alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Request
   alias LemieuxTest.HTTPFixture
@@ -28,40 +29,23 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
     delay = Keyword.get(opts, :delay, 0)
     loaded = Keyword.get(opts, :loaded, [])
 
-    {url, listener, server} =
-      HTTPFixture.server(
-        fn path, _headers, body, _socket ->
-          send(parent, {:asked, path, decoded(body)})
-          Process.sleep(delay)
+    HTTPFixture.url(
+      fn path, _headers, body, _socket ->
+        send(parent, {:asked, path, decoded(body)})
+        Process.sleep(delay)
 
-          if path == "/api/ps" do
-            %{status: 200, headers: [], body: JSON.encode!(%{"models" => loaded})}
-          else
-            %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @answer}
-          end
-        end,
-        requests: Keyword.get(opts, :requests, 1)
-      )
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
-    url
+        if path == "/api/ps" do
+          %{status: 200, headers: [], body: JSON.encode!(%{"models" => loaded})}
+        else
+          %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @answer}
+        end
+      end,
+      requests: Keyword.get(opts, :requests, 1)
+    )
   end
 
   defp decoded(""), do: nil
   defp decoded(body), do: JSON.decode!(body)
-
-  # The events a request emitted, in the order it emitted them.
-  defp received_events(acc \\ []) do
-    receive do
-      {:event, event} -> received_events([event | acc])
-    after
-      0 -> Enum.reverse(acc)
-    end
-  end
 
   defp ask(provider, model, params \\ []) do
     parent = self()
@@ -72,6 +56,17 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
   # The generated-token limit a body carries, whatever the wire calls it.
   defp output_limit(body),
     do: Enum.find_value(~w(max_tokens max_completion_tokens max_output_tokens), &body[&1])
+
+  # A real reply from our own stub confirms the keyless request crossed the
+  # adapter regardless of whether the developer runs a local Ollama daemon.
+  test "a local daemon accepts a request without an API key" do
+    provider =
+      ReqLLMProvider.new(base_url: daemon(), api_key: "", max_retries: 0, ollama_window: false)
+
+    assert :ok = ask(provider, "ollama:gemma4:12b")
+    assert_receive {:asked, "/chat/completions", %{"model" => "gemma4:12b"}}
+    assert_receive {:event, {:text_delta, "hello"}}
+  end
 
   describe "a turn's output" do
     # Nothing else bounds one local answer: the stream-idle limit never fires
@@ -98,7 +93,9 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
         provider = ReqLLMProvider.new(base_url: url, api_key: "test-key", max_retries: 0)
 
         _answered_or_not = ask(provider, spec)
-        assert_received {:asked, _path, body}
+        model = Lemieux.ModelSpec.model_id(spec)
+        assert_received {:asked, _path, %{"model" => ^model} = body}
+        assert [_ | _] = body["messages"] || body["input"]
         assert output_limit(body) == nil, "#{spec} was sent #{inspect(output_limit(body))}"
       end
     end
@@ -114,7 +111,8 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
         )
 
       _answered_or_not = ask(provider, "ollama:gemma4:12b")
-      assert_received {:asked, _path, body}
+      assert_received {:asked, _path, %{"model" => "gemma4:12b"} = body}
+      assert [_ | _] = body["messages"] || body["input"]
       assert output_limit(body) == nil
     end
 
@@ -193,7 +191,9 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
       url = daemon(delay: 800)
       hosted = ReqLLMProvider.new([base_url: url, api_key: "test-key"] ++ opts)
 
-      assert {:error, _stalled} = ask(hosted, "openai:gpt-4.1-mini")
+      assert {:error, reason} = ask(hosted, "openai:gpt-4.1-mini")
+      assert_received {:asked, _path, %{"model" => "gpt-4.1-mini"}}
+      assert ProviderError.category(reason) == :timeout
     end
   end
 
@@ -216,7 +216,7 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
 
       assert :ok = ask(provider, "ollama:gemma4:12b")
 
-      events = received_events()
+      events = LemieuxTest.ProviderEvents.drain()
       assert List.last(events) == {:done, :stop}
       assert {:context_window, 4_096} in events
       assert_received {:asked, "/chat/completions", _body}
@@ -224,7 +224,7 @@ defmodule Lemieux.Providers.ReqLLMLocalTest do
     end
 
     test "is not asked for when the host turned the lookup off" do
-      url = daemon(loaded: [%{"name" => "gemma4:12b", "context_length" => 8_192}])
+      url = daemon(requests: 2, loaded: [%{"name" => "gemma4:12b", "context_length" => 8_192}])
       provider = ReqLLMProvider.new(base_url: url, ollama_window: false)
 
       assert Provider.context_window(provider, "ollama:gemma4:12b") == nil

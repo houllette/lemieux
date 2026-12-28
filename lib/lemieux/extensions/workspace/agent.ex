@@ -33,7 +33,6 @@ defmodule Lemieux.Extensions.Workspace.Agent do
   alias Lemieux.Extensions.Workspace.Frontmatter
 
   @max_prompt_bytes 64_000
-  @id ~r/\A[a-z][a-z0-9-]{0,63}\z/
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -69,8 +68,7 @@ defmodule Lemieux.Extensions.Workspace.Agent do
     path = Path.expand(path)
 
     with {:ok, contents} <- read_file(path),
-         {:ok, frontmatter, body} <- document(contents, path),
-         {:ok, attributes} <- yaml(frontmatter, path),
+         {:ok, attributes, body} <- Frontmatter.document(contents, path),
          {:ok, name} <- text(attributes, "name", path),
          {:ok, description} <- text(attributes, "description", path),
          {:ok, prompt} <- prompt(body, path),
@@ -130,25 +128,6 @@ defmodule Lemieux.Extensions.Workspace.Agent do
     end
   end
 
-  defp document(contents, path) do
-    case Regex.run(~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)(.*)\z/s, contents,
-           capture: :all_but_first
-         ) do
-      [frontmatter, body] -> {:ok, frontmatter, body}
-      nil -> {:error, "#{path} needs YAML frontmatter between --- lines"}
-    end
-  end
-
-  # Claude Code's own agent files are often not strict YAML; see
-  # `Lemieux.Extensions.Workspace.Frontmatter`.
-  defp yaml(frontmatter, path) do
-    case Frontmatter.parse(frontmatter) do
-      {:ok, attributes} -> {:ok, attributes}
-      {:error, :not_an_object} -> {:error, "#{path} frontmatter must be a YAML object"}
-      {:error, {:invalid, detail}} -> {:error, "could not read #{path} frontmatter (#{detail})"}
-    end
-  end
-
   defp text(attributes, key, path) do
     case Map.get(attributes, key) do
       value when is_binary(value) ->
@@ -190,16 +169,9 @@ defmodule Lemieux.Extensions.Workspace.Agent do
       |> String.slice(0, 64)
       |> String.trim_trailing("-")
 
-    cond do
-      id == "repository-scout" ->
-        {:error, "#{path}: repository-scout is the built-in scout's name; rename this agent"}
-
-      Regex.match?(@id, id) ->
-        {:ok, id}
-
-      true ->
-        {:error, "#{path}: #{inspect(name)} cannot be made into a subagent id"}
-    end
+    if id == "repository-scout",
+      do: {:error, "#{path}: repository-scout is the built-in scout's name; rename this agent"},
+      else: {:ok, id}
   end
 
   defp tools(nil, _path), do: {:default, []}

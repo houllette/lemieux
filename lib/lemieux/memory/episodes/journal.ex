@@ -72,7 +72,7 @@ defmodule Lemieux.Memory.Episodes.Journal do
   # Only an empty directory can start a collection. Never interpret an
   # unreadable manifest, an orphaned batch or a failed load as first use.
   defp recover(journal, limit, mode) do
-    with :ok <- remove(Path.join(journal.path, @pending)),
+    with :ok <- Disk.remove(Path.join(journal.path, @pending)),
          {:ok, files} <- File.ls(journal.path) do
       case List.delete(files, Path.basename(journal.lock.path)) do
         [] when mode == :create -> initialize(journal)
@@ -255,18 +255,11 @@ defmodule Lemieux.Memory.Episodes.Journal do
     |> Enum.reject(&(MapSet.member?(active, &1) or JSONL.staged_lock?(journal.lock, &1)))
     |> Enum.reduce_while(:ok, fn name, _ ->
       with true <- Regex.match?(~r/\A[0-9a-f]{64}\.episode\z/, name),
-           :ok <- remove(Path.join(journal.path, name)) do
+           :ok <- Disk.remove(Path.join(journal.path, name)) do
         {:cont, :ok}
       else
         _ -> {:halt, :error}
       end
     end)
-  end
-
-  defp remove(path) do
-    case File.rm(path) do
-      {:error, :enoent} -> :ok
-      result -> result
-    end
   end
 end

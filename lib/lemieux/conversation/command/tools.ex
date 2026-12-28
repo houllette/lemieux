@@ -40,21 +40,11 @@ defmodule Lemieux.Conversation.Command.Tools do
   @impl Lemieux.Conversation.Command
   def parse("", _conversation), do: [:tools_status]
 
-  def parse(command, %Conversation{busy?: true}) do
-    if mutation?(command), do: Command.wait(), else: tools(command)
-  end
+  def parse(command, conversation) do
+    busy? = match?(%Conversation{busy?: true}, conversation)
 
-  def parse(command, _conversation), do: tools(command)
-
-  defp mutation?(command) do
-    command
-    |> String.trim()
-    |> String.split(~r/\s+/, parts: 2)
-    |> then(&match?([action | _rest] when action in ["enable", "disable"], &1))
-  end
-
-  defp tools(command) do
     case String.split(String.trim(command), ~r/\s+/, trim: true) do
+      [verb | _] when busy? and verb in ["enable", "disable"] -> Command.wait()
       ["list"] -> [:tools_status]
       ["enable" | names] when names != [] -> [{:enable_tools, names}]
       ["disable" | names] when names != [] -> [{:disable_tools, names}]

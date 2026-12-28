@@ -9,22 +9,16 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.Choices
   alias LemieuxTest.HTTPFixture
 
   @moduletag :tmp_dir
   @upstream_model "moonshotai/Kimi-K3.1-Pro"
   @start_model "anthropic:claude-sonnet-5"
-  @answer "data: " <>
-            JSON.encode!(%{
-              choices: [%{index: 0, delta: %{content: "fixture answer"}, finish_reason: "stop"}]
-            }) <> "\n\ndata: [DONE]\n\n"
 
   setup %{tmp_dir: dir} do
-    supervisor = :"configured_providers_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-    %{host: [cwd: dir, store: JSONL.new(dir), supervisor: supervisor, tools: []]}
+    %{runtime: supervisor, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
+    %{host: [cwd: dir, store: store, supervisor: supervisor, tools: []]}
   end
 
   for name <- ["vllm", "baseten"] do
@@ -118,7 +112,6 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
   end
 
   defp config(dir, name, url, model_id \\ @upstream_model) do
-    path = Path.join(dir, "config.json")
     provider = %{"api_key" => "fixture-key", "model" => "#{name}:#{model_id}"}
 
     provider =
@@ -127,37 +120,25 @@ defmodule Lemieux.CLI.ConfiguredProvidersTest do
           Map.merge(provider, %{"base_url" => url <> "/v1", "discover_context_window" => false}),
         else: provider
 
-    File.write!(
-      path,
-      JSON.encode!(%{
-        "version" => 1,
-        "model" => @start_model,
-        "providers" => %{
-          "anthropic" => %{"api_key" => "other-fixture-key"},
-          name => provider
-        }
-      })
-    )
-
-    File.chmod!(path, 0o600)
-    path
+    LemieuxTest.Paths.write_config(dir, %{
+      "version" => 1,
+      "model" => @start_model,
+      "providers" => %{
+        "anthropic" => %{"api_key" => "other-fixture-key"},
+        name => provider
+      }
+    })
   end
 
   defp endpoint do
     parent = self()
 
-    {url, listener, server} =
-      HTTPFixture.server(fn path, headers, body, _socket ->
+    HTTPFixture.chat_completion(
+      fn path, headers, body ->
         send(parent, {:request, path, headers["authorization"], body})
-        %{status: 200, headers: [{"content-type", "text/event-stream"}], body: @answer}
-      end)
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
-
-    url
+      end,
+      "fixture answer"
+    )
   end
 
   defp assert_request do

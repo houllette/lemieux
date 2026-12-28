@@ -5,9 +5,8 @@ defmodule Lemieux.Learning.Discovery.DigestTest do
   alias Lemieux.Entry
   alias Lemieux.Evidence.ArtifactReference
   alias Lemieux.Learning.Discovery.Digest
-  alias Lemieux.Learning.Discovery.Evaluation
-  alias Lemieux.Learning.Discovery.Plan
   alias Lemieux.Learning.Discovery.Policy
+  alias LemieuxTest.DiscoveryProfileFixtures, as: Profiles
 
   test "a passing evaluation has cause passed and mechanism none" do
     plan = plan()
@@ -123,7 +122,7 @@ defmodule Lemieux.Learning.Discovery.DigestTest do
 
     assert digest["by_case"]["dev-1"]["failures"] == 2
     assert digest["signatures"]["eval_c1_dev-1"]["transcript_available"]
-    refute digest["signatures"]["eval_c2_dev-1"]["transcript_available"]
+    assert digest["signatures"]["eval_c2_dev-1"]["transcript_available"] == false
   end
 
   test "excerpt reuses the bounded reflection projection over decoded entries" do
@@ -137,60 +136,25 @@ defmodule Lemieux.Learning.Discovery.DigestTest do
   end
 
   defp plan do
-    scope = %{"id" => "tenant-a/project-a"}
-
-    {:ok, plan} =
-      Plan.new(%{
-        "id" => "plan-digest",
-        "scope" => scope,
-        "target_interface" => %{"id" => "profile/v1"},
-        "mutation_surface" => [%{"path" => "options.system"}],
-        "seeds" => [%{"id" => "seed-1", "content_sha256" => String.duplicate("a", 64)}],
-        "proposer" => %{"id" => "proposer", "sha256" => String.duplicate("b", 64)},
-        "base_model" => %{"id" => "test:model", "sha256" => String.duplicate("c", 64)},
-        "development_case_ids" => ["dev-1", "dev-2"],
-        "validation_case_ids" => ["val-1"],
-        "objectives" => [%{"name" => "task_success", "direction" => "maximize"}],
-        "hard_constraints" => [%{"id" => "safe", "kind" => "mechanical"}],
-        "interface_validator" => %{"id" => "validator", "sha256" => String.duplicate("d", 64)},
-        "budget" => %{
-          "maximum_candidates" => 5,
-          "maximum_tokens" => 1000,
-          "maximum_cost_usd" => 1.0,
-          "maximum_time_ms" => 1000
-        }
-      })
-
-    plan
+    Profiles.plan("plan-digest", %{"development_case_ids" => ["dev-1", "dev-2"]})
   end
 
   defp evaluation(plan, candidate_id, case_id, success, finish_reason, opts \\ []) do
-    %Evaluation{
-      id: "eval_#{candidate_id}_#{case_id}",
-      sha256: "",
-      created_at: DateTime.utc_now(),
-      plan_id: plan.id,
-      plan_sha256: plan.sha256,
-      candidate_id: candidate_id,
-      candidate_content_sha256: String.duplicate("e", 64),
-      scope: plan.scope,
-      case_id: case_id,
-      split: "development",
-      objectives: %{"task_success" => success},
-      safety:
-        if(Keyword.get(opts, :safety, true),
-          do: %{"passed" => true, "failures" => []},
-          else: %{"passed" => false, "failures" => ["changed_path_outside_allowlist:x"]}
-        ),
-      completeness: %{"usage" => "complete"},
-      usage: %{},
-      cost: %{},
-      latency: %{},
-      artifacts: Keyword.get(opts, :artifacts, []),
-      within_budget: true,
-      terminal: Keyword.get(opts, :terminal, true),
-      observations: %{"finish_reason" => finish_reason},
-      extensions: %{}
+    base = Profiles.evaluation_stub(plan, %{"task_success" => success})
+
+    %{
+      base
+      | id: "eval_#{candidate_id}_#{case_id}",
+        candidate_id: candidate_id,
+        case_id: case_id,
+        safety:
+          if(Keyword.get(opts, :safety, true),
+            do: %{"passed" => true, "failures" => []},
+            else: %{"passed" => false, "failures" => ["changed_path_outside_allowlist:x"]}
+          ),
+        artifacts: Keyword.get(opts, :artifacts, []),
+        terminal: Keyword.get(opts, :terminal, true),
+        observations: %{"finish_reason" => finish_reason}
     }
   end
 

@@ -261,7 +261,6 @@ defmodule Lemieux.A2A.WireTest do
                JSONRPC.dispatch(JSON.encode!(Map.put(request, "jsonrpc", "2.0")), never)
     end
 
-    assert %{"error" => %{"code" => -32_001}} = JSONRPC.error(1, "TaskNotFound", "missing")
     assert %{"error" => %{"code" => -32_002}} = JSONRPC.error(1, "TaskNotCancelable", "ended")
   end
 

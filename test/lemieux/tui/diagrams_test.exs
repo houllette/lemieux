@@ -1,22 +1,10 @@
 defmodule Lemieux.TUI.DiagramsTest do
   use ExUnit.Case, async: true
   alias Ascii.Diagram.Layout, as: NativeLayout
-  alias Lemieux.Extensions.A2UI, as: Catalog
+  import Lemieux.TUI.TestSupport, only: [a2ui_source: 2]
   alias Lemieux.TUI.{A2UI, Blocks, Diagrams, RichText, Theme, TranscriptPresentation, Width}
 
-  defp source(nodes) do
-    [
-      %{
-        "version" => "v0.9.1",
-        "createSurface" => %{"surfaceId" => "view", "catalogId" => Catalog.catalog_id()}
-      },
-      %{
-        "version" => "v0.9.1",
-        "updateComponents" => %{"surfaceId" => "view", "components" => nodes}
-      }
-    ]
-    |> Enum.map_join("\n", &JSON.encode!/1)
-  end
+  defp source(nodes), do: a2ui_source("view", nodes)
 
   defp text(lines),
     do: Enum.map_join(lines, "\n", fn line -> Enum.map_join(line.spans, & &1.content) end)
@@ -37,18 +25,19 @@ defmodule Lemieux.TUI.DiagramsTest do
           "children" => ["heading", "graph"],
           "gap" => 1
         },
-        %{"id" => "heading", "component" => "Text", "text" => "Request flow"},
+        %{"id" => "heading", "component" => "Text", "text" => "Service flow"},
         diagram("graph")
       ])
 
     assert {:ok, rows} = A2UI.rows(input)
     wide = RichText.lines(rows, 80, Theme.light())
-    assert text(wide) =~ "Request flow"
+    assert text(wide) =~ "Service flow"
     assert text(wide) =~ "─"
     assert text(wide) =~ "Worker"
 
     for width <- [1, 12, 24, 40, 80, 120] do
       lines = RichText.lines(rows, width, Theme.mono())
+      assert String.trim(text(lines)) != ""
 
       assert Enum.all?(
                lines,
@@ -107,8 +96,10 @@ defmodule Lemieux.TUI.DiagramsTest do
         %{theme: Theme.mono(), renderers: %{}}
       )
 
-    assert text(RichText.lines(live, 80, Theme.mono())) ==
-             text(RichText.lines(restored, 80, Theme.mono()))
+    rendered = text(RichText.lines(restored, 80, Theme.mono()))
+    assert rendered =~ "─"
+    assert rendered =~ "Worker"
+    assert rendered == text(RichText.lines(live, 80, Theme.mono()))
   end
 
   test "a repeated diagram shares leaf and rendered-cell budgets across the whole fence" do
@@ -174,6 +165,8 @@ defmodule Lemieux.TUI.DiagramsTest do
                "component" => "MermaidDiagram",
                "source" => "flowchart TB\nA[First] --> B[Second]"
              })
+
+    assert prepared.variants != []
 
     for variant <- prepared.variants do
       frame = variant.frame

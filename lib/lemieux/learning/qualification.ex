@@ -325,23 +325,17 @@ defmodule Lemieux.Learning.Qualification do
     clusters = plan["tasks"] |> Enum.map(& &1["cluster"]) |> Enum.uniq() |> length()
     power = Paired.power(clusters, analysis, plan["alpha"] / 2)
 
-    result =
-      Map.merge(analysis, %{
-        "power" => power,
-        "adequately_powered" => power["both_primary_lower_bound"] >= analysis["desired_power"],
-        "primary_estimand" => "fraction_of_independent_streams_completing_all_confirmation_tasks",
-        "secondary_estimand" => "all_episode_task_success_usage_and_latency",
-        "interpretation" => "conditional_on_registered_tasks_models_and_independent_stream_design"
-      })
-
-    if plan["schema_version"] == 4,
-      do:
-        Map.put(
-          result,
-          "interpretation",
-          "legacy_two_comparison_diagnostic_use_research_endpoints"
-        ),
-      else: result
+    Map.merge(analysis, %{
+      "power" => power,
+      "adequately_powered" => power["both_primary_lower_bound"] >= analysis["desired_power"],
+      "primary_estimand" => "fraction_of_independent_streams_completing_all_confirmation_tasks",
+      "secondary_estimand" => "all_episode_task_success_usage_and_latency",
+      "interpretation" =>
+        if(plan["schema_version"] == 4,
+          do: "legacy_two_comparison_diagnostic_use_research_endpoints",
+          else: "conditional_on_registered_tasks_models_and_independent_stream_design"
+        )
+    })
   end
 
   defp analysis_report(_legacy), do: nil
@@ -502,7 +496,6 @@ defmodule Lemieux.Learning.Qualification do
     pairs =
       tasks
       |> Enum.group_by(& &1["cluster"])
-      |> Enum.sort_by(&elem(&1, 0))
       |> Enum.map(fn {_cluster, tasks} ->
         {stream_passed?(tasks, index, plan["repetitions"], control_arm),
          stream_passed?(tasks, index, plan["repetitions"], arm)}
@@ -608,12 +601,9 @@ defmodule Lemieux.Learning.Qualification do
 
   defp registered_analysis?(_legacy), do: true
 
-  defp registered_ablation?(%{"ablation" => ablation, "analysis" => analysis}),
-    do:
-      ablation in ~w(withheld_proposer_experience/v1 cumulative_experience/v1) and
-        is_map(analysis)
+  defp registered_ablation?(%{"ablation" => ablation}),
+    do: ablation in ~w(withheld_proposer_experience/v1 cumulative_experience/v1)
 
-  defp registered_ablation?(%{"ablation" => _invalid}), do: false
   defp registered_ablation?(_ordinary), do: true
 
   defp analysis?(analysis) when is_map(analysis) do

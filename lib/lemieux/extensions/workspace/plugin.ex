@@ -98,29 +98,20 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
          {:ok, name} <- name(root, manifest, opts),
          paths = paths(root, name, opts),
          :ok <- strict_components(manifest, marketplace_entry),
-         {:ok, skill_sources} <-
-           component_sources(manifest, marketplace_entry, "skills", "skills", :additive),
-         {:ok, skill_roots} <- component_paths(root, skill_sources, "skills"),
-         {:ok, command_sources} <-
-           component_sources(manifest, marketplace_entry, "commands", "commands", :replacing),
+         {:ok, skill_roots} <-
+           components(root, manifest, marketplace_entry, "skills", :additive),
          {:ok, command_roots} <-
-           component_paths(root, command_sources, "commands"),
-         {:ok, agent_sources} <-
-           component_sources(manifest, marketplace_entry, "agents", "agents", :additive),
-         {:ok, agent_paths} <- component_paths(root, agent_sources, "agents"),
+           components(root, manifest, marketplace_entry, "commands", :replacing),
+         {:ok, agent_paths} <-
+           components(root, manifest, marketplace_entry, "agents", :additive),
          {:ok, mcp_servers, mcp_diagnostics} <- mcp_servers(paths, manifest, marketplace_entry),
          {:ok, hooks, hook_diagnostics} <- hooks(paths, manifest, marketplace_entry) do
-      {directory_skills, skill_diagnostics} =
-        Skill.discover(skill_roots,
-          namespace: name,
-          source: {:plugin, name},
-          plugin_root: root
-        )
-
-      {command_skills, command_diagnostics} = commands(command_roots, name, root)
+      skill_opts = [namespace: name, source: {:plugin, name}, plugin_root: root]
+      {directory_skills, skill_diagnostics} = Skill.discover(skill_roots, skill_opts)
+      {command_skills, command_diagnostics} = Skill.discover_commands(command_roots, skill_opts)
 
       {root_skills, root_diagnostics} =
-        root_skill(root, name, manifest, marketplace_entry, directory_skills)
+        root_skill(root, skill_opts, manifest, marketplace_entry, directory_skills)
 
       {agents, agent_diagnostics} = agents(agent_paths, name)
 
@@ -257,9 +248,7 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
     end
   end
 
-  # Parse inline `mcpServers` in memory through `Lemieux.MCP.Config` so a
-  # single parser defines what an entry means without writing inline server
-  # configuration to a temporary file.
+  # Keep inline server configuration off disk.
   defp inline_mcp(paths, servers) do
     parsed = Lemieux.MCP.Config.parse(%{"mcpServers" => servers})
     {:ok, Enum.map(parsed, &substitute(&1, paths)), []}
@@ -346,7 +335,10 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
     end
   end
 
-  defp decode_manifest(contents, path) do
+  @doc false
+  @spec decode_manifest(contents :: binary(), path :: Path.t()) ::
+          {:ok, map()} | {:error, String.t()}
+  def decode_manifest(contents, path) do
     case JSON.decode(contents) do
       {:ok, manifest} when is_map(manifest) -> {:ok, manifest}
       {:ok, _other} -> {:error, "#{path} must contain a JSON object"}
@@ -390,68 +382,46 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
 
   defp declared?(manifests, key), do: Enum.any?(manifests, &Map.has_key?(&1, key))
 
-  defp commands(roots, namespace, root),
-    do:
-      Skill.discover_commands(roots,
-        namespace: namespace,
-        source: {:plugin, namespace},
-        plugin_root: root
-      )
-
-  defp root_skill(root, namespace, manifest, marketplace_entry, directory_skills) do
+  defp root_skill(root, skill_opts, manifest, marketplace_entry, directory_skills) do
     path = Path.join(root, "SKILL.md")
     default_skills = Path.join(root, "skills")
 
     if directory_skills == [] and not File.dir?(default_skills) and
          not Map.has_key?(manifest, "skills") and
          not Map.has_key?(marketplace_entry, "skills") and File.regular?(path) do
-      read_many(
-        [path],
-        &Skill.read(&1,
-          namespace: namespace,
-          source: {:plugin, namespace},
-          plugin_root: root
-        )
-      )
+      case Skill.read(path, skill_opts) do
+        {:ok, skill} -> {[skill], skill.diagnostics}
+        {:error, reason} -> {[], [reason]}
+      end
     else
       {[], []}
     end
   end
 
-  defp read_many(paths, reader) do
-    paths
-    |> Enum.reduce({[], []}, fn path, {loaded, diagnostics} ->
-      case reader.(path) do
-        {:ok, skill} -> {[skill | loaded], Enum.reverse(skill.diagnostics, diagnostics)}
-        {:error, reason} -> {loaded, [reason | diagnostics]}
-      end
-    end)
-    |> then(fn {loaded, diagnostics} -> {Enum.reverse(loaded), Enum.reverse(diagnostics)} end)
-  end
-
   defp component_paths(root, sources, key) do
     sources
     |> Enum.uniq()
-    |> Enum.reduce_while({:ok, []}, &add_component_path(&1, &2, root, key))
-    |> case do
-      {:ok, paths} -> {:ok, Enum.reverse(paths)}
-      error -> error
-    end
+    |> Lemieux.Result.traverse(fn source ->
+      case Path.safe_relative(source, root) do
+        {:ok, relative} -> {:ok, Path.join(root, relative)}
+        :error -> {:error, "plugin #{key} path escapes plugin root: #{source}"}
+      end
+    end)
   end
 
-  defp component_sources(manifest, marketplace_entry, key, default, behavior) do
+  defp components(root, manifest, marketplace_entry, key, behavior) do
     with {:ok, manifest_paths} <- optional_declared_paths(manifest, key),
          {:ok, marketplace_paths} <- optional_declared_paths(marketplace_entry, key) do
       strict? = Map.get(marketplace_entry, "strict", true)
 
       sources =
         if strict? do
-          base_sources(manifest_paths, default, behavior) ++ List.wrap(marketplace_paths)
+          base_sources(manifest_paths, key, behavior) ++ List.wrap(marketplace_paths)
         else
-          base_sources(marketplace_paths, default, behavior)
+          base_sources(marketplace_paths, key, behavior)
         end
 
-      {:ok, sources}
+      component_paths(root, sources, key)
     end
   end
 
@@ -476,13 +446,6 @@ defmodule Lemieux.Extensions.Workspace.Plugin do
     do: {:error, "plugin marketplace strict must be true or false"}
 
   defp strict_components(_manifest, _marketplace_entry), do: :ok
-
-  defp add_component_path(source, {:ok, paths}, root, key) do
-    case Path.safe_relative(source, root) do
-      {:ok, relative} -> {:cont, {:ok, [Path.join(root, relative) | paths]}}
-      :error -> {:halt, {:error, "plugin #{key} path escapes plugin root: #{source}"}}
-    end
-  end
 
   defp optional_declared_paths(manifest, key) do
     case Map.fetch(manifest, key) do

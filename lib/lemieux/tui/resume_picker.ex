@@ -104,13 +104,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(%TUI{modal: picker}, panes) do
       area = Takeover.area(panes, @shown + 5)
 
-      body = %{
-        area
-        | x: area.x + 1,
-          y: area.y + 1,
-          width: max(area.width - 2, 0),
-          height: max(area.height - 2, 0)
-      }
+      body = Takeover.inner(area)
 
       shown = max(body.height - 3, 0)
       offset = max((picker.index || 0) - shown + 1, 0)

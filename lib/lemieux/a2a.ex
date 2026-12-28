@@ -61,8 +61,9 @@ defmodule Lemieux.A2A do
     * `:stream` — a pid to send `{:a2a, task_id, event}` to as the answer is
       written. Network clients also return the reconstructed final response.
     * `:timeout` — how long to wait.
-    * `:transport`, `:transports` — which binding, as described in the
-      moduledoc.
+    * `:transport` — use this binding directly, bypassing address matching.
+    * `:transports` — try these bindings in order. The first whose
+      `handles?/1` accepts the address wins. Defaults to `transports/0`.
   """
   @spec ask(address :: address(), message :: String.t() | map(), opts :: keyword()) ::
           {:ok, Lemieux.A2A.Task.t() | map()} | {:error, String.t() | Lemieux.A2A.Error.t()}
@@ -241,11 +242,7 @@ defmodule Lemieux.A2A do
     end
   end
 
-  # The address is the routing decision, and it is made once here rather than
-  # at each call site: the bindings are asked in order, and the first to claim
-  # the address has it. By default that means a node is distribution and a
-  # URL is JSON-RPC; the shapes themselves live in the bindings, so a third
-  # one is one more entry in the list and no clause here.
+  # Each binding owns its address format so adding one needs no new routing clause.
   defp transport(address, opts) do
     case Keyword.fetch(opts, :transport) do
       {:ok, module} when is_atom(module) ->
@@ -270,8 +267,6 @@ defmodule Lemieux.A2A do
     end
   end
 
-  # `handles?/1` is optional, and a binding without it is passed over rather
-  # than asked — it is reachable by name, and nothing else.
   defp handles?(module, address) do
     Code.ensure_loaded?(module) and function_exported?(module, :handles?, 1) and
       module.handles?(address)

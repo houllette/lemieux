@@ -128,7 +128,7 @@ defmodule Lemieux.Feedback.CaseDraft do
         feedback_id: feedback.id,
         fixture_digest: WorkspaceSnapshot.digest(snapshot),
         task: task,
-        manifest_fragment: manifest_fragment(task, id),
+        manifest_fragment: Task.to_map(%{task | cwd: "fixture"}),
         provenance: feedback.provenance,
         record_path: record_path
       }
@@ -214,22 +214,6 @@ defmodule Lemieux.Feedback.CaseDraft do
     }
 
     Task.from_map(task, fixture)
-  end
-
-  defp manifest_fragment(task, id) do
-    %{
-      "id" => id,
-      "prompt" => task.prompt,
-      "cwd" => "fixture",
-      "timeout_ms" => task.timeout_ms,
-      "grader" => %{
-        "command" => task.grader.command,
-        "timeout_ms" => task.grader.timeout_ms,
-        "max_output_bytes" => task.grader.max_output_bytes,
-        "env" => task.grader.env
-      },
-      "metadata" => task.metadata
-    }
   end
 
   defp record(draft, feedback) do

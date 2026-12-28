@@ -5,7 +5,6 @@ defmodule Lemieux.ReflectionTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Reflection
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -67,7 +66,8 @@ defmodule Lemieux.ReflectionTest do
     report = Reflection.gather(entries, max_evidence_bytes: 6000)
     assert report["event_counts"]["user"] == 40
     assert report["coverage"]["omitted_events"] > 0
-    assert report["coverage"]["clipped_events"] > 0
+    clipped = report["coverage"]["clipped_events"]
+    assert is_integer(clipped) and clipped > 0
     assert report["coverage"]["included_events"] + report["coverage"]["omitted_events"] == 40
   end
 
@@ -126,28 +126,17 @@ defmodule Lemieux.ReflectionTest do
     assert report["resources"]["cost_usd"] == nil
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"reflection_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    defaults = [
+      system: "Original task instructions",
+      tools: [Lemieux.Tools.Write],
+      cwd: context.tmp_dir
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          system: "Original task instructions",
-          tools: [Lemieux.Tools.Write],
-          subscriber: self(),
-          cwd: context.tmp_dir
-        ] ++ opts
-      )
+    {session, provider} =
+      LemieuxTest.SessionFixtures.start_session(context, script, defaults ++ opts)
 
     {session, provider, Session.id(session)}
   end
@@ -214,8 +203,7 @@ defmodule Lemieux.ReflectionTest do
     assert :ok = Reflection.reflect(session)
     assert_receive :reflection_started
     assert {:error, :busy} = Reflection.reflect(session)
-    assert :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    LemieuxTest.SessionFixtures.cancel_turn(session, id)
     assert :ok = Session.prompt(session, "continue")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     assert List.last(Scripted.requests(provider)).system == "Original task instructions"

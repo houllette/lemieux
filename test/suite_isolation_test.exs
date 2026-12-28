@@ -56,8 +56,8 @@ defmodule LemieuxTest.SuiteIsolationTest do
       File.write!(Path.join([xdg, "git", "ignore"]), "*.txt\n")
       File.write!(Path.join([xdg, "git", "attributes"]), "*.txt diff=contributor\n")
 
-      repository = Path.join(dir, "repository")
-      File.mkdir_p!(repository)
+      repository = LemieuxTest.Paths.directory!(dir, "repository")
+
       git!(repository, ["init", "--quiet", "--initial-branch=main"])
       File.write!(Path.join(repository, "a.txt"), "a\n")
       contributor = [env: [{"XDG_CONFIG_HOME", xdg}]]

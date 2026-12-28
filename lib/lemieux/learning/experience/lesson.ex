@@ -62,16 +62,18 @@ defmodule Lemieux.Learning.Experience.Lesson do
   @spec new(bundle :: Bundle.t(), artifacts :: map(), attrs :: map()) ::
           {:ok, t()} | {:error, term()}
   def new(%Bundle{} = bundle, artifacts, attrs) when is_map(artifacts) and is_map(attrs) do
+    experience = Bundle.to_map(bundle)
+
     with :ok <- input_size(artifacts, attrs),
-         :ok <- bounded(Bundle.to_map(bundle)),
+         :ok <- bounded(experience),
          true <- Enum.all?(Map.keys(attrs), &(&1 in @attrs)),
          {:ok, prior} <- source_lessons(Map.get(attrs, "source_lessons", []), bundle.scope, 0),
-         {:ok, sources} <- Sources.verify(Bundle.to_map(bundle), artifacts) do
+         {:ok, sources} <- Sources.verify(experience, artifacts) do
       base =
         Map.merge(attrs, %{
           "schema_version" => @version,
           "scope" => bundle.scope,
-          "experience" => Bundle.to_map(bundle),
+          "experience" => experience,
           "artifacts" => Map.new(artifacts, fn {sha, bytes} -> {sha, Base.encode64(bytes)} end),
           "source_case_ids" => Enum.sort(Enum.uniq(sources.cases ++ prior.cases)),
           "source_lessons" => Map.get(attrs, "source_lessons", [])
@@ -236,8 +238,6 @@ defmodule Lemieux.Learning.Experience.Lesson do
     end
   end
 
-  defp timestamps(_map), do: {:error, :invalid_lesson_timestamp}
-
   defp later?(expires, start) do
     case parse_time(expires) do
       {:ok, finish, 0} -> DateTime.compare(finish, start) == :gt
@@ -271,19 +271,10 @@ defmodule Lemieux.Learning.Experience.Lesson do
   end
 
   defp bounded(map) do
-    if json?(map) and byte_size(JSON.encode!(map)) <= @max_bytes,
+    if Lemieux.JSON.valid_value?(map) and byte_size(JSON.encode!(map)) <= @max_bytes,
       do: :ok,
       else: {:error, :lesson_too_large}
   end
-
-  defp json?(%_struct{}), do: false
-
-  defp json?(map) when is_map(map),
-    do: Enum.all?(map, fn {k, v} -> is_binary(k) and String.valid?(k) and json?(v) end)
-
-  defp json?(list) when is_list(list), do: Enum.all?(list, &json?/1)
-  defp json?(value) when is_binary(value), do: String.valid?(value)
-  defp json?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 
   defp ids?(values),
     do: is_list(values) and Enum.all?(values, &nonempty?/1) and Enum.uniq(values) == values

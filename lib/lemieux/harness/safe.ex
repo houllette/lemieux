@@ -11,11 +11,7 @@ defmodule Lemieux.Harness.Safe do
   @spec request_params(params :: map() | keyword()) :: map()
   def request_params(params) when is_list(params), do: params |> Map.new() |> request_params()
 
-  def request_params(params) when is_map(params) do
-    params
-    |> Enum.reject(fn {key, _value} -> unsafe_key?(key) end)
-    |> Map.new(fn {key, value} -> {to_string(key), safe_json(value)} end)
-  end
+  def request_params(params) when is_map(params), do: safe_json(params)
 
   @doc "Returns true when a key names credential or transport configuration."
   @spec unsafe_key?(key :: atom() | String.t()) :: boolean()

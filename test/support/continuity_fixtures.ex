@@ -5,6 +5,8 @@ defmodule LemieuxTest.ContinuityFixtures do
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
   alias Lemieux.{Entry, Harness, Memory, Request, Session, Store}
+  alias Lemieux.Extensions.SourceMemory
+  alias Lemieux.Memory.Episodes
   alias Lemieux.Providers.Scripted
 
   @spec setup_host(map()) :: map()
@@ -92,6 +94,52 @@ defmodule LemieuxTest.ContinuityFixtures do
     summary
   end
 
+  @spec delayed_summary(id :: String.t(), summary :: String.t()) :: Scripted.turn()
+  def delayed_summary(id, summary) do
+    owner = self()
+
+    fn request ->
+      send(owner, {:summarizing, id, self(), input(request)})
+
+      receive do
+        :finish -> Scripted.complete(summary)
+      after
+        :timer.minutes(1) -> Scripted.error(:abandoned)
+      end
+    end
+  end
+
+  @spec begin_second_cut(session :: pid(), original :: String.t()) ::
+          %{session: pid(), worker: pid(), work: Task.t()}
+  def begin_second_cut(session, original) do
+    for prompt <- ~w(one two three), do: say(session, prompt)
+    id = Session.id(session)
+    work = Task.async(fn -> Session.compact(session) end)
+    assert_receive {:summarizing, ^id, worker, prompt}
+    assert prompt =~ original
+    %{session: session, worker: worker, work: work}
+  end
+
+  @spec episode_grant(
+          server :: pid(),
+          scope :: String.t(),
+          epoch :: String.t(),
+          tools :: [String.t()]
+        ) ::
+          Episodes.t()
+  def episode_grant(server, scope, epoch, tools \\ []) do
+    {:ok, grant} =
+      Episodes.new(
+        backend: {Episodes.Local, server},
+        scope: scope,
+        epoch: epoch,
+        tools: tools,
+        authorize: fn _, _ -> :allow end
+      )
+
+    grant
+  end
+
   @spec grant(pid()) :: Memory.t()
   def grant(session) do
     {:ok, grant} = Memory.new(scope: {:session, session})
@@ -119,6 +167,25 @@ defmodule LemieuxTest.ContinuityFixtures do
   @spec input(Request.t()) :: String.t()
   def input(request), do: request |> Request.input() |> JSON.encode!()
 
+  @spec verified(session :: pid()) :: map()
+  def verified(session) do
+    {:ok, receipt} = SourceMemory.receipt(session, "continuity.recall")
+    assert {:ok, verified} = Memory.receipt(session, receipt["request_id"], "continuity.recall")
+    verified
+  end
+
+  @spec assert_withheld_after(
+          session :: pid(),
+          provider :: Lemieux.Provider.t(),
+          prompt :: String.t(),
+          text :: String.t(),
+          outcome :: String.t()
+        ) :: map()
+  def assert_withheld_after(session, provider, prompt, text, outcome) do
+    say(session, prompt)
+    assert_withheld(session, provider, text, outcome)
+  end
+
   # Every refusal produces the same empty injection. Check the decision
   # for the actual dispatch, including when a previous turn had a quote.
   @spec assert_withheld(
@@ -138,4 +205,16 @@ defmodule LemieuxTest.ContinuityFixtures do
 
     receipt
   end
+
+  @spec requests_after(session :: pid(), provider :: Lemieux.Provider.t(), text :: String.t()) ::
+          [Request.t()]
+  def requests_after(session, provider, text) do
+    say(session, text)
+    Scripted.requests(provider)
+  end
+
+  @spec last_request_after(session :: pid(), provider :: Lemieux.Provider.t(), text :: String.t()) ::
+          Request.t()
+  def last_request_after(session, provider, text),
+    do: List.last(requests_after(session, provider, text))
 end

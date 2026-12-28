@@ -13,6 +13,7 @@ defmodule Lemieux.CLI.ConfigureCrashDumpTest do
   use ExUnit.Case, async: false
 
   alias Lemieux.CLI
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
   @moduletag capture_log: false
@@ -28,12 +29,7 @@ defmodule Lemieux.CLI.ConfigureCrashDumpTest do
         else: System.delete_env("ERL_CRASH_DUMP")
 
       Logger.configure(level: level)
-      for handler <- [:lmx_file, :lmx_stderr], do: :logger.remove_handler(handler)
-
-      for %{id: id} = config <- handlers do
-        _ = :logger.remove_handler(id)
-        :ok = :logger.add_handler(id, config.module, config)
-      end
+      LemieuxTest.GlobalState.restore_handlers(handlers)
     end)
 
     System.delete_env("ERL_CRASH_DUMP")
@@ -130,10 +126,8 @@ defmodule Lemieux.CLI.ConfigureCrashDumpTest do
   test "a source command's crash dump lands in ~/.lmx/crash, not where it ran",
        %{tmp_dir: dir} do
     elixir = System.find_executable("elixir") || flunk("no elixir executable on the path")
-    home = Path.join(dir, "home")
-    project = Path.join(dir, "project")
-    File.mkdir_p!(home)
-    File.mkdir_p!(project)
+    home = Paths.directory!(dir, "home")
+    project = Paths.directory!(dir, "project")
 
     {output, _status} =
       System.cmd(elixir, ["-e", @script],

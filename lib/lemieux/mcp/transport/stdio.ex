@@ -359,10 +359,8 @@ defmodule Lemieux.MCP.Transport.Stdio do
   defp acknowledge(%{managed: %ManagedStdio{} = process}), do: ManagedStdio.ack(process)
   defp acknowledge(_native), do: :ok
 
-  defp write_limit(state, kind) do
-    {:closed, reason, state} = limit(state, kind)
-    {:error, reason, state}
-  end
+  defp write_limit(state, kind), do: closed_reply(limit(state, kind))
+  defp closed_reply({:closed, reason, state}), do: {:error, reason, state}
 
   defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
 
@@ -402,26 +400,20 @@ defmodule Lemieux.MCP.Transport.Stdio do
           {:closed, reason, state} -> {:error, reason, state}
         end
 
-      {^port, :eof} ->
-        {:closed, reason, state} = handle_message(state, {port, :eof})
-        {:error, reason, state}
+      {^port, :eof} = event ->
+        closed_reply(handle_message(state, event))
 
-      {^port, {:exit_status, status}} ->
-        StdioLifecycle.emit(state.observer, port, :wrapper_exit, status)
-        close(state)
-        {:error, "the MCP server #{state.command} exited with status #{status}", state}
+      {^port, {:exit_status, _}} = event ->
+        closed_reply(handle_message(state, event))
 
-      {:EXIT, ^port, reason} ->
-        close(state)
-        {:error, "the MCP server #{state.command} stopped: #{inspect(reason)}", state}
+      {:EXIT, ^port, _} = event ->
+        closed_reply(handle_message(state, event))
     after
       remaining ->
         {:error, "the MCP server #{state.command} did not answer in time", state}
     end
   end
 
-  # Takes one decodable message out of the buffer, skipping anything that is
-  # not JSON.
   defp take_message(state) do
     case :binary.match(state.buffer, "\n") do
       :nomatch ->
@@ -464,8 +456,6 @@ defmodule Lemieux.MCP.Transport.Stdio do
     state.close.()
 
     :ok
-  rescue
-    _error -> :ok
   catch
     _kind, _reason -> :ok
   end

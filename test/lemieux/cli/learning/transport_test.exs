@@ -191,7 +191,6 @@ defmodule Lemieux.CLI.Learning.TransportTest do
       }
     ]
 
-    Enum.map_join(chunks, "", &("data: " <> JSON.encode!(&1) <> "\n\n")) <>
-      "data: [DONE]\n\n"
+    HTTPFixture.openai_sse(chunks)
   end
 end

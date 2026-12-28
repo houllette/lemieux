@@ -59,12 +59,8 @@ defmodule Lemieux.Environment.Credentials do
   """
   @type policy :: :inherit | {:scrub, allow :: [String.t()]}
 
-  # Substrings, matched against the upcased name. KEY catches API_KEY,
-  # ACCESS_KEY_ID and PRIVATE_KEY; TOKEN catches GH_TOKEN and
-  # *_SESSION_TOKEN; SECRET catches CLIENT_SECRET and AWS_SECRET_ACCESS_KEY;
-  # PASSWORD and PASSWD catch DB_PASSWORD, PGPASSWORD and MYSQL_PASSWD, the
-  # names database clients read a password from. Neither is a substring of
-  # the other, so both are listed.
+  # Neither PASSWORD nor PASSWD contains the other. Database clients use
+  # both forms, for example PGPASSWORD and MYSQL_PASSWD.
   @markers ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD"]
 
   @doc """
@@ -139,16 +135,7 @@ defmodule Lemieux.Environment.Credentials do
 
   defp matches?(name, pattern) do
     if String.contains?(pattern, "*"),
-      do: Regex.match?(glob(pattern), name),
+      do: Regex.match?(Lemieux.Wildcard.compile(pattern), name),
       else: false
-  end
-
-  defp glob(pattern) do
-    source =
-      pattern
-      |> String.split("*")
-      |> Enum.map_join(".*", &Regex.escape/1)
-
-    Regex.compile!("\\A" <> source <> "\\z")
   end
 end

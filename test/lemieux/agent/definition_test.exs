@@ -69,8 +69,7 @@ defmodule Lemieux.Agent.DefinitionTest do
     File.mkdir!(schema)
     assert {:error, {^schema, :not_regular_file}} = Definition.load(ctx.dir)
 
-    path = Path.join(ctx.dir, "profile.json")
-    File.write!(path, "{}")
+    path = LemieuxTest.Paths.file!(ctx.dir, "profile.json", "{}")
     assert {:error, {^path, :invalid_session_profile}} = Definition.load(ctx.dir)
   end
 
@@ -287,7 +286,7 @@ defmodule Lemieux.Agent.DefinitionTest do
   end
 
   test "the request allowance is the lower of the profile and host budgets", ctx do
-    for {profile_limit, host_limit} <- [{2, 1}, {1, 2}] do
+    for {profile_limit, host_limit, allowed} <- [{2, 1, 1}, {1, 2, 1}, {2, 3, 2}] do
       profile =
         ctx.profile
         |> Map.put("tools", ["read"])
@@ -304,10 +303,14 @@ defmodule Lemieux.Agent.DefinitionTest do
 
       host = Keyword.merge(ctx.host, provider: provider, max_requests: host_limit)
 
-      assert {:error, %{structured_result: %{"reason" => "incomplete_turn"}}} =
-               Definition.run(definition, "check", host)
+      result = Definition.run(definition, "check", host)
 
-      assert length(Scripted.requests(provider)) == 1
+      case allowed do
+        1 -> assert {:error, %{structured_result: %{"reason" => "incomplete_turn"}}} = result
+        2 -> assert {:ok, %{structured_result: %{"value" => %{"ok" => true}}}} = result
+      end
+
+      assert length(Scripted.requests(provider)) == allowed
     end
   end
 
@@ -328,7 +331,7 @@ defmodule Lemieux.Agent.DefinitionTest do
     assert Lemieux.sessions(__MODULE__) == []
   end
 
-  test "caller loss stops its session and the in-flight provider work", ctx do
+  defp held_run(ctx) do
     parent = self()
 
     provider =
@@ -341,10 +344,11 @@ defmodule Lemieux.Agent.DefinitionTest do
 
     assert {:ok, definition} = Definition.load(ctx.dir)
 
-    caller =
-      spawn(fn ->
-        Definition.run(definition, "slow", Keyword.put(ctx.host, :provider, provider))
-      end)
+    fn -> Definition.run(definition, "slow", Keyword.put(ctx.host, :provider, provider)) end
+  end
+
+  test "caller loss stops its session and the in-flight provider work", ctx do
+    caller = spawn(held_run(ctx))
 
     assert_receive {:provider, worker}
     [{_id, session}] = Lemieux.sessions(__MODULE__)
@@ -356,24 +360,8 @@ defmodule Lemieux.Agent.DefinitionTest do
   end
 
   test "a host shutdown during a turn returns its session ID", ctx do
-    parent = self()
-
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(parent, :working)
-          Scripted.delayed(:timer.minutes(1), Scripted.complete(~s({"ok":true})))
-        end
-      ])
-
-    assert {:ok, definition} = Definition.load(ctx.dir)
-
-    task =
-      Task.async(fn ->
-        Definition.run(definition, "slow", Keyword.put(ctx.host, :provider, provider))
-      end)
-
-    assert_receive :working
+    task = Task.async(held_run(ctx))
+    assert_receive {:provider, _worker}
     [{id, _session}] = Lemieux.sessions(__MODULE__)
     stop_supervised!(Lemieux.Supervisor)
     assert {:error, %{session_id: ^id, reason: {:session_down, :shutdown}}} = Task.await(task)

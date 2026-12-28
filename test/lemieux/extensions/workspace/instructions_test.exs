@@ -1,16 +1,11 @@
 defmodule Lemieux.Extensions.Workspace.InstructionsTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Discovery
 
   @moduletag :tmp_dir
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 
   defp repo(tmp_dir) do
     File.mkdir_p!(Path.join(tmp_dir, ".git"))

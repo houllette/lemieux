@@ -41,20 +41,10 @@ defmodule Lemieux.Harness.Validation do
   def description!(description, module) do
     # Encoder exceptions can contain private values. Check the data shape
     # before encoding and report only the author and field.
-    if json?(description) do
+    if Lemieux.JSON.valid_value?(description) do
       description
     else
       raise ArgumentError, "#{inspect(module)}.describe/1 must return JSON-compatible provenance"
     end
   end
-
-  defp json?(%_{}), do: false
-
-  defp json?(value) when is_map(value),
-    do:
-      Enum.all?(value, fn {key, item} -> is_binary(key) and String.valid?(key) and json?(item) end)
-
-  defp json?(value) when is_list(value), do: Enum.all?(value, &json?/1)
-  defp json?(value) when is_binary(value), do: String.valid?(value)
-  defp json?(value), do: is_number(value) or is_boolean(value) or is_nil(value)
 end

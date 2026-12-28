@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.HarnessTest do
   alias Lemieux.Learning.Experience.Lesson
   alias Lemieux.TestSupport.HarnessLearningFixtures
   alias LemieuxTest.LessonFixtures
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -15,8 +16,7 @@ defmodule Lemieux.CLI.HarnessTest do
     tmp_dir: dir
   } do
     lesson = LessonFixtures.lesson()
-    path = Path.join(dir, "lesson.json")
-    File.write!(path, Lesson.encode!(lesson))
+    path = Paths.file!(dir, "lesson.json", Lesson.encode!(lesson))
 
     assert capture_io(fn -> assert :ok = CLI.run(["harness", "verify", "lesson", path]) end) ==
              "verified lesson #{path}\n"
@@ -37,9 +37,8 @@ defmodule Lemieux.CLI.HarnessTest do
 
   test "verifies a golden contract and rejects a tampered one", %{tmp_dir: tmp_dir} do
     snapshot = HarnessLearningFixtures.contracts()["harness_snapshot"]
-    valid = Path.join(tmp_dir, "snapshot.json")
     tampered = Path.join(tmp_dir, "tampered.json")
-    File.write!(valid, JSON.encode!(snapshot))
+    valid = Paths.file!(tmp_dir, "snapshot.json", JSON.encode!(snapshot))
     File.write!(tampered, snapshot |> Map.put("model", "tampered:model") |> JSON.encode!())
 
     assert capture_io(fn -> assert :ok = CLI.run(["harness", "verify", "snapshot", valid]) end) ==
@@ -56,24 +55,15 @@ defmodule Lemieux.CLI.HarnessTest do
 
   test "materializes a supplied bundle using local id-addressed artifacts", %{tmp_dir: tmp_dir} do
     bundle = HarnessLearningFixtures.contracts()["experience_bundle"]
-    bundle_path = Path.join(tmp_dir, "bundle.json")
-    artifact_dir = Path.join(tmp_dir, "artifacts")
-    destination = Path.join(tmp_dir, "discovery")
-    File.mkdir_p!(artifact_dir)
+    {bundle_path, artifact_dir, destination, argv} = materialize_args(tmp_dir)
     File.write!(bundle_path, JSON.encode!(bundle))
     File.write!(Path.join(artifact_dir, "artifact-fixture"), "fixture bytes")
-    on_exit(fn -> make_tree_writable(destination) end)
+    on_exit(fn -> HarnessLearningFixtures.make_tree_writable(destination) end)
 
     output =
       capture_io(fn ->
         assert :ok =
-                 CLI.run([
-                   "harness",
-                   "materialize",
-                   bundle_path,
-                   artifact_dir,
-                   destination
-                 ])
+                 CLI.run(argv)
       end)
 
     assert output == destination <> "\n"
@@ -107,35 +97,25 @@ defmodule Lemieux.CLI.HarnessTest do
              |> put_in(["artifacts", Access.at(0), "reference"], escaped_reference)
              |> Bundle.new()
 
-    bundle_path = Path.join(tmp_dir, "bundle.json")
-    artifact_dir = Path.join(tmp_dir, "artifacts")
-    destination = Path.join(tmp_dir, "discovery")
-    File.mkdir_p!(artifact_dir)
+    {bundle_path, _artifact_dir, destination, argv} = materialize_args(tmp_dir)
     File.write!(bundle_path, Bundle.encode!(bundle))
     File.write!(Path.join(tmp_dir, "outside"), "fixture bytes")
 
     stderr =
       capture_io(:stderr, fn ->
         assert {:error, 1} =
-                 CLI.run([
-                   "harness",
-                   "materialize",
-                   bundle_path,
-                   artifact_dir,
-                   destination
-                 ])
+                 CLI.run(argv)
       end)
 
     assert stderr =~ "could not materialize bundle"
     refute File.exists?(destination)
   end
 
-  defp make_tree_writable(root) do
-    root
-    |> Path.join("**/*")
-    |> Path.wildcard(match_dot: true)
-    |> then(&[root | &1])
-    |> Enum.filter(&File.dir?/1)
-    |> Enum.each(&File.chmod(&1, 0o755))
+  defp materialize_args(tmp_dir) do
+    bundle_path = Path.join(tmp_dir, "bundle.json")
+    artifact_dir = Paths.directory!(tmp_dir, "artifacts")
+    destination = Path.join(tmp_dir, "discovery")
+    argv = ["harness", "materialize", bundle_path, artifact_dir, destination]
+    {bundle_path, artifact_dir, destination, argv}
   end
 end

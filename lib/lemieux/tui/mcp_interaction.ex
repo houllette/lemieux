@@ -1,4 +1,3 @@
-# The MCP modal owns its keyboard flow and asynchronous server changes.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.MCPInteraction do
     @moduledoc "Handles the MCP manager and add-server form for a TUI state."
@@ -32,13 +31,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), map(), map()) :: tuple()
-    def key(
-          %ExRatatui.Event.Key{code: "esc"},
-          %{tools: %{mcp_flow: %{busy?: true}}} = state,
-          _ctx
-        ),
-        do: {:noreply, state}
-
     def key(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state, _ctx),
       do: {:noreply, state}
 
@@ -47,39 +39,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def key(event, %{tools: %{mcp_flow: %{mode: mode}}} = state, _ctx)
         when mode in [:tools, :tool], do: inspect_key(event, state)
-
-    def key(%ExRatatui.Event.Key{code: "enter"}, state, _ctx) do
-      case Enum.at(state.tools.mcp_flow.statuses, state.tools.mcp_flow.selected) do
-        nil ->
-          {:noreply, state}
-
-        server ->
-          app = self()
-          session = state.session
-
-          Task.start(fn ->
-            result =
-              try do
-                session |> Session.inspect_mcp(server.name) |> prepare_inspection()
-              catch
-                :exit, _reason -> {:error, :session_unavailable}
-              end
-
-            send(app, {:mcp_inspection, session, server.name, result})
-          end)
-
-          flow =
-            Map.merge(state.tools.mcp_flow, %{
-              mode: :tools,
-              inspection: nil,
-              inspection_name: server.name,
-              tool_selected: 0,
-              detail_scroll: 0
-            })
-
-          {:noreply, put_in(state.tools.mcp_flow, flow)}
-      end
-    end
 
     def key(%ExRatatui.Event.Key{code: "esc"}, state, ctx),
       do: ctx.continue.(put_in(state.tools.mcp_flow, nil))
@@ -116,70 +75,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, put_in(state.tools.mcp_flow, flow)}
     end
 
-    def key(%ExRatatui.Event.Key{code: "D"}, state, ctx), do: mcp_delete_key(state, ctx)
+    def key(%ExRatatui.Event.Key{code: code} = event, state, ctx)
+        when code in ["enter", "d", "D", "r", "o"] do
+      flow = state.tools.mcp_flow
 
-    def key(%ExRatatui.Event.Key{code: "d", modifiers: ["shift"]}, state, ctx),
-      do: mcp_delete_key(state, ctx)
-
-    def key(%ExRatatui.Event.Key{code: "d"}, state, ctx) do
-      case Enum.at(state.tools.mcp_flow.statuses, state.tools.mcp_flow.selected) do
-        nil ->
-          {:noreply, state}
-
-        %{name: name} when state.tools.mcp_flow.confirm_remove == name ->
-          mcp_change(
-            state,
-            {:mcp_remove, name},
-            fn ->
-              Session.remove_mcp_server(state.session, name)
-            end,
-            ctx
-          )
-
-        server ->
-          flow =
-            state.tools.mcp_flow
-            |> Map.put(:confirm_remove, server.name)
-            |> Map.put(:confirm_delete, nil)
-            |> Map.put(:notice, "Press d again to remove #{server.name} from this session.")
-
-          {:noreply, put_in(state.tools.mcp_flow, flow)}
-      end
-    end
-
-    def key(%ExRatatui.Event.Key{code: "r"}, state, ctx) do
-      case Enum.at(state.tools.mcp_flow.statuses, state.tools.mcp_flow.selected) do
-        nil ->
-          {:noreply, state}
-
-        server ->
-          mcp_change(
-            state,
-            {:mcp_reconnect, server.name},
-            fn ->
-              Session.reconnect_mcp(state.session, server.name)
-            end,
-            ctx
-          )
-      end
-    end
-
-    def key(%ExRatatui.Event.Key{code: "o"}, state, ctx) do
-      case Enum.at(state.tools.mcp_flow.statuses, state.tools.mcp_flow.selected) do
-        nil ->
-          {:noreply, state}
-
-        server ->
-          enabled? = Map.get(server, :enabled?, true)
-
-          mcp_change(
-            state,
-            {:mcp_toggle, server.name, not enabled?},
-            fn ->
-              Session.set_mcp_enabled(state.session, server.name, not enabled?)
-            end,
-            ctx
-          )
+      case Enum.at(flow.statuses, flow.selected) do
+        nil -> {:noreply, state}
+        server -> server_key(event, server, state, ctx)
       end
     end
 
@@ -269,38 +171,97 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp prepare_inspection(error), do: error
 
-    defp mcp_delete_key(state, ctx) do
-      case Enum.at(state.tools.mcp_flow.statuses, state.tools.mcp_flow.selected) do
-        nil ->
-          {:noreply, state}
+    defp server_key(%{code: "enter"}, server, state, _ctx) do
+      app = self()
+      session = state.session
 
-        %{name: name} when state.tools.mcp_flow.confirm_delete == name ->
-          path = mcp_config_path(state)
+      Task.start(fn ->
+        result =
+          try do
+            session |> Session.inspect_mcp(server.name) |> prepare_inspection()
+          catch
+            :exit, _reason -> {:error, :session_unavailable}
+          end
 
-          mcp_change(
-            state,
-            {:mcp_delete, path, name},
-            fn ->
-              mcp_delete(state.session, path, name)
-            end,
-            ctx
-          )
+        send(app, {:mcp_inspection, session, server.name, result})
+      end)
 
-        server ->
-          path = mcp_config_path(state)
+      flow =
+        Map.merge(state.tools.mcp_flow, %{
+          mode: :tools,
+          inspection: nil,
+          inspection_name: server.name,
+          tool_selected: 0,
+          detail_scroll: 0
+        })
 
-          flow =
-            state.tools.mcp_flow
-            |> Map.put(:confirm_delete, server.name)
-            |> Map.put(:confirm_remove, nil)
-            |> Map.put(:notice, "Press Shift+D again to delete #{server.name} from #{path}.")
+      {:noreply, put_in(state.tools.mcp_flow, flow)}
+    end
 
-          {:noreply, put_in(state.tools.mcp_flow, flow)}
+    defp server_key(%{code: "d", modifiers: ["shift"]}, server, state, ctx),
+      do: server_key(%{code: "D"}, server, state, ctx)
+
+    defp server_key(%{code: "D"}, %{name: name}, state, ctx) do
+      path = mcp_config_path(state)
+
+      if state.tools.mcp_flow.confirm_delete == name do
+        mcp_change(
+          state,
+          {:mcp_delete, path, name},
+          fn -> mcp_delete(state.session, path, name) end,
+          ctx
+        )
+      else
+        flow =
+          state.tools.mcp_flow
+          |> Map.put(:confirm_delete, name)
+          |> Map.put(:confirm_remove, nil)
+          |> Map.put(:notice, "Press Shift+D again to delete #{name} from #{path}.")
+
+        {:noreply, put_in(state.tools.mcp_flow, flow)}
       end
     end
 
+    defp server_key(%{code: "d"}, %{name: name}, state, ctx) do
+      if state.tools.mcp_flow.confirm_remove == name do
+        mcp_change(
+          state,
+          {:mcp_remove, name},
+          fn -> Session.remove_mcp_server(state.session, name) end,
+          ctx
+        )
+      else
+        flow =
+          state.tools.mcp_flow
+          |> Map.put(:confirm_remove, name)
+          |> Map.put(:confirm_delete, nil)
+          |> Map.put(:notice, "Press d again to remove #{name} from this session.")
+
+        {:noreply, put_in(state.tools.mcp_flow, flow)}
+      end
+    end
+
+    defp server_key(%{code: "r"}, %{name: name}, state, ctx) do
+      mcp_change(
+        state,
+        {:mcp_reconnect, name},
+        fn -> Session.reconnect_mcp(state.session, name) end,
+        ctx
+      )
+    end
+
+    defp server_key(%{code: "o"}, server, state, ctx) do
+      enabled? = not Map.get(server, :enabled?, true)
+
+      mcp_change(
+        state,
+        {:mcp_toggle, server.name, enabled?},
+        fn -> Session.set_mcp_enabled(state.session, server.name, enabled?) end,
+        ctx
+      )
+    end
+
     defp mcp_add_key(%ExRatatui.Event.Key{code: "esc"}, state, _ctx) do
-      :ok = Editor.replace(state.input, "")
       :ok = Editor.replace(state.input, Map.get(state.tools.mcp_flow, :saved_draft, ""))
       {:noreply, put_in(state.tools.mcp_flow.mode, :list)}
     end

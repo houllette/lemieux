@@ -264,7 +264,6 @@ defmodule Standing.EpisodeCompare do
     reserved = Map.new(report.reserved, fn {key, n} -> {key, n - before.reserved[key]} end)
 
     stats = %{
-      samples: events,
       reasons: reasons,
       reserved: reserved,
       cache_bytes: report.cache_bytes,
@@ -276,11 +275,9 @@ defmodule Standing.EpisodeCompare do
       unknown_tokens: delta.(:unknown_tokens)
     }
 
-    stats
-    |> Map.delete(:samples)
-    |> Map.merge(%{
-      queue_us: percentiles(stats.samples, :lag_us),
-      completion_us: percentiles(stats.samples, :elapsed_us),
+    Map.merge(stats, %{
+      queue_us: percentiles(events, :lag_us),
+      completion_us: percentiles(events, :elapsed_us),
       ranked_questions: Enum.count(rows, & &1[:ranked]),
       cost_usd: if(stats.unknown_costs == 0, do: stats.spent_micros / 1_000_000)
     })

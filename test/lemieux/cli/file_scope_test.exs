@@ -5,7 +5,6 @@ defmodule Lemieux.CLI.FileScopeTest do
   alias Lemieux.Environment
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.{Glob, Grep, Read, Write}
 
   @moduletag :tmp_dir
@@ -18,9 +17,11 @@ defmodule Lemieux.CLI.FileScopeTest do
     File.write!(Path.join(other, "sample.txt"), "sibling needle")
     File.write!(Path.join(cwd, "sample.txt"), "local")
     File.write!(Path.join(dir, "private"), "outside")
-    runtime = :"file_scope_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    opts = [supervisor: runtime, cwd: cwd, store: JSONL.new(Path.join(dir, "sessions"))]
+
+    %{runtime: runtime, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(dir, "sessions"))
+
+    opts = [supervisor: runtime, cwd: cwd, store: store]
     %{cwd: cwd, root: root, other: other, opts: opts}
   end
 

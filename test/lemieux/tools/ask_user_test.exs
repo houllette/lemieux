@@ -2,20 +2,14 @@ defmodule Lemieux.Tools.AskUserTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Request
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
   alias Lemieux.Tools.AskUser
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_ask_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp ask_call(question, arguments),
     do: %{
@@ -30,27 +24,15 @@ defmodule Lemieux.Tools.AskUserTest do
         "options" => [%{"label" => "Postgres"}, %{"label" => "SQLite"}]
       })
 
-    provider =
-      Scripted.new([
-        [{:tool_call, ask_call(question, arguments)}, {:done, :tool_calls}],
-        [{:text_delta, "thanks"}, {:done, :stop}]
-      ])
+    script = [
+      [{:tool_call, ask_call(question, arguments)}, {:done, :tool_calls}],
+      [{:text_delta, "thanks"}, {:done, :stop}]
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [AskUser]
-        ]
-        |> Keyword.merge(opts)
-      )
+    {session, provider} =
+      SessionFixtures.start_session(context, script, Keyword.put_new(opts, :tools, [AskUser]))
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, "do the thing")
+    id = SessionFixtures.begin_turn(session, "do the thing")
 
     {session, provider, id}
   end
@@ -64,7 +46,6 @@ defmodule Lemieux.Tools.AskUserTest do
 
     test "describes itself well enough to be called" do
       assert AskUser.name() == "ask_user"
-      assert is_binary(AskUser.description())
       assert AskUser.description() =~ "ids help interpret answers"
       assert AskUser.description() =~ "Never include Other"
 
@@ -120,6 +101,7 @@ defmodule Lemieux.Tools.AskUserTest do
       assert question.ask_user
 
       assert [pending] = Session.snapshot(session).pending
+      assert pending.kind == :question
       assert pending.payload == question
     end
 
@@ -160,8 +142,7 @@ defmodule Lemieux.Tools.AskUserTest do
       assert :ok = Session.answer(session, "q1", "postgres, please")
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "postgres, please"
       refute payload["error"]
     end
@@ -182,14 +163,6 @@ defmodule Lemieux.Tools.AskUserTest do
       assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
-    test "a parked question is visible in a snapshot", context do
-      {session, _provider, id} = start_asking(context, "which database?")
-      assert_receive {:lemieux, ^id, {:question, _question}}
-
-      assert [pending] = Session.snapshot(session).pending
-      assert pending.kind == :question
-    end
-
     # Otherwise an unattended session hangs on a question nobody will ever see.
     test "an unanswered question times out, and the model is told to carry on",
          context do
@@ -197,10 +170,9 @@ defmodule Lemieux.Tools.AskUserTest do
 
       # The timeout is thirty milliseconds; the wait is for the loop to notice
       # it, write the denial and finish under a full suite's load.
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] =~ "nobody answered"
       assert payload["error"]
     end
@@ -210,34 +182,27 @@ defmodule Lemieux.Tools.AskUserTest do
       assert_receive {:lemieux, ^id, {:question, _question}}
 
       assert {:error, :unknown_call} = Session.answer(session, "nope", "hello")
+      assert [%{call_id: "q1", kind: :question}] = Session.snapshot(session).pending
+      assert :ok = Session.answer(session, "q1", "postgres")
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
     end
 
     test "a question with no text is an error rather than an empty prompt", context do
-      provider =
-        Scripted.new([
-          [
-            {:tool_call, %{id: "q1", name: "ask_user", arguments: %{}}},
-            {:done, :tool_calls}
-          ],
-          [{:text_delta, "ok"}, {:done, :stop}]
-        ])
+      script = [
+        [
+          {:tool_call, %{id: "q1", name: "ask_user", arguments: %{}}},
+          {:done, :tool_calls}
+        ],
+        [{:text_delta, "ok"}, {:done, :stop}]
+      ]
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [AskUser]
-        )
+      {session, provider} = SessionFixtures.start_session(context, script, tools: [AskUser])
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "go")
+      id = SessionFixtures.begin_turn(session, "go")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["error"]
     end
 
@@ -267,10 +232,9 @@ defmodule Lemieux.Tools.AskUserTest do
 
       :ok = Session.answer(session, "q1", %{"answers" => [%{"number" => "2.5"}]})
       assert_receive {:lemieux, ^id, {:finished, :stop}}
-      [_, request] = Scripted.requests(provider)
-      result = Enum.find(request.entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
 
-      assert result.payload["structured_content"]["answers"] == [
+      assert payload["structured_content"]["answers"] == [
                %{
                  "question_id" => "answer",
                  "status" => "answered",

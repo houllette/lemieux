@@ -8,45 +8,18 @@ Code.require_file("confirmation_cases.exs", __DIR__)
 alias Lemieux.Learning.Extension.ModelSearch
 alias Lemieux.Extension.Profile
 alias Lemieux.Contract
+alias LemieuxBuilderBench.Campaign
 alias LemieuxBuilderBench.ConfirmationCases
 
 model = System.fetch_env!("LMX_MODEL")
 repository = System.fetch_env!("LEMIEUX_EXTENSION_BASE")
 root = Path.expand(System.get_env("BUILDER_CONFIRMATION_DIR", "tmp/builder-confirmation"))
-# Reopening verifies the original snapshot. Use a new directory for new inputs.
 :ok = File.mkdir_p(root)
 inputs = Path.join(root, "inputs")
 ids = ConfirmationCases.prepare(inputs, repository)
 grader = Path.join(__DIR__, "confirmation_grade.exs")
 
-tasks =
-  Enum.map(ids, fn id ->
-    %{
-      "id" => id,
-      "prompt" => "Read brief.txt and carry out its instructions.",
-      "cwd" => Path.join(inputs, id),
-      "timeout_ms" => 180_000,
-      "metadata" => %{
-        "cluster_id" => ConfirmationCases.cluster(id),
-        "exposure" => "development"
-      },
-      "grader" => %{
-        "command" => [
-          "elixir",
-          "--erl",
-          "+S 2:2",
-          grader,
-          "{cwd}",
-          "{task_id}",
-          inputs,
-          repository
-        ]
-      }
-    }
-  end)
-
-suite = Path.join(root, "suite.json")
-File.write!(suite, JSON.encode!(%{"version" => 1, "tasks" => tasks}))
+suite = Campaign.write_suite(root, ids, &ConfirmationCases.cluster/1, grader, [repository])
 
 # The control is the archived original: default-profile.json from the
 # 2026-09-14 tuning evidence, byte for byte. The candidate is the recipe the
@@ -90,26 +63,5 @@ end
 true = frozen["inputs"]["receipt_sha256"] == receipt["sha256"]
 true = frozen["case_ids"] == ids
 
-agents =
-  Enum.map([{"control", control}, {"candidate", candidate}], fn {name, profile} ->
-    {name, Lemieux.Learning.Builder,
-     fn ->
-       {:ok, opts, _} = Profile.configure(profile, provider: provider)
-       opts
-     end}
-  end)
-
-[
-  suite: suite,
-  workbench_dir: Path.join(root, "workbench"),
-  execution: :live,
-  search_provider: provider,
-  agents: agents,
-  benchmark_options: [
-    repetitions: 2,
-    max_concurrency: 2,
-    usage_mode: :quota,
-    max_attempts: 32,
-    max_requests_per_attempt: 12
-  ]
-]
+profiles = [{"control", control}, {"candidate", candidate}]
+Campaign.config(root, suite, provider, profiles, 32)

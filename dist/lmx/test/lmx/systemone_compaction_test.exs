@@ -125,8 +125,7 @@ defmodule Lmx.SystemOneCompactionTest do
     assert %{"options" => %{"provider" => "ixway"}} =
              Enum.find(prepared.harness.applied, &(&1["module"] == "LemieuxSystemOneCompaction"))
 
-    # The step's hook is one of the request-preparation hooks; the plan tool
-    # and MCP discovery add their own beside it.
+    # Other extensions also prepare requests, so count only the compaction hook.
     hooks = Keyword.get_values(prepared.harness.hooks, :prepare_next_turn)
     assert Enum.count(hooks, &(inspect(&1) =~ "LemieuxSystemOneCompaction")) == 1
     refute inspect(prepared.harness.applied) =~ "private-test-gateway-key"

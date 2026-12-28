@@ -108,15 +108,7 @@ defmodule Lemieux.Extensions.Capture.Signals do
         }
 
       {false, [_a, _b | _] = errors} ->
-        signal =
-          signal(
-            "tool_recovery",
-            hd(errors)["prompt"],
-            Enum.map(Enum.reverse(errors), & &1["id"]) ++ [id],
-            nil,
-            []
-          )
-
+        signal = tool_signal("tool_recovery", errors, [id])
         %{state | errors: Map.delete(state.errors, key), completed: [signal | state.completed]}
 
       {false, _errors} ->
@@ -131,15 +123,12 @@ defmodule Lemieux.Extensions.Capture.Signals do
     errors
     |> Map.values()
     |> Enum.filter(&(length(&1) >= 2))
-    |> Enum.map(fn errors ->
-      signal(
-        "repeated_tool_failure",
-        hd(errors)["prompt"],
-        Enum.map(Enum.reverse(errors), & &1["id"]),
-        nil,
-        []
-      )
-    end)
+    |> Enum.map(&tool_signal("repeated_tool_failure", &1, []))
+  end
+
+  defp tool_signal(kind, errors, tail_ids) do
+    ids = Enum.map(Enum.reverse(errors), & &1["id"]) ++ tail_ids
+    signal(kind, hd(errors)["prompt"], ids, nil, [])
   end
 
   defp signal(kind, prompt, ids, command, observations),

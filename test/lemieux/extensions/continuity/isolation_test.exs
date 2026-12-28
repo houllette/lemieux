@@ -3,7 +3,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
 
   import LemieuxTest.ContinuityFixtures
 
-  alias Lemieux.{Entry, Memory, Session, Store}
+  alias Lemieux.{Entry, Memory, Store}
   alias Lemieux.Extensions.Continuity
   alias Lemieux.Extensions.SourceMemory.{Capture, Index}
   alias Lemieux.Providers.Scripted
@@ -41,8 +41,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     for id <- [c.id, c.other_id, "editor"], do: assert({:ok, _} = Capture.recover(capture, id))
     assert {:error, :not_found} = Index.lookup(index, c.scope, [c.key], nil)
     {left, provider} = open(c, answers(5), [resume: c.id] ++ opts)
-    say(left, c.task)
-    [missing] = Scripted.requests(provider)
+    [missing] = requests_after(left, provider, c.task)
 
     assert {:ok, %{"outcome" => "not_found", "added_bytes" => 0, "sources" => []}} =
              Memory.receipt(left, missing.context.request_id, "continuity.recall")
@@ -55,8 +54,7 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
     end
 
     {right, provider} = open(c, answers(1), [resume: c.other_id] ++ opts)
-    say(right, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(right, provider, c.task)
     assert [quote] = injected(request)
     assert quote =~ c.original and quote =~ b.source.id
     refute quote =~ a.source.id or quote =~ change.id or quote =~ "quartz"
@@ -99,26 +97,13 @@ defmodule Lemieux.Extensions.Continuity.IsolationTest do
   end
 
   defp summarizing(c, id, opts) do
-    owner = self()
+    script =
+      answers(4) ++
+        [Scripted.complete(c.summary)] ++ answers(3) ++ [delayed_summary(id, c.summary)]
 
-    delayed = fn request ->
-      send(owner, {:ready, id, self(), input(request)})
-
-      receive do
-        :finish -> Scripted.complete(c.summary)
-      after
-        :timer.minutes(1) -> Scripted.error(:abandoned)
-      end
-    end
-
-    script = answers(4) ++ [Scripted.complete(c.summary)] ++ answers(3) ++ [delayed]
     {session, _} = open(c, script, [id: id] ++ opts)
     source = say(session, c.original)
     assert cut(session) == c.summary
-    for prompt <- ~w(one two three), do: say(session, prompt)
-    work = Task.async(fn -> Session.compact(session) end)
-    assert_receive {:ready, ^id, worker, prompt}
-    assert prompt =~ c.original
-    %{session: session, source: source, worker: worker, work: work}
+    Map.put(begin_second_cut(session, c.original), :source, source)
   end
 end

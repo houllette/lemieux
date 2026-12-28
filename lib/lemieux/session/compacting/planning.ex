@@ -135,7 +135,7 @@ defmodule Lemieux.Session.Compacting.Planning do
   end
 
   defp threshold(%{compaction: %{compact_at: at}} = state) when is_number(at) do
-    case effective_window(state) do
+    case Window.planning(state) do
       nil -> nil
       window -> window * at
     end
@@ -143,12 +143,10 @@ defmodule Lemieux.Session.Compacting.Planning do
 
   defp threshold(_state), do: nil
 
-  # Set by an automatic compaction, settled by the request built after it. If
-  # that request is still over the threshold the summary made no room, and
-  # summarising again would make none either; the threshold backs off and
-  # the session says so, rather than paying for a summary every few requests
-  # on a window its own instructions nearly fill. Measured on a 4,096-token
-  # window: two summaries in eight requests and no answer.
+  # Check the rebuilt request, including any changes from host hooks.
+  # A summary can save tokens and still leave the request at or above
+  # the threshold. On a 4,096-token window we saw two summaries in
+  # eight requests and no answer.
   @doc "Checks whether the previous automatic summary freed enough room for this request."
   @spec verify_room(
           state :: State.t(),
@@ -169,7 +167,7 @@ defmodule Lemieux.Session.Compacting.Planning do
            %{
              input_tokens: tokens,
              threshold: round(threshold),
-             window: effective_window(state),
+             window: Window.planning(state),
              retry_in: state.compaction.retry_at - state.request_count
            }}
         )
@@ -341,14 +339,9 @@ defmodule Lemieux.Session.Compacting.Planning do
           value
       end
 
-    [keep: state.compaction.keep, keep_recent_tokens: target, window: effective_window(state)]
+    [keep: state.compaction.keep, keep_recent_tokens: target, window: Window.planning(state)]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
   end
-
-  # The window compaction plans against: the model's own, or the fallback when
-  # nobody knows it, and never more than the cap. Only the trigger and the
-  # retained tail use this; a status line still reports the model's real window.
-  defp effective_window(state), do: Window.planning(state)
 
   @doc "Snapshots the active compaction strategy for a single projection."
   @spec projection(
@@ -436,11 +429,9 @@ defmodule Lemieux.Session.Compacting.Planning do
     module.with_summary(cstate, state.system, module.summary(cstate, entries))
   end
 
-  # The cut point is the newest entry on the transcript rather than the newest
-  # *sendable* one, so the compaction this writes also supersedes any earlier
-  # one — otherwise clearing twice would leave the first summary in the system
-  # prompt and the session would not be clear at all.
-  @doc "Cuts the visible conversation through the newest transcript entry."
+  # The cut uses the last entry in Core.behavior_entries/1. Audit records
+  # can follow it on disk. The new nil summary supersedes any older summary.
+  @doc "Clears model-facing history while preserving the stored transcript."
   @spec clear_context(state :: State.t()) ::
           {:reply, {:ok, map()} | {:error, :nothing_to_do}, State.t()}
   def clear_context(state) do

@@ -92,7 +92,7 @@ defmodule ResearchExtension.PipelineTest do
     assert result.skipped == []
 
     assert [%{url: ^overview, truncated?: false, bytes: bytes} | _rest] = result.fetched
-    assert bytes > 0
+    assert bytes == File.stat!(Path.join(@pages, "tidepool-overview.html")).size
     assert length(result.fetched) == 3
     assert result.session["status"] == "completed"
     assert result.session["tool_metrics"]["requests"] == 1
@@ -149,7 +149,11 @@ defmodule ResearchExtension.PipelineTest do
     assert {:error, :uncited_answer, partial} =
              Pipeline.run("Tidepool port", opts(context, session: session(context, provider)))
 
-    assert partial.fetched != []
+    assert Enum.map(partial.fetched, & &1.url) ==
+             Enum.map(
+               ~w(overview config release-notes),
+               &(context.base <> "/tidepool-#{&1}.html")
+             )
   end
 
   test "rejects synthesis output that is not the JSON contract", context do
@@ -179,15 +183,15 @@ defmodule ResearchExtension.PipelineTest do
                "Which tidepool release introduced reef?",
                opts(context,
                  fetch:
-                   WebFetch.new(unsafe_allow_loopback_for_tests: true, max_body_bytes: 1_024),
+                   WebFetch.new(unsafe_allow_loopback_for_tests: true, max_body_bytes: 1_060),
                  max_total_bytes: 2_100,
                  session: session(context, provider)
                )
              )
 
     assert [
-             %{url: ^notes, bytes: 1_024, truncated?: true},
-             %{url: ^overview, bytes: 1_024, truncated?: true}
+             %{url: ^notes, bytes: 1_060, truncated?: true},
+             %{url: ^overview, bytes: 1_040, truncated?: true}
            ] = result.fetched
 
     assert [%{url: ^config, reason: reason}] = result.skipped
@@ -235,6 +239,14 @@ defmodule ResearchExtension.PipelineTest do
     assert balanced =~ "Go 1.27 migration"
     assert length(String.split(balanced)) <= 45
     assert String.length(balanced) <= 400
+  end
+
+  test "a long token triggers both character limits" do
+    long = String.duplicate("x", 500)
+    assert Pipeline.query(long, :leading) == String.duplicate("x", 400)
+
+    question = "Go 1.27 migration " <> String.duplicate("word ", 50) <> long <> " SIMD"
+    assert Pipeline.query(question, :balanced) == "Go 1.27 migration SIMD"
   end
 
   test "balanced query option reaches the search backend", context do
@@ -294,6 +306,20 @@ defmodule ResearchExtension.PipelineTest do
 
     assert {:error, {:search, message}} = Pipeline.run("tidepool", opts(context, hooks: hooks))
     assert message =~ "denied: no network in this sandbox"
+
+    hooks = [
+      before_tool_call: fn
+        %{name: "web_search"}, _ -> :allow
+        %{name: "web_fetch"}, _ -> {:deny, "search only"}
+      end
+    ]
+
+    provider = Scripted.new([])
+    options = opts(context, hooks: hooks, session: session(context, provider))
+    assert {:error, :nothing_fetched, %{skipped: skipped}} = Pipeline.run("tidepool", options)
+    assert length(skipped) == 3
+    assert Enum.all?(skipped, &(&1.reason =~ "denied: search only"))
+    assert Scripted.requests(provider) == []
   end
 
   test "the agent entry point returns completed and failed observations", context do
@@ -305,20 +331,17 @@ defmodule ResearchExtension.PipelineTest do
       timeout_ms: 10_000
     }
 
+    research = [
+      discovery: false,
+      research_mode: :simple,
+      search: {Static, index(context.base)},
+      fetch: WebFetch.new(unsafe_allow_loopback_for_tests: true)
+    ]
+
     good = scripted(JSON.encode!(%{"answer" => "Port 7433.", "citations" => [overview]}))
 
     assert {:ok, observation} =
-             Lemieux.Agent.run(
-               ResearchExtension,
-               input,
-               session(context, good) ++
-                 [
-                   discovery: false,
-                   research_mode: :simple,
-                   search: {Static, index(context.base)},
-                   fetch: WebFetch.new(unsafe_allow_loopback_for_tests: true)
-                 ]
-             )
+             Lemieux.Agent.run(ResearchExtension, input, session(context, good) ++ research)
 
     assert observation["status"] == "completed"
     assert observation["answer"] == "Port 7433."
@@ -336,17 +359,7 @@ defmodule ResearchExtension.PipelineTest do
       )
 
     assert {:error, {:unfetched_citation, "https://example.com/made-up"}, failed} =
-             Lemieux.Agent.run(
-               ResearchExtension,
-               input,
-               session(context, bad) ++
-                 [
-                   discovery: false,
-                   research_mode: :simple,
-                   search: {Static, index(context.base)},
-                   fetch: WebFetch.new(unsafe_allow_loopback_for_tests: true)
-                 ]
-             )
+             Lemieux.Agent.run(ResearchExtension, input, session(context, bad) ++ research)
 
     assert failed["status"] == "failed"
     assert failed["answer"] == ""

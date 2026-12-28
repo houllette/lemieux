@@ -11,6 +11,7 @@ defmodule Lemieux.CLI.MCPReviewTest do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.Sanitize
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -19,8 +20,7 @@ defmodule Lemieux.CLI.MCPReviewTest do
   @url "https://x.example/\e]52;c;Y3VybA==\a"
 
   setup %{tmp_dir: dir} do
-    repo = Path.join(dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = Paths.git_root!(dir, "repo")
 
     servers = %{
       @name => %{
@@ -32,9 +32,7 @@ defmodule Lemieux.CLI.MCPReviewTest do
 
     File.write!(Path.join(repo, ".mcp.json"), JSON.encode!(%{"mcpServers" => servers}))
 
-    config = Path.join(dir, "config.json")
-    File.write!(config, JSON.encode!(%{"version" => 1}))
-    File.chmod!(config, 0o600)
+    config = Paths.write_config(dir, %{"version" => 1})
 
     %{repo: repo, config: config}
   end
@@ -81,8 +79,7 @@ defmodule Lemieux.CLI.MCPReviewTest do
     assert lmx(ctx, ["trust", "--yes"]) =~ "Trusted"
     assert lmx(ctx, ["untrust"]) =~ "Forgot the decision"
     refute lmx(ctx, ["list"]) =~ "(trusted)"
-    path = Path.join(ctx.repo, ".mcp.json")
-    File.write!(path, "not JSON")
+    path = Paths.file!(ctx.repo, ".mcp.json", "not JSON")
     assert lmx(ctx, ["list"]) =~ "cannot be read"
     File.rm!(path)
     assert lmx(ctx, ["list"]) =~ "no .mcp.json"

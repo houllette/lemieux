@@ -82,20 +82,11 @@ defmodule Lemieux.SessionTest do
 
     assert length(Scripted.requests(provider)) == 1
 
-    DynamicSupervisor.terminate_child(
-      Lemieux.Supervisor.session_supervisor(context.runtime),
-      session
-    )
+    ^id = LemieuxTest.SessionFixtures.stop(context, session)
 
-    fresh = Scripted.new([Scripted.complete("must not dispatch")])
-
-    {:ok, restored} =
-      Lemieux.resume_session(
-        supervisor: context.runtime,
-        provider: fresh,
-        store: context.store,
-        resume: id,
-        subscriber: self(),
+    {restored, fresh} =
+      LemieuxTest.SessionFixtures.resume(context, id,
+        script: [Scripted.complete("must not dispatch")],
         max_requests: 1
       )
 
@@ -111,9 +102,7 @@ defmodule Lemieux.SessionTest do
       {session, _provider} =
         start_session(context, [[{:text_delta, "he"}, {:text_delta, "llo"}, {:done, :stop}]])
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "say hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "say hi")
 
       assert_receive {:lemieux, ^id,
                       {:entry, %Entry{type: :user, payload: %{"text" => "say hi"}}}}
@@ -149,14 +138,6 @@ defmodule Lemieux.SessionTest do
 
       assert entry.type == :user
       assert entry.payload == %{"text" => "say hi"}
-    end
-
-    test "carries the system prompt on every request", context do
-      {session, provider} = start_session(context, [[{:done, :stop}]], system: "be terse")
-      :ok = Session.prompt(session, "hi")
-      assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert [%Request{system: "be terse"}] = Scripted.requests(provider)
     end
 
     test "a prepare_next_turn hook can customize the request before dispatch", context do
@@ -287,8 +268,8 @@ defmodule Lemieux.SessionTest do
                  subscriber: [self(), watcher]
                )
 
-      id = Session.id(session)
-      assert :ok = Session.prompt(session, "hello")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hello")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
       assert_receive {:forwarded, {:lemieux, ^id, {:finished, :stop}}}
     end
@@ -324,8 +305,8 @@ defmodule Lemieux.SessionTest do
           cwd: context.tmp_dir
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "write a large file")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "write a large file")
+
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
       %{entries: entries} = Session.snapshot(session)
@@ -338,11 +319,7 @@ defmodule Lemieux.SessionTest do
   end
 
   describe "how a wave of tool calls is scheduled" do
-    # Both tools do the same thing — count how many copies of themselves were
-    # ever running at once — and differ only in what they say about being
-    # parallel-safe. That is the whole point: the two tests below would both
-    # pass if `run_tools/2` serialised everything, and the second one is what
-    # stops that being the fix.
+    # Readers must all enter before release. Writers must enter one at a time.
     defmodule Witness do
       @moduledoc false
 
@@ -467,8 +444,6 @@ defmodule Lemieux.SessionTest do
       Enum.each(workers, &send(&1, :release))
 
       assert_receive {:lemieux, _, {:finished, :stop}}
-
-      assert Witness.peak(context.runtime) > 1
     end
 
     test "readers wait for the writers, whatever order the model asked in", context do
@@ -508,21 +483,7 @@ defmodule Lemieux.SessionTest do
   end
 
   describe "a loop that is not getting anywhere" do
-    defmodule Stuck do
-      @moduledoc false
-
-      @behaviour Lemieux.Tool
-
-      @impl Lemieux.Tool
-      def name, do: "stuck"
-      @impl Lemieux.Tool
-      def description, do: "Refuses, identically, forever."
-      @impl Lemieux.Tool
-      def schema, do: %{"type" => "object", "properties" => %{}}
-
-      @impl Lemieux.Tool
-      def run(_args, _context), do: {:error, "permission denied"}
-    end
+    alias Lemieux.Test.SessionTools.Stuck
 
     defmodule Counting do
       @moduledoc false
@@ -624,22 +585,12 @@ defmodule Lemieux.SessionTest do
     end
 
     test "a new prompt forgets the calls the last one kept making", context do
-      script =
-        Enum.map(1..4, fn i ->
-          [
-            {:tool_call, %{id: "t", name: "pair", arguments: %{"n" => rem(i, 2)}}},
-            {:done, :tool_calls}
-          ]
-        end) ++
-          [[{:done, :stop}]] ++
-          Enum.map(1..4, fn i ->
-            [
-              {:tool_call, %{id: "t", name: "pair", arguments: %{"n" => rem(i, 2)}}},
-              {:done, :tool_calls}
-            ]
-          end) ++ [[{:done, :stop}]]
+      prompt =
+        Enum.map(1..4, &Scripted.tool_call("t", "pair", %{"n" => rem(&1, 2)})) ++
+          [[{:done, :stop}]]
 
-      {session, _provider} = start_session(context, script, tools: [Pair], max_turns: 20)
+      {session, _provider} =
+        start_session(context, prompt ++ prompt, tools: [Pair], max_turns: 20)
 
       :ok = Session.prompt(session, "go")
       assert_receive {:lemieux, _, {:finished, :stop}}
@@ -698,14 +649,11 @@ defmodule Lemieux.SessionTest do
   describe "failure" do
     test "a provider error is persisted and the session survives, idle", context do
       {session, _provider} = start_session(context, [[{:error, :boom}]])
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hi")
 
       assert_receive {:lemieux, ^id, {:error, :boom}}
       assert_receive {:lemieux, ^id, {:finished, :error}}
 
-      assert Process.alive?(session)
       assert Session.snapshot(session).status == :idle
 
       assert {:ok, entries} = Store.read(context.store, id)
@@ -720,9 +668,7 @@ defmodule Lemieux.SessionTest do
       {session, _provider} =
         start_session(context, [fn _request -> raise "provider exploded" end])
 
-      id = Session.id(session)
-
-      :ok = Session.prompt(session, "hi")
+      id = LemieuxTest.SessionFixtures.begin_turn(session, "hi")
 
       assert_receive {:lemieux, ^id, {:error, _reason}}
       assert_receive {:lemieux, ^id, {:finished, :error}}

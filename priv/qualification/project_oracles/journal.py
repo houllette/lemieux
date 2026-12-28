@@ -1,5 +1,7 @@
 import copy
-def journal(value):
+
+
+def solve(value):
     state, stack = {}, []
     for event in value:
         op = event[0]
@@ -18,5 +20,3 @@ def journal(value):
         else:
             return None
     return None if stack else state
-
-solve = journal

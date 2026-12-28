@@ -7,9 +7,8 @@ defmodule Lemieux.CLI.SkillsTest do
   """
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import LemieuxTest.SkillFixtures, only: [link: 2, skill: 3, skill: 4]
 
-  alias Lemieux.CLI
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Extensions.Workspace.Containment
@@ -24,7 +23,7 @@ defmodule Lemieux.CLI.SkillsTest do
     extra = Path.join(tmp_dir, "extra")
 
     skill(system, "omarchy", "Customize the desktop.")
-    write(Path.join(system, "omarchy"), "hyprland.md", "Hyprland.")
+    LemieuxTest.Paths.write(Path.join(system, "omarchy"), "hyprland.md", "Hyprland.")
     skill(system, "diagnose-crash", "Diagnose a crash.")
     link(Path.join(system, "omarchy"), Path.join(home, ".claude/skills/omarchy"))
     link(Path.join(system, "omarchy"), Path.join(home, ".codex/skills/omarchy"))
@@ -138,8 +137,7 @@ defmodule Lemieux.CLI.SkillsTest do
   end
 
   test "-C chooses the repository, as for lmx run", ctx do
-    elsewhere = Path.join(Path.dirname(ctx.repo), "other")
-    File.mkdir_p!(Path.join(elsewhere, ".git"))
+    elsewhere = LemieuxTest.Paths.git_root!(Path.dirname(ctx.repo), "other")
     skill(Path.join(elsewhere, ".agents/skills"), "other-review", "Review elsewhere.")
 
     %{status: :ok, stdout: out} =
@@ -188,41 +186,17 @@ defmodule Lemieux.CLI.SkillsTest do
 
   defp lmx(argv, %{opts: opts} = ctx), do: lmx(argv, Keyword.put(opts, :cwd, ctx.repo))
 
-  defp lmx(argv, opts) when is_list(opts) do
-    stdout =
-      capture_io(fn ->
-        stderr = capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
+  defp lmx(argv, opts) when is_list(opts), do: LemieuxTest.CLI.lmx(argv, opts)
 
   defp config(home, settings) do
-    path = Path.join(home, ".lmx/config.json")
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, JSON.encode!(Map.put(settings, "version", 1)))
+    path =
+      LemieuxTest.Paths.write(
+        home,
+        ".lmx/config.json",
+        JSON.encode!(Map.put(settings, "version", 1))
+      )
+
     File.chmod!(path, 0o600)
     path
-  end
-
-  defp skill(root, name, description, extra \\ "") do
-    write(
-      Path.join(root, name),
-      "SKILL.md",
-      "---\nname: #{name}\ndescription: #{description}\n#{extra}---\nBody"
-    )
-  end
-
-  defp write(directory, name, contents) do
-    File.mkdir_p!(directory)
-    File.write!(Path.join(directory, name), contents)
-  end
-
-  defp link(target, path) do
-    File.mkdir_p!(Path.dirname(path))
-    File.ln_s!(target, path)
   end
 end

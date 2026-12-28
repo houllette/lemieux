@@ -30,11 +30,8 @@ defmodule Lemieux.Reference do
   The extension test deliberately rejects a digit-led suffix, so "bump to
   `@1.2.3`" is ambiguous rather than a missing file called `1.2.3`.
 
-  A consequence for whoever writes the resolver: an ambiguous reference must
-  never expand to a *directory*. `@test` in a pasted snippet would otherwise
-  attach this repository's entire test tree, which is the same failure the
-  distinction exists to prevent, arriving by a different door. A directory
-  has to be asked for explicitly — `@test/` or `@./test`.
+  A bare `@test` in pasted code should never attach a directory listing.
+  Ask for one level of entries explicitly with `@test/` or `@./test`.
 
   ## MCP resources: `@server:uri`
 
@@ -118,10 +115,9 @@ defmodule Lemieux.Reference do
   @enforce_keys [:raw, :path, :quoted?, :explicit?]
   defstruct [:raw, :path, :quoted?, :explicit?, kind: :path, server: nil, uri: nil]
 
-  # The negative lookbehind is the whole email defence: an `@` is only a reference
-  # at the start of the text or after whitespace or an opening bracket. Written as
-  # "not one of the disallowed characters" rather than a positive class so that it
-  # is a single fixed-width assertion, which is what lets it succeed at offset zero.
+  # Exclude email addresses by requiring whitespace, an opening bracket,
+  # a quote or a backtick before @. The fixed-width negative lookbehind
+  # also lets a reference start at offset zero.
   # `*` is in the unquoted class because a glob is a reference too; `?` and `[` are
   # not, because they collide with sentence punctuation, and a name that needs them
   # can be quoted.
@@ -140,8 +136,6 @@ defmodule Lemieux.Reference do
   @whole_uri ~r/^[A-Za-z][A-Za-z0-9+.-]*:.+$/
   @closers %{")" => "(", "]" => "[", "}" => "{"}
 
-  # A suffix worth calling an extension starts with a letter. `.md` and `.ex`
-  # qualify; the `.3` of a version number does not.
   @extension ~r/^\.[A-Za-z][A-Za-z0-9]{0,9}$/
 
   @doc """
@@ -175,13 +169,14 @@ defmodule Lemieux.Reference do
   # the trailing ones are not reported at all.
   defp reference([raw, quoted]) when quoted != "", do: [build(raw, quoted, true)]
   defp reference([_raw, "", server, uri]) when server != "", do: resource(server, uri)
-  defp reference([raw, "", "", "", unquoted]), do: unquoted(raw, unquoted)
+  defp reference([_raw, "", "", "", unquoted]), do: unquoted(unquoted)
   defp reference(_no_capture), do: []
 
-  defp unquoted(raw, unquoted) do
+  # Keep trailing punctuation out of both the path and its highlighted spelling.
+  defp unquoted(unquoted) do
     case String.replace(unquoted, ~r/\.+$/, "") do
       "" -> []
-      path -> [build(trim_raw(raw, unquoted, path), path, false)]
+      path -> [build("@" <> path, path, false)]
     end
   end
 
@@ -204,7 +199,7 @@ defmodule Lemieux.Reference do
           uri: trimmed
         }
       ],
-      else: unquoted("@" <> server, server)
+      else: unquoted(server)
   end
 
   # A closing bracket is the sentence's only when nothing in the URI opened it:
@@ -240,11 +235,6 @@ defmodule Lemieux.Reference do
     }
   end
 
-  # `raw` is what the front end will highlight, so the full stop that was
-  # dropped from the path has to be dropped from it too.
-  defp trim_raw(raw, unquoted, path) when unquoted == path, do: raw
-  defp trim_raw(_raw, _unquoted, path), do: "@" <> path
-
   defp explicit?(path),
     do: String.contains?(path, "/") or Regex.match?(@extension, Path.extname(path))
 
@@ -267,8 +257,6 @@ defmodule Lemieux.Reference do
   # more affordable because a person named it than because the model did.
   @max_bytes 60_000
 
-  # And a ceiling on the prompt as a whole, which the per-file cap alone does
-  # not give: ten references at the maximum would be ten times too much.
   @budget 200_000
 
   # How much of a directory is worth attaching. A generated tree is not more
@@ -276,9 +264,7 @@ defmodule Lemieux.Reference do
   # mid-name without saying how many were left.
   @max_entries 1_000
 
-  # What a file's own bytes may be sent as, keyed by the only clue available without
-  # reading it — sniffing magic bytes would be more accurate and would mean reading a
-  # file before deciding whether it is small enough to read. The image types are the
+  # The suffix selects the attachment budget before reading. The image types are the
   # four every provider in `req_llm` accepts. PDFs go as documents, which Anthropic
   # takes and OpenAI's own guard rejects, so the failure names the file.
   @media_types %{
@@ -380,8 +366,6 @@ defmodule Lemieux.Reference do
       else: spend_one(ref, reader, left)
   end
 
-  # A resource is text a server holds, spending the allowance files spend: it
-  # rides in the same `:user` entry and is re-sent with it just the same.
   defp spend_resource(ref, _reader, %{bytes: bytes} = left) when bytes <= 0,
     do: {refused(ref, "the prompt's attachment budget was already spent"), left}
 
@@ -419,13 +403,7 @@ defmodule Lemieux.Reference do
     do: "<attachment path=\"#{ref.path}\" kind=\"resource\" note=\"is empty (0 bytes)\" />"
 
   defp resource_body(ref, text, limit) do
-    numbered =
-      text
-      |> Tool.sanitize()
-      |> Tool.split_lines()
-      |> Tool.number_lines(1)
-      |> Tool.truncate(limit)
-
+    numbered = numbered(text, limit)
     ~s(<attachment path="#{ref.path}" kind="resource">\n) <> numbered <> "\n</attachment>"
   end
 
@@ -549,10 +527,8 @@ defmodule Lemieux.Reference do
     Regex.compile!("^" <> source <> "$")
   end
 
-  # Decided from the name before anything is read: whether a file rides as
-  # text or as its own bytes changes which allowance it spends, and reading a
-  # four-megabyte PNG to find that out is the thing the allowance exists to
-  # prevent.
+  # An exhausted allowance skips the read. With a slot left, the size cap
+  # limits what gets sent after reading the contents.
   defp spend_one(ref, reader, left) do
     case Map.get(@media_types, ref.path |> Path.extname() |> String.downcase()) do
       nil -> spend_text(ref, reader, left)
@@ -621,9 +597,7 @@ defmodule Lemieux.Reference do
     end
   end
 
-  # The other half of the ambiguity rule, and the half with teeth: `@test` in
-  # a pasted snippet resolving to a directory would attach this repository's
-  # whole test tree. A directory has to be asked for — `@test/` or `@./test`.
+  # Ignore incidental bare directory names in pasted code.
   defp directory(%__MODULE__{explicit?: false}, _reader, _limit), do: []
 
   defp directory(ref, reader, limit) do
@@ -695,14 +669,16 @@ defmodule Lemieux.Reference do
     do: "<attachment path=\"#{path}\" note=\"is empty (0 bytes)\" />"
 
   defp body(path, contents, limit) do
-    numbered =
-      contents
-      |> Tool.sanitize()
-      |> Tool.split_lines()
-      |> Tool.number_lines(1)
-      |> Tool.truncate(limit)
-
+    numbered = numbered(contents, limit)
     ~s(<attachment path="#{path}">\n) <> numbered <> "\n</attachment>"
+  end
+
+  defp numbered(text, limit) do
+    text
+    |> Tool.sanitize()
+    |> Tool.split_lines()
+    |> Tool.number_lines(1)
+    |> Tool.truncate(limit)
   end
 
   @doc """
@@ -790,20 +766,22 @@ defmodule Lemieux.Reference do
   refuses to send a request it could comfortably afford, and the failure looks
   like a stuck agent rather than like a bad estimate.
 
-  So attachment bytes are swapped for a stand-in of the length those bytes
-  will actually cost. It is a flat figure because the real one is a function
-  of the image's pixel dimensions, and finding those means decoding it.
+  The default stand-in assumes one token per byte. Estimators that count
+  several bytes per token can scale `bytes` accordingly. A fixed weight
+  avoids decoding each image to find its pixel dimensions.
   """
-  @spec estimable(payload :: map()) :: map()
-  def estimable(%{"attachments" => [_ | _] = attachments} = payload),
-    do: Map.put(payload, "attachments", Enum.map(attachments, &lightened/1))
+  @spec estimable(payload :: map(), bytes :: non_neg_integer()) :: map()
+  def estimable(payload, bytes \\ @image_tokens)
 
-  def estimable(payload), do: payload
+  def estimable(%{"attachments" => [_ | _] = attachments} = payload, bytes),
+    do: Map.put(payload, "attachments", Enum.map(attachments, &lightened(&1, bytes)))
 
-  defp lightened(%{"data" => data} = attachment) when is_binary(data),
-    do: Map.put(attachment, "data", String.duplicate("*", @image_tokens))
+  def estimable(payload, _bytes), do: payload
 
-  defp lightened(attachment), do: attachment
+  defp lightened(%{"data" => data} = attachment, bytes) when is_binary(data),
+    do: Map.put(attachment, "data", String.duplicate("*", bytes))
+
+  defp lightened(attachment, _bytes), do: attachment
 
   defp unreadable(:enoent), do: "no such file"
   defp unreadable(:eisdir), do: "is a directory"

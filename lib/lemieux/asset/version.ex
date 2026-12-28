@@ -159,9 +159,7 @@ defmodule Lemieux.Asset.Version do
       "safety" => safety
     }
 
-    :sha256
-    |> :crypto.hash(JSON.encode!(payload))
-    |> Base.encode16(case: :lower)
+    Lemieux.Contract.digest(payload)
   end
 
   defp approximate_tokens(encoded), do: div(byte_size(encoded) + 3, 4)

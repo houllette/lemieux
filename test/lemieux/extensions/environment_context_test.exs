@@ -5,6 +5,7 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
   alias Lemieux.Extensions.EnvironmentContext
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
   @now ~N[2026-09-28 14:00:00]
@@ -62,8 +63,7 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
   } do
     dir = repository(tmp_dir)
     # A valid working directory can itself contain a word from the origin.
-    nested = Path.join(dir, "private")
-    File.mkdir_p!(nested)
+    nested = Paths.directory!(dir, "private")
 
     git(dir, [
       "remote",
@@ -126,8 +126,7 @@ defmodule Lemieux.Extensions.EnvironmentContextTest do
     git(dir, ["remote", "add", "origin", "ssh://git@GitLab:2222/acme/project.git.git"])
     linked = Path.join(dir, "linked")
     git(dir, ["worktree", "add", "--detach", "--no-checkout", linked])
-    nested = Path.join(linked, "nested")
-    File.mkdir_p!(nested)
+    nested = Paths.directory!(linked, "nested")
 
     snapshot = block(cwd: nested)
 

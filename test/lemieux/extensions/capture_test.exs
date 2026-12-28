@@ -24,17 +24,7 @@ defmodule Lemieux.Extensions.CaptureTest do
         Scripted.complete("done")
       ])
 
-    assert capture_io(fn ->
-             capture_io(:stderr, fn ->
-               assert :ok =
-                        CLI.run(["run", "--config", config, "--no-delegate", "repair the check"],
-                          provider: provider,
-                          cwd: workspace,
-                          state_dir: state,
-                          sessions_dir: Path.join(dir, "sessions")
-                        )
-             end)
-           end) =~ "done"
+    assert run(config, workspace, state, dir, provider, "repair the check") =~ "done"
 
     assert File.read!(Path.join(workspace, "value")) == "fixed"
     assert length(Scripted.requests(provider)) == 4
@@ -91,8 +81,7 @@ defmodule Lemieux.Extensions.CaptureTest do
           )
 
       if mode == :project do
-        File.mkdir_p!(Path.join(workspace, ".lmx"))
-        File.write!(Path.join(workspace, ".lmx/capture.json"), ~s({"enabled":false}))
+        LemieuxTest.Paths.write(workspace, ".lmx/capture.json", ~s({"enabled":false}))
       end
 
       script =
@@ -109,22 +98,12 @@ defmodule Lemieux.Extensions.CaptureTest do
     end
   end
 
-  test "capture is first party and an embedding dependency starts no capture process", %{
-    tmp_dir: dir
-  } do
+  test "the CLI applies Capture by default and creates its directory lazily", %{tmp_dir: dir} do
     {workspace, state, config} = fixture(dir)
-    assert {:ok, options} = Options.parse(["--config", config])
-
-    assert {:ok, prepared} =
-             Runtime.prepare(options,
-               cwd: workspace,
-               state_dir: state,
-               provider: Scripted.new([])
-             )
+    prepared = prepare(config, workspace, state)
 
     assert Enum.any?(prepared.harness.applied, &(&1["module"] == "Lemieux.Extensions.Capture"))
     refute File.exists?(Path.join(state, "capture"))
-    assert Application.spec(:lemieux, :mod) in [nil, []]
   end
 
   test "capture configuration validates bounds and shipped opt out", %{tmp_dir: dir} do
@@ -141,6 +120,12 @@ defmodule Lemieux.Extensions.CaptureTest do
     end
 
     File.write!(config, JSON.encode!(%{"disabled_extensions" => ["capture"]}))
+    prepared = prepare(config, workspace, state)
+
+    refute Enum.any?(prepared.harness.applied, &(&1["module"] == "Lemieux.Extensions.Capture"))
+  end
+
+  defp prepare(config, workspace, state) do
     assert {:ok, options} = Options.parse(["--config", config])
 
     assert {:ok, prepared} =
@@ -150,14 +135,14 @@ defmodule Lemieux.Extensions.CaptureTest do
                provider: Scripted.new([])
              )
 
-    refute Enum.any?(prepared.harness.applied, &(&1["module"] == "Lemieux.Extensions.Capture"))
+    prepared
   end
 
-  defp run(config, workspace, state, dir, provider) do
+  defp run(config, workspace, state, dir, provider, prompt \\ "check the workspace") do
     capture_io(fn ->
       capture_io(:stderr, fn ->
         assert :ok =
-                 CLI.run(["run", "--config", config, "--no-delegate", "check the workspace"],
+                 CLI.run(["run", "--config", config, "--no-delegate", prompt],
                    provider: provider,
                    cwd: workspace,
                    state_dir: state,

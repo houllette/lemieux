@@ -70,8 +70,6 @@ defmodule Lemieux.ExtensionExampleTest do
     """
 
     # The child VM cannot inherit the example module loaded in the test VM.
-    # Real dependency installation is additionally checked by the Mix consumer
-    # smoke documented in the phase handoff.
     paths = Enum.flat_map(:code.get_path(), &["-pa", List.to_string(&1)])
 
     {output, status} =

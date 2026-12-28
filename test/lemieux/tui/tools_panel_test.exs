@@ -2,26 +2,17 @@ defmodule Lemieux.TUI.ToolsPanelTest do
   use ExUnit.Case, async: true
   import Lemieux.TUI.TestSupport
   alias ExRatatui.Event.Mouse
-  alias ExRatatui.Frame
   alias ExRatatui.Widgets.Paragraph
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, Tool, Tools, TUI}
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.{Screen, Theme, ToolsPanel}
+  alias LemieuxTest.SessionFixtures
+
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: dir} do
-    runtime = :"tools_panel_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    provider = Scripted.new([Scripted.complete("Done")])
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        model: "test:model",
-        store: JSONL.new(dir),
-        subscriber: self(),
+  setup ctx do
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), [Scripted.complete("Done")],
         tools: [Tools.Read, Tools.Write, Tools.Eval],
         tool_profile: %{"shared" => true, "allow" => "all", "human_channel" => true}
       )
@@ -43,8 +34,9 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     state = ctx.state |> command("/tools") |> loaded()
     assert state.modal.kind == :tools
     assert state.lines == before
-    assert screen(state) =~ "Active"
-    assert screen(state) =~ "Unavailable"
+    rendered = screen(state)
+    assert rendered =~ "read · ✓ Active"
+    assert rendered =~ "elixir · ⊘ Unavailable"
     assert typed(state) == ""
     assert Session.snapshot(ctx.session).entries == entries
     assert Scripted.requests(ctx.provider) == []
@@ -66,10 +58,13 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     assert {:noreply, filtered} = ToolsPanel.paste(%{text: "read"}, state)
     assert filtered.modal.selected == "read"
     refreshing = press(filtered, "r", ["ctrl"])
-    assert refreshing.modal.loading?
+    assert is_reference(refreshing.modal.token)
+    assert screen(refreshing) =~ "Updating…"
     assert ToolsPanel.refresh(refreshing) == refreshing
     assert press(refreshing, "enter").modal == refreshing.modal
     ready = loaded(refreshing)
+    assert ready.modal.token == nil
+    refute screen(ready) =~ "Updating…"
     assert ready.modal.query == "read"
     assert ready.modal.selected == "read"
     assert press(ready, "c", ["ctrl"]).modal == nil
@@ -78,8 +73,10 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
   test "tool status errors release the pending request without discarding the list", ctx do
     state = ctx.state |> command("/tools") |> loaded()
-    token = make_ref()
-    waiting = put_in(state.modal.token, token)
+    waiting = ToolsPanel.refresh(state)
+    assert screen(waiting) =~ "Updating…"
+    %{session: session, token: token} = waiting.modal
+    assert_receive {:tools_panel_result, ^session, ^token, {:ok, _}}
 
     for {reason, message} <- [
           {:busy, "Wait for the current turn"},
@@ -90,6 +87,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
       assert answered.modal.notice =~ message
       assert answered.modal.token == nil
       assert answered.modal.rows == state.modal.rows
+      assert screen(answered) =~ "[Toggle unavailable]"
     end
   end
 
@@ -109,7 +107,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     refute Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
     assert screen(state) =~ "Inactive"
     assert state.lines == ctx.state.lines
-    assert_receive {:lemieux, _, {:tool_access_changed, _, _, _} = event}
+    assert_receive {:lemieux, _, {:tool_access_changed, :disabled, ["read"], _} = event}
     state = info(state, event)
     assert state.lines == ctx.state.lines
 
@@ -124,6 +122,10 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
     state = loaded(state)
     assert Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+    assert state.lines == ctx.state.lines
+    assert_receive {:lemieux, _, {:tool_access_changed, :enabled, ["read"], _} = event}
+    state = info(state, event)
+    assert state.lines == ctx.state.lines
     state = state |> press("enter") |> loaded() |> press("esc")
     assert state.modal == nil
     :ok = Session.prompt(ctx.session, "Answer")
@@ -171,11 +173,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
     for theme <- [Theme.dark(), Theme.light(), Theme.mono()] do
       state = put_in(state.appearance.theme, theme)
-      cells = ExRatatui.CellSession.new(80, 24)
-      :ok = ExRatatui.CellSession.draw(cells, TUI.render(state, %Frame{width: 80, height: 24}))
-      snapshot = ExRatatui.CellSession.take_cells(cells).cells
-      :ok = ExRatatui.CellSession.close(cells)
-      text = Enum.map_join(snapshot, & &1.symbol)
+      text = Enum.map_join(painted_cells(state), & &1.symbol)
       assert text =~ "Earlier answer"
       assert text =~ "✓ Active"
       assert text =~ "○ Inactive"
@@ -198,7 +196,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     end
   end
 
-  test "the tray filters MCP tools scrolls long lists and handles empty matches", ctx do
+  test "the tray filters MCP tools, scrolls long lists and handles empty matches" do
     statuses =
       for n <- 1..80,
           do: %{
@@ -221,7 +219,7 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     assert press(state, "enter").modal.token == nil
     state = press(state, "backspace")
     assert String.ends_with?(state.modal.query, "missin")
-    assert Scripted.requests(ctx.provider) == []
+    refute_received {:prompted, _}
   end
 
   test "busy and denied inspection stay out of the transcript", ctx do

@@ -53,6 +53,7 @@ defmodule Lemieux.Learning.Discovery.Cycle do
   alias Lemieux.Extension.Profile
   alias Lemieux.Learning.Discovery.Campaign
   alias Lemieux.Learning.Discovery.Candidate
+  alias Lemieux.Learning.Discovery.Config
   alias Lemieux.Learning.Discovery.Confirm
   alias Lemieux.Learning.Discovery.Frontier
   alias Lemieux.Learning.Discovery.Plan
@@ -84,8 +85,8 @@ defmodule Lemieux.Learning.Discovery.Cycle do
   @doc "Runs one cycle and returns its ledger entry."
   @spec run(config :: config()) :: {:ok, map()} | {:error, term()} | {:error, term(), term()}
   def run(config) when is_list(config) do
-    with {:ok, root} <- fetch(config, :output_dir),
-         {:ok, base} <- fetch(config, :seed_profile),
+    with {:ok, root} <- Config.required(config, :output_dir),
+         {:ok, base} <- Config.required(config, :seed_profile),
          {:ok, overlay} <-
            Overlay.read(Keyword.get(config, :overlay_path, Path.join(".lmx", Overlay.filename()))),
          {:ok, seed} <- seeded(base, overlay),
@@ -517,12 +518,5 @@ defmodule Lemieux.Learning.Discovery.Cycle do
     File.mkdir_p!(dir)
     File.write!(Path.join(dir, "cycle.json"), JSON.encode!(entry))
     File.write!(Path.join(root, @ledger), JSON.encode!(entry) <> "\n", [:append])
-  end
-
-  defp fetch(config, key) do
-    case Keyword.fetch(config, key) do
-      {:ok, value} when not is_nil(value) -> {:ok, value}
-      _missing -> {:error, {key, :required}}
-    end
   end
 end

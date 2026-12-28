@@ -66,10 +66,9 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
       needs no frontmatter, so one linked to a short credentials file put
       that file into the skill catalog. A repository's skill is checked
       again when it is loaded (`Lemieux.Extensions.Workspace.Skill.render/2`);
-    * your own files (`~/.claude/CLAUDE.md`, `~/.lmx/AGENTS.md`, the Codex
-      file) may import from your home directory and the repository, which is
-      how Claude Code's `@~/.claude/my-project-instructions.md` works;
-    * nobody's file reaches a credential location: `~/.ssh`, `~/.aws`,
+    * `~/.claude/CLAUDE.md` may import from your home directory and the
+      repository, including `@~/.claude/my-project-instructions.md`;
+    * imports and repository files cannot reach `~/.ssh`, `~/.aws`,
       `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.docker`, `~/.kube`,
       `~/.lmx`, `~/.lemieux`, `~/.config/gcloud`, `~/.azure`,
       `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`,
@@ -167,12 +166,8 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
   @context_start "<!-- lmx-workspace-context:start -->"
   @context_end "<!-- lmx-workspace-context:end -->"
 
-  # One instruction file's share of every request. A repository's AGENTS.md
-  # is paid for on every model call of every session in it; a file that grew
-  # past this is almost always a changelog or a generated reference that
-  # somebody pasted in, and the part the model needs is at the top.
+  # Preserve the opening instructions when a file exceeds its share of the prompt.
   @max_file_bytes 32_768
-  # How deep `@path` imports are followed, as Claude Code does.
   @max_import_depth 5
 
   @type t :: %__MODULE__{
@@ -259,7 +254,7 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
       |> Keyword.get(:marketplace_fetch, [])
       |> Keyword.put_new(:plugin_data_dir, plugin_data_dir)
 
-    with {:ok, persona, persona_notes} <- persona(root, personal_dir, personal?, scope),
+    with {:ok, persona, persona_notes} <- prompt_files("SOUL.md", personal_dir, personal?, scope),
          {:ok, instructions, instruction_notes} <-
            instructions(
              directories,
@@ -269,7 +264,7 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
              personal?,
              scope
            ),
-         {:ok, memory, memory_notes} <- memory(root, personal_dir, personal?, scope),
+         {:ok, memory, memory_notes} <- prompt_files("MEMORY.md", personal_dir, personal?, scope),
          {:ok, overlay, overlay_diagnostics} <- overlay(root, personal_dir, personal?, scope) do
       {direct_plugins, direct_notes} =
         plugins(Keyword.get(opts, :plugin_dirs, []), plugin_data_dir)
@@ -286,7 +281,8 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
       within = [within: scope]
 
       personal_skill_dirs =
-        personal_skill_roots(
+        personal_roots(
+          "skills",
           [codex_personal_dir, agents_personal_dir, claude_personal_dir, personal_dir],
           personal?
         )
@@ -300,19 +296,18 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
           skills_under(Keyword.get(opts, :skill_dirs, []), :skill_dir)
         ])
 
+      personal_dirs = [claude_personal_dir, personal_dir]
+
       {commands, command_diagnostics} =
         concatenate([
-          commands_under(
-            personal_command_roots(personal_dir, claude_personal_dir, personal?),
-            :personal
-          ),
-          commands_under(default_command_roots(directories), :repository, within)
+          commands_under(personal_roots("commands", personal_dirs, personal?), :personal),
+          commands_under(claude_roots("commands", directories), :repository, within)
         ])
 
       {workspace_agents, agent_diagnostics} =
         concatenate([
-          Agent.discover(personal_agent_roots(personal_dir, claude_personal_dir, personal?)),
-          Agent.discover(default_agent_roots(directories), within)
+          Agent.discover(personal_roots("agents", personal_dirs, personal?)),
+          Agent.discover(claude_roots("agents", directories), within)
         ])
 
       loaded_plugins = direct_plugins ++ selected_plugins
@@ -402,17 +397,11 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     do: cwd |> Path.expand() |> repository_root() |> Path.join(".mcp.json")
 
   @doc """
-  What this repository leaves lying about that `lmx` will not act on, and what
-  to pass if you want it to.
+  Warns about repository Claude hooks that `lmx` will not run automatically.
 
-  Separated from `discover/2` because a host may have a workspace to warn
-  about and deliberately does not have a workspace: it loads no persona, no
-  skills and no plugins, and reading a `.mcp.json`'s worth of `File.exists?`
-  is not a reason to change that. `discover/2` calls this too, so both front
-  ends say the same thing.
-
-  `:supplied` names the remedies the caller has already taken — `:mcp_config`,
-  `:hooks` — so a warning whose own advice has been followed is not repeated.
+  A host can check for these hooks without loading a persona, skills or
+  plugins. `discover/2` uses the same check. Include `:hooks` in `:supplied`
+  to suppress the warning when the caller has already supplied hooks.
   """
   @spec notices(cwd :: Path.t(), opts :: keyword()) :: [String.t()]
   def notices(cwd, opts \\ []) when is_binary(cwd) and is_list(opts) do
@@ -479,10 +468,8 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
   @doc "Configured tools the host must re-supply rather than record in a transcript."
   @spec host_tools(workspace :: t()) :: [Lemieux.Tool.t()]
   def host_tools(%__MODULE__{} = workspace) do
-    case Enum.filter(workspace.skills, & &1.model_invocable?) do
-      [] -> []
-      skills -> [SkillTool.new(skills, home: workspace.home)]
-    end
+    tool = SkillTool.new(workspace.skills, home: workspace.home)
+    if map_size(tool.skills) == 0, do: [], else: [tool]
   end
 
   @doc "Skills a screen exposes as slash commands."
@@ -490,11 +477,9 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
   def user_skills(%__MODULE__{} = workspace),
     do: Enum.filter(workspace.skills, & &1.user_invocable?)
 
-  # `.lmx/harness.json` at the repository root and `~/.lmx/harness.json`
-  # personally: the learned layer, discovered like every other prompt file and
-  # merged with the project winning per key. A malformed file is a startup
-  # diagnostic rather than a silent skip, because a learned layer that quietly stops
-  # applying is the drift the overlay's digest exists to expose.
+  # Project text follows personal text. Only personal tool descriptions
+  # apply. A malformed file warrants a startup diagnostic because silently
+  # losing a learned layer is the drift the overlay digest exists to expose.
   #
   # The repository's file is a file the repository supplies like any other,
   # so it is read only from where `Containment.check/2` says it really is: a
@@ -592,15 +577,7 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     Path.join(System.tmp_dir!(), "lmx-plugin-data-" <> token)
   end
 
-  defp repository_root(directory), do: find_repository_root(directory) || directory
-
-  defp find_repository_root(directory) do
-    cond do
-      File.exists?(Path.join(directory, ".git")) -> directory
-      Path.dirname(directory) == directory -> nil
-      true -> find_repository_root(Path.dirname(directory))
-    end
-  end
+  defp repository_root(directory), do: Containment.repository_root(directory) || directory
 
   defp applicable_directories(root, root), do: [root]
 
@@ -612,14 +589,9 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     |> then(&[root | &1])
   end
 
-  defp persona(root, personal_dir, personal?, scope) do
-    personal = if personal?, do: [{Path.join(personal_dir, "SOUL.md"), :personal}], else: []
-    read_files(personal ++ [{Path.join(root, "SOUL.md"), :repository}], scope)
-  end
-
-  defp memory(root, personal_dir, personal?, scope) do
-    personal = if personal?, do: [{Path.join(personal_dir, "MEMORY.md"), :personal}], else: []
-    read_files(personal ++ [{Path.join(root, "MEMORY.md"), :repository}], scope)
+  defp prompt_files(name, personal_dir, personal?, scope) do
+    personal = if personal?, do: [{Path.join(personal_dir, name), :personal}], else: []
+    read_files(personal ++ [{Path.join(scope.root, name), :repository}], scope)
   end
 
   defp instructions(
@@ -729,17 +701,13 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
      ["#{path} is over #{div(@max_file_bytes, 1024)} KiB and was truncated in the prompt" | notes]}
   end
 
-  # Claude Code's `@path` imports, in the files written for it: CLAUDE.md and
-  # CLAUDE.local.md. An import is followed only when it names a regular file
-  # its owner may reach (see the moduledoc); anything else that names a file
-  # is refused with a diagnostic, and anything that names nothing — `@alice`,
-  # a package scope, a path that does not exist — is left as the text it is.
+  # Follow only regular files the importing file's owner may reach.
   # Imported files are added right after the file that imports them rather
   # than spliced into its sentences, so "see @README for an overview" still
   # reads as written.
   defp with_imports(path, contents, owner, scope) do
     if String.starts_with?(Path.basename(path), "CLAUDE") do
-      seen = MapSet.new([real_path(path)])
+      seen = MapSet.new([Containment.real_path(path)])
       {imported, notes, _seen} = imports(path, contents, owner, scope, 1, seen)
       {[{path, contents} | imported], notes}
     else
@@ -787,7 +755,7 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
         seen = MapSet.put(seen, real)
         # A file inside the repository is the repository's, whoever
         # imported it: its own imports stay inside the repository too.
-        owner = if inside?(real, scope.real_root), do: :repository, else: owner
+        owner = if Containment.inside?(real, scope.real_root), do: :repository, else: owner
         {nested, nested_notes, seen} = imports(target, imported, owner, scope, depth + 1, seen)
         {files ++ [{target, imported} | nested], notes ++ nested_notes, seen}
 
@@ -828,7 +796,7 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
         _relative_or_absolute -> Path.expand(name, directory)
       end
 
-    real = real_path(target)
+    real = Containment.real_path(target)
 
     cond do
       not File.regular?(real) ->
@@ -850,17 +818,12 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     end
   end
 
-  defp reachable?(real, :repository, scope), do: inside?(real, scope.real_root)
+  defp reachable?(real, :repository, scope), do: Containment.inside?(real, scope.real_root)
 
   defp reachable?(real, :personal, scope),
-    do: inside?(real, scope.real_root) or inside?(real, scope.real_home)
+    do: Containment.inside?(real, scope.real_root) or Containment.inside?(real, scope.real_home)
 
-  defp inside?(target, root), do: Containment.inside?(target, root)
-  defp real_path(path), do: Containment.real_path(path)
-
-  # Discovered lists in precedence order, as one list a later `Map.new`
-  # resolves by name — the later entry winning — and their diagnostics in
-  # the same order.
+  # Keep entries and diagnostics in root order so later roots take precedence.
   defp concatenate(results) do
     {Enum.flat_map(results, &elem(&1, 0)), Enum.flat_map(results, &elem(&1, 1))}
   end
@@ -935,54 +898,27 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
   defp bundled_skill_roots(true), do: [Application.app_dir(:lemieux, "priv/skills")]
   defp bundled_skill_roots(false), do: []
 
-  defp personal_skill_roots(_directories, false), do: []
+  defp personal_roots(_name, _directories, false), do: []
+  defp personal_roots(name, directories, true), do: Enum.map(directories, &Path.join(&1, name))
 
-  defp personal_skill_roots(directories, true),
-    do: Enum.map(directories, &Path.join(&1, "skills"))
+  # Commands and agents use the nearest definition when names coincide.
+  defp claude_roots(name, directories),
+    do: Enum.map(directories, &Path.join([&1, ".claude", name]))
 
-  defp default_command_roots(directories),
-    do: Enum.map(directories, &Path.join([&1, ".claude", "commands"]))
-
-  # Claude Code's subagent definitions: personal first, then the repository
-  # from its root down to the starting directory, so the nearest definition
-  # of a name is the one offered.
-  defp default_agent_roots(directories),
-    do: Enum.map(directories, &Path.join([&1, ".claude", "agents"]))
-
-  defp personal_agent_roots(_personal_dir, _claude_personal_dir, false), do: []
-
-  defp personal_agent_roots(personal_dir, claude_personal_dir, true),
-    do: [Path.join(claude_personal_dir, "agents"), Path.join(personal_dir, "agents")]
-
-  defp personal_command_roots(_personal_dir, _claude_personal_dir, false), do: []
-
-  defp personal_command_roots(personal_dir, claude_personal_dir, true),
-    do: [Path.join(claude_personal_dir, "commands"), Path.join(personal_dir, "commands")]
-
-  # What a repository leaves lying about that this harness will not pick up on its
-  # own, and what to pass if you want it to. `supplied` is what the caller was
-  # already given explicitly: a warning whose remedy has been taken is not a
-  # warning, and printing it anyway teaches people to stop reading these.
-  #
+  # Repeating a warning after its remedy teaches people to ignore it.
   # `.mcp.json` is deliberately absent — `lmx` starts it, and there is a flag for
   # saying no — which is also why the settings entries below ask whether the file
   # declares a hook rather than whether it exists.
   defp experience_diagnostics(root, supplied) do
-    [
-      {:hooks, Path.join(".claude", "settings.json"), &declares_hooks?/1,
-       "repository Claude hooks are not executed; pass --hooks explicitly for trusted hooks"},
-      {:hooks, Path.join(".claude", "settings.local.json"), &declares_hooks?/1,
-       "repository-local Claude hooks are not executed; pass --hooks explicitly for trusted hooks"}
-    ]
-    |> Enum.reject(fn {remedy, _relative, _applies?, _message} -> remedy in supplied end)
-    |> Enum.map(&explicit_config_diagnostic(root, &1))
-    |> Enum.reject(&is_nil/1)
-  end
+    settings = [{"settings.json", "repository"}, {"settings.local.json", "repository-local"}]
 
-  # Relative to the repository, because the absolute path is the part the
-  # reader already knows and the part that pushes the remedy off the line.
-  defp explicit_config_diagnostic(root, {_remedy, relative, applies?, message}) do
-    if applies?.(Path.join(root, relative)), do: "#{relative}: #{message}", else: nil
+    # An absolute path can push the remedy off the line.
+    for {file, source} <- settings,
+        :hooks not in supplied,
+        relative = Path.join(".claude", file),
+        declares_hooks?(Path.join(root, relative)) do
+      "#{relative}: #{source} Claude hooks are not executed; pass --hooks explicitly for trusted hooks"
+    end
   end
 
   # A Claude settings file mostly holds permissions and MCP enablement, neither of
@@ -1017,10 +953,6 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     end
   end
 
-  # Each of these loads what it can and names what it could not. A selected
-  # plugin that fails is one fewer plugin, said out loud — not a session that
-  # never starts because a catalog was unreachable or a manifest used a
-  # shape this reader does not know.
   defp plugins(paths, data_root) do
     collect(paths, &Plugin.read(&1, data_root: data_root), &"plugin #{&1} was not loaded: #{&2}")
   end
@@ -1075,11 +1007,6 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
   defp instruction_prompt(%__MODULE__{instruction_files: []}), do: ""
 
   defp instruction_prompt(workspace) do
-    rendered =
-      Enum.map_join(workspace.instruction_files, "\n\n", fn {path, contents} ->
-        "### #{display_path(path, workspace.root)}\n\n#{String.trim(contents)}"
-      end)
-
     """
     ## Workspace instructions
 
@@ -1089,12 +1016,10 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
     instructions. Before changing a file below the starting directory, check
     whether nearer instructions apply there.
 
-    #{rendered}
+    #{render_files(workspace.instruction_files, workspace.root)}
     """
     |> String.trim()
   end
-
-  defp skill_prompt(%__MODULE__{skills: []}), do: ""
 
   defp skill_prompt(workspace) do
     listed =
@@ -1131,13 +1056,13 @@ defmodule Lemieux.Extensions.Workspace.Discovery do
 
   defp file_prompt(_title, [], _workspace), do: ""
 
-  defp file_prompt(title, files, workspace) do
-    rendered =
-      Enum.map_join(files, "\n\n", fn {path, contents} ->
-        "### #{display_path(path, workspace.root)}\n\n#{String.trim(contents)}"
-      end)
+  defp file_prompt(title, files, workspace),
+    do: "## #{title}\n\n#{render_files(files, workspace.root)}"
 
-    "## #{title}\n\n#{rendered}"
+  defp render_files(files, root) do
+    Enum.map_join(files, "\n\n", fn {path, contents} ->
+      "### #{display_path(path, root)}\n\n#{String.trim(contents)}"
+    end)
   end
 
   defp display_path(path, root) do

@@ -13,13 +13,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
   setup c do
     server = start_supervised!({Episodes.Local, scope: c.scope})
 
-    {:ok, grant} =
-      Episodes.new(
-        backend: {Episodes.Local, server},
-        scope: c.scope,
-        epoch: "v1",
-        authorize: fn _, _ -> :allow end
-      )
+    grant = episode_grant(server, c.scope, "v1")
 
     source = Entry.new(:user, %{"text" => c.corrected})
 
@@ -118,8 +112,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     {reader, provider} =
       start(c, [Scripted.complete(c.corrected), Scripted.complete("ok")], callback)
 
-    say(reader, c.task)
-    [request] = Scripted.requests(provider)
+    [request] = requests_after(reader, provider, c.task)
     assert [quote] = injected(request)
     assert quote =~ c.corrected
 
@@ -129,8 +122,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     assert {:ok, %{"delivered" => true}} = Memory.receipt(reader, id, "continuity.recall")
     assert {:ok, nil} = SourceMemory.receipt(reader, "relations.memory")
     assert :ok = Episodes.forget(c.history, c.version)
-    say(reader, c.task)
-    refute input(List.last(Scripted.requests(provider))) =~ c.corrected
+    refute input(last_request_after(reader, provider, c.task)) =~ c.corrected
   end
 
   test "a generation change between selection and read or a short budget adds no evidence", c do
@@ -143,39 +135,63 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     end
 
     {session, p} = start(c, answers(1), callback)
-    say(session, c.task)
-    assert injected(hd(Scripted.requests(p))) == []
+    assert_withheld_after(session, p, c.task, c.corrected, "capture_pending")
+    assert Agent.get(n, & &1) == 2
 
     {session, p} =
       start(%{c | id: "tight"}, answers(1), fn _, _ -> {:ok, [c.pair]} end, max_bytes: 8)
 
-    say(session, c.task)
-    assert injected(hd(Scripted.requests(p))) == []
-
-    assert {:ok, %{"outcome" => "over_budget"}} =
-             SourceMemory.receipt(session, "continuity.recall")
+    assert_withheld_after(session, p, c.task, c.corrected, "over_budget")
   end
 
   test "explicit relationship search returns references only and fetch uses current authority",
        c do
-    script = [
+    lookup =
       Scripted.tool_call("lookup", "episode_search", %{
         "relation" => "lineage",
         "subject" => "Queue"
-      }),
-      Scripted.tool_call("fetch", "episode_fetch", c.pair),
-      Scripted.complete("ok")
-    ]
+      })
 
-    {reader, p} = start(c, script, fn _, @query -> {:ok, [c.pair]} end, focus: nil, mode: :tool)
-    say(reader, "Find the change")
-    [first, second, last] = Scripted.requests(p)
-    refute input(first) =~ c.corrected
-    refute input(second) =~ c.corrected
-    assert input(second) =~ c.pair["revision"]
-    assert input(last) =~ c.corrected
-    assert Enum.all?(Scripted.requests(p), &(injected(&1) == []))
-    assert Enum.count(Session.snapshot(reader).entries, &(&1.type == :tool_result)) == 2
+    fetch = Scripted.tool_call("fetch", "episode_fetch", c.pair)
+    callback = fn _, @query -> {:ok, [c.pair]} end
+    {:ok, access} = Agent.start_link(fn -> {:ok, c.history} end)
+    reader = fn _ -> Agent.get(access, & &1) end
+
+    for id <- ["allowed", "revoked"] do
+      expand = fn _ ->
+        if id == "revoked", do: Agent.update(access, fn _ -> :deny end)
+        fetch
+      end
+
+      {session, p} =
+        start(%{c | id: id}, [lookup, expand | answers(1)], callback,
+          focus: nil,
+          mode: :tool,
+          reader: reader
+        )
+
+      [first, second, last] = requests_after(session, p, "Find the change")
+      refute input(first) =~ c.corrected
+      refute input(second) =~ c.corrected
+      assert input(second) =~ c.pair["revision"]
+      assert Enum.all?(Scripted.requests(p), &(injected(&1) == []))
+
+      assert [search, result] =
+               Enum.filter(Session.snapshot(session).entries, &(&1.type == :tool_result))
+
+      assert %{"call_id" => "lookup", "error" => false} = search.payload
+      assert %{"call_id" => "fetch", "name" => "episode_fetch"} = result.payload
+
+      if id == "allowed" do
+        assert result.payload["error"] == false
+        assert input(last) =~ c.corrected
+      else
+        assert result.payload["error"] == true
+        refute input(last) =~ c.corrected
+      end
+
+      GenServer.stop(session)
+    end
   end
 
   test "typed graph lookups never enter the configured text ranker", c do
@@ -241,8 +257,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
     end
 
     {session, p} = start(c, [expire, Scripted.complete("ok")], callback)
-    say(session, c.task)
-    [first, retry] = Scripted.requests(p)
+    [first, retry] = requests_after(session, p, c.task)
     assert [quote] = injected(first)
     assert quote =~ c.corrected
     assert injected(retry) == []
@@ -252,6 +267,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
 
   defp start(c, script, callback, opts \\ []) do
     {mode, opts} = Keyword.pop(opts, :mode, :both)
+    {reader, opts} = Keyword.pop(opts, :reader, fn _ -> {:ok, c.history} end)
 
     options =
       Keyword.merge(
@@ -259,7 +275,7 @@ defmodule Lemieux.Extensions.Continuity.RelationshipsTest do
           authorize: fn id -> {:ok, id, "v1", nil} end,
           timeout_ms: 5_000,
           focus: fn _, _ -> {:episodes, @query} end,
-          episodes: [mode: mode, reader: fn _ -> {:ok, c.history} end, relationships: callback]
+          episodes: [mode: mode, reader: reader, relationships: callback]
         ],
         opts
       )

@@ -40,8 +40,6 @@ defmodule Lemieux.Context.Forecast do
       {:ok, tokens} when is_integer(tokens) and tokens > 0 -> {:ok, tokens}
       _unknown -> :unknown
     end
-  rescue
-    _error -> :unknown
   catch
     _kind, _reason -> :unknown
   end

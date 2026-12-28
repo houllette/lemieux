@@ -164,16 +164,11 @@ defmodule Lemieux.Supervisor do
     # after it is re-mounted with the shipped one.
     :persistent_term.put(admission_key(name), {admission, provider_limiter(name)})
 
-    # Every child's name is derived from the mount's, which is what makes two
-    # runtimes in one VM a matter of passing a different :name rather than a
-    # fight over globals.
     children = [
       {Registry, keys: :unique, name: registry(name)},
       {admission, Keyword.put(admission_opts, :name, provider_limiter(name))},
-      # Provider streams and tool calls run here rather than under the session
-      # itself. A session that linked its own work would die with a crashing
-      # tool, taking a transcript's worth of unpersisted state with it; here a
-      # crash arrives as a message the session can turn into an entry.
+      # Links stop provider streams and tools if their session dies. The
+      # session traps exits so a task failure can become a transcript entry.
       {Task.Supervisor, name: task_supervisor(name)},
       {Registry, keys: :unique, name: background_registry(name)},
       {DynamicSupervisor, name: background_supervisor(name), strategy: :one_for_one},

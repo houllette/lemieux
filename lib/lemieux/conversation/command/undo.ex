@@ -196,8 +196,7 @@ defmodule Lemieux.Conversation.Command.Undo do
   # than handed to a renderer that expects UTF-8.
   defp display(name), do: if(String.valid?(name), do: name, else: String.replace_invalid(name))
 
-  # One line per reason, naming everything it applies to, so ten commands run
-  # outside a repository read as one sentence and not ten.
+  # Group failures so ten commands outside a repository need only one explanation.
   defp not_undone(items) do
     items
     |> Enum.group_by(& &1.reason, & &1.subject)

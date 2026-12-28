@@ -16,15 +16,7 @@ defmodule Lemieux.Checkpoint.WindowTest do
     LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n"})
   end
 
-  setup %{tmp_dir: tmp_dir} = ctx do
-    work = LemieuxTest.GitFixture.checkout(ctx, "work")
-
-    %{
-      store: Path.join(tmp_dir, "checkpoints"),
-      work: work,
-      ctx: %{cwd: work, session_id: "s1", call_id: "c1"}
-    }
-  end
+  setup {LemieuxTest.CheckpointFixtures, :checkout}
 
   defp windows(store, turn),
     do: Path.wildcard(Path.join(store, "s1/turns/#{turn}/commands/*.json"))
@@ -76,8 +68,7 @@ defmodule Lemieux.Checkpoint.WindowTest do
     work: work,
     ctx: ctx
   } do
-    runtime = :"lemieux_window_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     tasks = Lemieux.Supervisor.task_supervisor(runtime)
 
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")

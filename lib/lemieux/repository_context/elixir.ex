@@ -99,9 +99,7 @@ defmodule Lemieux.RepositoryContext.Elixir do
     }
 
     state =
-      paths
-      |> Stream.take(limits.max_files + 1)
-      |> Enum.reduce_while(initial, fn path, acc ->
+      Enum.reduce_while(paths, initial, fn path, acc ->
         if acc.examined >= limits.max_files or acc.item_count >= limits.max_items or
              System.monotonic_time(:millisecond) - started >= limits.timeout_ms do
           {:halt, %{acc | complete?: false}}
@@ -287,21 +285,15 @@ defmodule Lemieux.RepositoryContext.Elixir do
     target = module_name(target, module)
 
     acc =
-      if target == "",
-        do: acc,
-        else:
-          add(
-            acc,
-            "reference",
-            qualify(target, function, length(args)),
-            meta,
-            module,
-            path,
-            digest
-          )
+      if target == "" do
+        acc
+      else
+        symbol = qualify(target, function, length(args))
 
-    acc =
-      if target == "", do: acc, else: add(acc, "dependency", target, meta, module, path, digest)
+        acc
+        |> add("reference", symbol, meta, module, path, digest)
+        |> add("dependency", target, meta, module, path, digest)
+      end
 
     walk(args, module, acc, path, digest)
   end

@@ -236,8 +236,6 @@ defmodule Lemieux.Conversation.Command.Diff do
     end
   end
 
-  defp bounded(""), do: ""
-
   defp bounded(diff) do
     lines = String.split(diff, "\n")
 

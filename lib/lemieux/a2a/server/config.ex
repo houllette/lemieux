@@ -1,10 +1,10 @@
 defmodule Lemieux.A2A.Server.Config do
   @moduledoc false
 
-  alias Lemieux.A2A.{Card, Message, Skill}
+  alias Lemieux.A2A.{Card, Message}
 
   @limit_keys ~w(max_concurrency max_tasks retention_ms task_timeout_ms max_input_bytes
-                 max_output_bytes max_total_requests)a
+                 max_output_bytes max_total_requests max_requests)a
 
   @doc "Validates numeric server limit options."
   @spec validate_options(opts :: keyword()) :: :ok | {:error, :invalid_a2a_limits}
@@ -14,11 +14,7 @@ defmodule Lemieux.A2A.Server.Config do
         not Keyword.has_key?(opts, key) or (is_integer(opts[key]) and opts[key] > 0)
       end)
 
-    valid_requests? =
-      not Keyword.has_key?(opts, :max_requests) or
-        (is_integer(opts[:max_requests]) and opts[:max_requests] > 0)
-
-    if valid_limits? and valid_requests?, do: :ok, else: {:error, :invalid_a2a_limits}
+    if valid_limits?, do: :ok, else: {:error, :invalid_a2a_limits}
   end
 
   @doc "Validates capability, interface and callback options."
@@ -67,34 +63,29 @@ defmodule Lemieux.A2A.Server.Config do
   @doc "Builds the public agent card described by server and session options."
   @spec describe(opts :: keyword(), session_opts :: keyword()) :: Card.t()
   def describe(opts, session_opts) do
+    snapshot = %{
+      id: to_string(node()),
+      tools: session_opts[:tools],
+      cwd: Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
+    }
+
+    card_opts =
+      Keyword.take(opts, ~w(name description skills input_modes output_modes
+                            security_schemes security_requirements)a)
+
     Card.for_session(
-      %{
-        id: to_string(node()),
-        model: opts[:model],
-        cwd: Keyword.get_lazy(opts, :cwd, &File.cwd!/0)
-      },
-      name: opts[:name],
-      description: opts[:description],
-      skills:
-        Keyword.get_lazy(opts, :skills, fn ->
-          Skill.from_tools(%{
-            cwd: Keyword.get_lazy(opts, :cwd, &File.cwd!/0),
-            tools: session_opts[:tools]
-          })
-        end),
-      interfaces: interfaces(opts),
-      capabilities: %{
-        streaming: Keyword.get(opts, :streaming, true),
-        push_notifications: not is_nil(opts[:push_target]),
-        extended_agent_card: not is_nil(opts[:extended_card]),
-        extensions: Keyword.get(opts, :extensions, [])
-      },
-      input_modes: Keyword.get(opts, :input_modes, ["text/plain", "application/json"]),
-      output_modes: Keyword.get(opts, :output_modes, ["text/plain"]),
-      details: Keyword.get(opts, :card_details, %{}),
-      version: Keyword.get(opts, :card_version, "1.0"),
-      security_schemes: Keyword.get(opts, :security_schemes, %{}),
-      security_requirements: Keyword.get(opts, :security_requirements, [])
+      snapshot,
+      Keyword.merge(card_opts,
+        interfaces: interfaces(opts),
+        capabilities: %{
+          streaming: Keyword.get(opts, :streaming, true),
+          push_notifications: not is_nil(opts[:push_target]),
+          extended_agent_card: not is_nil(opts[:extended_card]),
+          extensions: Keyword.get(opts, :extensions, [])
+        },
+        details: Keyword.get(opts, :card_details, %{}),
+        version: Keyword.get(opts, :card_version, "1.0")
+      )
     )
   end
 

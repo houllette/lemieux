@@ -1,5 +1,3 @@
-# What this screen calls the session and the colours it draws: `/name`,
-# `/color`, `/theme`, and the terminal title that follows the name.
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Appearance do
     @moduledoc "Performs `/name`, `/color` and `/theme` for a `Lemieux.TUI`, and keeps its title."
@@ -10,9 +8,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.Transcript
 
-    # The colours `/color` accepts by name, in the order the menu offers them,
-    # which is alphabetical for the reason every other menu is: fifteen names
-    # nobody can see at once are fifteen names somebody has to scan for.
+    # The named accents accepted by `/color`, in alphabetical order.
     # Atoms rather than a map of strings, so a name typed at the prompt is
     # matched against this list instead of reaching `String.to_atom/1`.
     @accents [
@@ -209,8 +205,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Transcript.say(state, :lmx, "accent: #{accent_label(Screen.accent(state))}")
     end
 
-    # What the session is called when `/name` has not been used, which is what
-    # every other interface calls it and therefore what a warning has to name.
     defp derived_name(%TUI{id: id}) when is_binary(id), do: Shorthand.of(id)
     defp derived_name(_state), do: "this session"
 
@@ -218,22 +212,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       normalised = colour |> String.trim() |> String.downcase() |> String.replace("-", "_")
 
       case Enum.find(@accents, &(Atom.to_string(&1) == normalised)) do
-        nil -> parse_hex(normalised)
+        nil -> Theme.parse_hex(normalised)
         accent -> {:ok, accent}
       end
     end
-
-    # Six hex digits and nothing else. A three-digit form and the named CSS
-    # colours would both be a colour vocabulary this module would then own;
-    # `#rrggbb` is the one spelling every terminal-facing tool already takes.
-    defp parse_hex("#" <> digits) when byte_size(digits) == 6 do
-      case Base.decode16(digits, case: :mixed) do
-        {:ok, <<red, green, blue>>} -> {:ok, {:rgb, red, green, blue}}
-        :error -> :error
-      end
-    end
-
-    defp parse_hex(_colour), do: :error
 
     defp accent_label({:rgb, red, green, blue}),
       do: "#" <> Base.encode16(<<red, green, blue>>, case: :lower)

@@ -85,6 +85,11 @@ defmodule Lemieux.Environment do
           type: :file | :directory | :symlink | :other
         }
 
+  @doc false
+  @spec command_error(reason :: term()) :: String.t()
+  def command_error(reason) when is_binary(reason), do: reason
+  def command_error(reason), do: inspect(reason)
+
   @doc "Formats a file failure with an actionable hint for protected sandbox paths."
   @spec file_error(reason :: term(), environment :: t(), cwd :: Path.t(), path :: Path.t()) ::
           String.t()
@@ -293,11 +298,8 @@ defmodule Lemieux.Environment do
       else: {:error, :unsupported}
   end
 
-  defp optional_call(module, function, args) when is_atom(module) do
-    if exported?(module, function, length(args) + 1),
-      do: apply(module, function, [nil | args]),
-      else: {:error, :unsupported}
-  end
+  defp optional_call(module, function, args) when is_atom(module),
+    do: optional_call({module, nil}, function, args)
 
   # `function_exported?/3` answers about a *loaded* module, and code loading is lazy
   # outside a release built in embedded mode. Without the ensure, the first call in

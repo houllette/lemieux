@@ -23,6 +23,7 @@ defmodule Lemieux.Providers.ReqLLM.History do
 
     policy = %{
       mode: media_mode(target_model),
+      tool_error_metadata?: tool_error_metadata?(target_model),
       accepts: catalog_modalities(target_model),
       replay:
         if(request.model == target_model and Wire.persistent?(request.params), do: target_model)
@@ -33,7 +34,6 @@ defmodule Lemieux.Providers.ReqLLM.History do
       |> without_abandoned_attempts()
       |> Enum.flat_map(&messages(&1, thinking, policy))
       |> settle_follow_ups()
-      |> tool_error_metadata(target_model)
 
     Context.new(system ++ messages)
   end
@@ -66,9 +66,8 @@ defmodule Lemieux.Providers.ReqLLM.History do
     end
   end
 
-  # Collects each run of tool messages' follow-up attachments into one user
-  # message after the run. Tool results must answer the assistant's calls
-  # immediately and together, so nothing may come between them.
+  # Tool results must answer the assistant's calls immediately and together.
+  # A user message between results breaks that sequence.
   defp settle_follow_ups(items), do: settle(items, [], [])
 
   defp settle([], settled, pending), do: Enum.reverse(follow_up(pending, settled))
@@ -85,10 +84,8 @@ defmodule Lemieux.Providers.ReqLLM.History do
   defp follow_up([], settled), do: settled
   defp follow_up(parts, settled), do: [Context.user(parts) | settled]
 
-  # What happens to an assistant turn's thinking content: `:drop` for a model
-  # that does not think, `:signed` for a Claude wire (kept only beside signed
-  # Anthropic details), `:keep` otherwise. Reasoning follows the logical model;
-  # signatures follow the wire, which is what validates them.
+  # Reasoning follows the logical model. The target wire determines
+  # which signatures are valid when replaying that reasoning.
   defp thinking_policy(model, target_model) do
     cond do
       not thinks?(model) -> :drop
@@ -134,25 +131,13 @@ defmodule Lemieux.Providers.ReqLLM.History do
       (failed? or match?(%{"partial" => true}, payload))
   end
 
-  defp tool_error_metadata(messages, target_model) do
-    # req_llm consumes `:is_error` for Anthropic and its cloud hosts, while its
-    # OpenAI-style encoder copies metadata verbatim onto the wire. ZAI rejects that
-    # field with HTTP 400 after every denied or failed tool, so only transports that
-    # consume the annotation receive it. The textual failure and the durable
-    # transcript status remain available everywhere.
-    if Wire.claude_wire?(target_model) or
-         ModelSpec.provider(target_model) in ~w(amazon_bedrock google_vertex) do
-      messages
-    else
-      Enum.map(messages, fn
-        %Message{role: :tool} = message ->
-          %{message | metadata: Map.delete(message.metadata, :is_error)}
-
-        message ->
-          message
-      end)
-    end
-  end
+  # ReqLLM consumes :is_error for Anthropic and its cloud hosts. Its OpenAI
+  # encoder forwards the field verbatim, which ZAI rejects with HTTP 400.
+  # The failure text and transcript status remain available everywhere.
+  defp tool_error_metadata?(target_model),
+    do:
+      Wire.claude_wire?(target_model) or
+        ModelSpec.provider(target_model) in ~w(amazon_bedrock google_vertex)
 
   # A transcript outlives the model that produced it: `lmx --resume ID --model
   # openai:gpt-4o-mini` replays a conversation Claude thought its way through. The
@@ -209,24 +194,27 @@ defmodule Lemieux.Providers.ReqLLM.History do
     |> restore_replay(payload, policy.replay)
   end
 
-  defp messages(%Entry{type: :tool_result, payload: payload}, _thinking, media) do
+  defp messages(%Entry{type: :tool_result, payload: payload}, _thinking, policy) do
     # Anthropic has a first-class `is_error` bit on tool results. Dropping the
     # transcript's error status here made a failed call indistinguishable from
     # a successful one after resume, and made a blank failure look exactly like
     # an empty success even in the request immediately following the call.
-    metadata = if payload["error"] == true, do: %{is_error: true}, else: %{}
+    metadata =
+      if policy.tool_error_metadata? and payload["error"] == true,
+        do: %{is_error: true},
+        else: %{}
 
     # An attachment this model cannot take comes back as a sentence saying so,
     # which belongs with the result's text rather than in a message of its own.
     {notes, parts} =
       payload
       |> Map.get("attachments", [])
-      |> Enum.flat_map(&attachment(&1, media))
+      |> Enum.flat_map(&attachment(&1, policy))
       |> Enum.split_with(&(&1.type == :text))
 
     output = Enum.join([tool_result_output(payload) | Enum.map(notes, & &1.text)], "\n")
 
-    tool_result(payload, output, metadata, parts, media.mode)
+    tool_result(payload, output, metadata, parts, policy.mode)
   end
 
   defp messages(%Entry{}, _thinking, _media), do: []
@@ -294,12 +282,8 @@ defmodule Lemieux.Providers.ReqLLM.History do
 
   defp tool_result_output(payload), do: payload["output"]
 
-  # An assistant turn stripped down to nothing is dropped rather than sent
-  # empty: providers reject a contentless assistant message as readily as they
-  # reject thinking they do not understand, and a turn that was only thinking
-  # said nothing the conversation needs — nor can it be a request's last
-  # message, whose final block carries Anthropic's cache breakpoint and a
-  # thinking block may not.
+  # Providers reject empty assistant messages, and a final thinking block
+  # cannot carry Anthropic's cache breakpoint.
   defp assistant(parts, payload, thinks?) do
     calls = tool_calls(payload)
 
@@ -336,13 +320,8 @@ defmodule Lemieux.Providers.ReqLLM.History do
   # sent. Transcripts are forward-compatible within a schema version, so a newer
   # lemieux may have written a kind this one has no part type for, and a message
   # assembled out of `nil` is a provider 400 on a turn whose text was fine.
-  # An image for a model the catalog says cannot view images is a refusal of the
-  # whole request, and of every later one, since the transcript keeps it: a
-  # `/model` switch from Claude to a text-only model would otherwise end the
-  # session. So it is described instead. Only a known absence counts — a model
-  # the catalog has no data for keeps receiving what the person attached, as it
-  # always did. Documents are left alone: the catalog is patchier about PDFs
-  # than images, and one wrongly withheld is a file the person asked about.
+  # Substitute text only when the catalog rules out images. Keep PDFs
+  # because catalog coverage is patchier and a mistaken omission loses a file.
   defp attachment(%{"kind" => "image"} = attachment, %{accepts: [_ | _] = accepts}) do
     if :image in accepts,
       do: attachment(attachment),

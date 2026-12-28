@@ -27,12 +27,7 @@ defmodule Lemieux.ExtensionCompareTest do
   end
 
   test "builder resolves an absent implicit default from the connection but preserves explicit choices" do
-    previous = System.get_env("LMX_MODEL")
-    System.delete_env("LMX_MODEL")
-
-    on_exit(fn ->
-      if previous, do: System.put_env("LMX_MODEL", previous), else: System.delete_env("LMX_MODEL")
-    end)
+    LemieuxTest.GlobalState.clear_env(["LMX_MODEL"])
 
     {:ok, options} = Options.parse(["--build-ext", "--quota"])
     options = %{options | model: "test:absent"}
@@ -97,8 +92,7 @@ defmodule Lemieux.ExtensionCompareTest do
 
   test "compare plans without dispatch, repeats its selected search and records real request effort",
        %{tmp_dir: root} do
-    cwd = Path.join(root, "case")
-    File.mkdir!(cwd)
+    cwd = LemieuxTest.Paths.new_directory!(root, "case")
     suite = Path.join(root, "suite.json")
 
     File.write!(

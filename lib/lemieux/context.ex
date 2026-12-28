@@ -31,11 +31,9 @@ defmodule Lemieux.Context do
   Preflight also checks the prepared request's size, but cannot claim provider
   exactness without a host-supplied counter.
 
-  A second, smaller gap: usage rides on the `:assistant` entry, and a turn that
-  produced nothing at all — no text, no thinking, no tool call — persists no
-  such entry, so what that request cost is not counted. It is a degenerate
-  answer rather than a common one, and the position is measured again by the
-  next request that produces something.
+  Even an empty answer can carry usage. The partial assistant entry keeps
+  that charge across resume. If the provider sends no usage, the transcript
+  cannot account for the request's cost.
 
   ## Cache reads are context
 
@@ -152,8 +150,8 @@ defmodule Lemieux.Context do
   One band of `composition/2`: a labelled part of the context window.
 
   `tokens` is provider-measured for `:output` and `:free` and apportioned by
-  byte share for the three parts that were sent. `fraction` is of the window
-  when one is known, and of the measured position when none is.
+  byte share for the three parts that were sent. `fraction` uses the window
+  size unless it is unknown or exceeded, when it uses the measured position.
   """
   @type segment :: %{
           key: :system | :tools | :conversation | :sent | :output | :free,
@@ -239,12 +237,12 @@ defmodule Lemieux.Context do
   twice.
   """
   @spec delegated_usages(entries :: [Entry.t()]) :: [map()]
-  def delegated_usages(entries) do
-    Enum.flat_map(entries, fn
-      %Entry{type: :subagent_result, payload: %{"usage" => usage}} when is_map(usage) -> [usage]
-      _entry -> []
-    end)
-  end
+  def delegated_usages(entries), do: Enum.flat_map(entries, &child_usages/1)
+
+  defp child_usages(%Entry{type: :subagent_result, payload: %{"usage" => usage}})
+       when is_map(usage), do: [usage]
+
+  defp child_usages(_entry), do: []
 
   @doc """
   Applies provider-reported usage to the current context position.
@@ -275,16 +273,7 @@ defmodule Lemieux.Context do
   @doc "Invalidates the measured window position and includes the summariser's usage."
   @spec after_compaction(context :: t(), usage :: map() | nil) :: t()
   def after_compaction(%__MODULE__{} = context, usage \\ nil) do
-    spent =
-      if is_map(usage) do
-        request = breakdown(usage)
-
-        context.spent
-        |> add_breakdown(request)
-        |> Map.put(:requests, context.spent.requests + 1)
-      else
-        context.spent
-      end
+    spent = if is_map(usage), do: add_spent(context.spent, usage), else: context.spent
 
     %{
       context
@@ -292,7 +281,7 @@ defmodule Lemieux.Context do
         measured?: false,
         compacted?: true,
         fraction: nil,
-        current: %{input: 0, output: 0, cached: 0, cache_write: 0},
+        current: empty_breakdown(),
         spent: spent
     }
   end
@@ -362,9 +351,7 @@ defmodule Lemieux.Context do
         remaining = kept + payload_bytes(summary)
         conversation = div(bands.conversation * remaining, bands.bytes)
 
-        # The model's last answer is in the tail a compaction keeps — the cut
-        # is at a turn boundary in the older seventy per cent — so it is still
-        # in the window afterwards and still counted here.
+        # This estimate assumes the cut retains the last answer.
         after_tokens = bands.system + bands.tools + conversation + current.output
 
         %{before: tokens, after: min(after_tokens, tokens)}
@@ -411,10 +398,8 @@ defmodule Lemieux.Context do
     end)
   end
 
-  # The denominator every band is a fraction of. The window when one is
-  # known, so the bar shows how much room is left; the position otherwise, so
-  # a model nobody has published limits for still gets a readable split
-  # instead of a bar of nothing.
+  # Scale to the position for unknown limits and overflow so the bands
+  # still fit the bar.
   defp whole(%__MODULE__{window: window, tokens: tokens}) when is_integer(window) and window > 0,
     do: max(window, tokens)
 
@@ -441,9 +426,7 @@ defmodule Lemieux.Context do
 
   # The measured input split across the three things that were sent, by their share
   # of the bytes. Each band takes its floor and the last takes what is left, so the
-  # bands add up to the measured total exactly. `nil` rather than zeroes when there
-  # is no request to read shares off, which is a different thing from a request
-  # that sent nothing.
+  # bands add up exactly. Missing or zero-byte requests give a single sent band.
   defp apportioned(sent, entries) do
     case request_bytes(entries) do
       nil ->
@@ -462,10 +445,7 @@ defmodule Lemieux.Context do
     end
   end
 
-  # The newest `:request` entry is the one the measured usage belongs to.
-  # Walked from the newest so a long transcript costs one step, and `nil`
-  # rather than zeroes when there is none: no request means no shares, which
-  # is a different thing from a request that sent nothing.
+  # Auxiliary requests have their own inputs and do not measure the window.
   defp request_bytes(entries) do
     entries
     |> Enum.reverse()
@@ -554,37 +534,32 @@ defmodule Lemieux.Context do
   # lists, the first compaction or assistant entry settles the current position;
   # for oldest-first lists, the last one wins.
   defp scan({:newest_first, entries}) when is_list(entries) do
-    {current, usages, spent, delegated_usages, delegated} =
-      Enum.reduce(
-        entries,
-        {:none, [], empty_spent(), [], empty_breakdown()},
-        fn entry, {current, usages, spent, delegated_usages, delegated} ->
-          current = if current == :none, do: classify_current(entry), else: current
-          {usages, spent} = accumulate_usage(entry, usages, spent)
-          {delegated_usages, delegated} = accumulate_delegated(entry, delegated_usages, delegated)
-          {current, usages, spent, delegated_usages, delegated}
-        end
-      )
-
+    {current, usages, spent, delegated_usages, delegated} = scan(entries, &first_current/2)
     {unwrap_current(current), usages, spent, delegated_usages, delegated}
   end
 
   defp scan(entries) when is_list(entries) do
-    {current, usages, spent, delegated_usages, delegated} =
-      Enum.reduce(
-        entries,
-        {:none, [], empty_spent(), [], empty_breakdown()},
-        fn entry, {current, usages, spent, delegated_usages, delegated} ->
-          current = latest_current(current, entry)
-          {usages, spent} = accumulate_usage(entry, usages, spent)
-          {delegated_usages, delegated} = accumulate_delegated(entry, delegated_usages, delegated)
-          {current, usages, spent, delegated_usages, delegated}
-        end
-      )
+    {current, usages, spent, delegated_usages, delegated} = scan(entries, &latest_current/2)
 
     {unwrap_current(current), Enum.reverse(usages), spent, Enum.reverse(delegated_usages),
      delegated}
   end
+
+  defp scan(entries, select_current) do
+    Enum.reduce(
+      entries,
+      {:none, [], empty_spent(), [], empty_breakdown()},
+      fn entry, {current, usages, spent, delegated_usages, delegated} ->
+        current = select_current.(current, entry)
+        {usages, spent} = accumulate_usage(entry, usages, spent)
+        {delegated_usages, delegated} = accumulate_delegated(entry, delegated_usages, delegated)
+        {current, usages, spent, delegated_usages, delegated}
+      end
+    )
+  end
+
+  defp first_current(:none, entry), do: classify_current(entry)
+  defp first_current(current, _entry), do: current
 
   defp latest_current(current, entry) do
     case classify_current(entry) do
@@ -609,32 +584,23 @@ defmodule Lemieux.Context do
   defp unwrap_current({:found, value}), do: value
   defp unwrap_current(:none), do: {empty_breakdown(), false, false, %{}}
 
-  defp accumulate_usage(%Entry{usage: usage}, usages, spent) when is_map(usage) do
-    request = breakdown(usage)
-
-    {[usage | usages],
-     %{
-       input: spent.input + request.input,
-       output: spent.output + request.output,
-       cached: spent.cached + request.cached,
-       cache_write: spent.cache_write + request.cache_write,
-       requests: spent.requests + 1
-     }}
-  end
+  defp accumulate_usage(%Entry{usage: usage}, usages, spent) when is_map(usage),
+    do: {[usage | usages], add_spent(spent, usage)}
 
   defp accumulate_usage(_entry, usages, spent), do: {usages, spent}
 
-  defp accumulate_delegated(
-         %Entry{type: :subagent_result, payload: %{"usage" => usage}},
-         delegated_usages,
-         delegated
-       )
-       when is_map(usage) do
-    {[usage | delegated_usages], add_breakdown(delegated, breakdown(usage))}
+  defp add_spent(spent, usage) do
+    spent
+    |> add_breakdown(breakdown(usage))
+    |> Map.put(:requests, spent.requests + 1)
   end
 
-  defp accumulate_delegated(_entry, delegated_usages, delegated),
-    do: {delegated_usages, delegated}
+  defp accumulate_delegated(entry, usages, delegated) do
+    case child_usages(entry) do
+      [usage] -> {[usage | usages], add_breakdown(delegated, breakdown(usage))}
+      [] -> {usages, delegated}
+    end
+  end
 
   defp empty_spent, do: Map.put(empty_breakdown(), :requests, 0)
 
@@ -642,27 +608,11 @@ defmodule Lemieux.Context do
   # to an older answer when the newest one lacks usage, made an unknown
   # position look like a small, fresh measurement (#158).
   defp measured_usage?(usage) do
-    reported? =
-      case Map.get(usage, "usage_reported") do
-        nil ->
-          true
-
-        true ->
-          true
-
-        %{} = reported ->
-          Map.get(reported, "input") != false and Map.get(reported, "output") != false
-
-        _unreported ->
-          false
-      end
-
     input = Map.get(usage, "input_tokens")
-    is_number(input) and input >= 0 and reported?
+    is_number(input) and input >= 0 and Lemieux.Usage.reported?(usage)
   end
 
   # The display sees direct usage before the durable :context projection.
-  # Count each usage event once, with the same additive classes as spent/1.
   @doc false
   @spec display_tokens(usage :: map()) :: {non_neg_integer(), non_neg_integer(), boolean()}
   def display_tokens(usage) do
@@ -746,11 +696,8 @@ defmodule Lemieux.Context do
   @doc """
   Whether the window is full enough to compact.
 
-  Always false when the window is unknown. A session whose model `req_llm` has
-  never heard of should keep running rather than compact on a guess — the
-  worst case is the provider's own "too many tokens" error, which is a clear
-  message, while compacting on a wrong window silently throws away a
-  conversation that had room.
+  An unknown fraction returns false. The session can still plan compaction
+  using its fallback window unless the host disables that fallback with `nil`.
   """
   @spec full?(context :: t(), threshold :: float()) :: boolean()
   def full?(%__MODULE__{fraction: nil}, _threshold), do: false

@@ -3,26 +3,16 @@ defmodule Lemieux.Session.ExtensionUsageTest do
 
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
+  setup {SessionFixtures, :runtime}
 
-  test "a paid extension checkpoint counts against the session budget after resume", %{
-    tmp_dir: dir
-  } do
-    runtime = :"extension_usage_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(dir)
-    provider = Scripted.new([Scripted.complete("done")], estimated_cost_usd: 0.006)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: store,
-        model: "test:model",
-        max_cost_usd: 0.01,
-        subscriber: self()
+  test "a paid extension checkpoint counts against the session budget after resume", context do
+    {session, provider} =
+      SessionFixtures.start_session(context, [Scripted.complete("done")],
+        estimated_cost_usd: 0.006,
+        max_cost_usd: 0.01
       )
 
     id = Session.id(session)
@@ -49,19 +39,10 @@ defmodule Lemieux.Session.ExtensionUsageTest do
     assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: 0.005}}}}
     assert Scripted.requests(provider) == []
 
-    DynamicSupervisor.terminate_child(
-      Lemieux.Supervisor.session_supervisor(runtime),
-      session
-    )
+    ^id = SessionFixtures.stop(context, session)
 
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: store,
-        resume: id,
-        max_cost_usd: 0.01
-      )
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id, script: [], max_cost_usd: 0.01, subscriber: nil)
 
     assert %{spent_usd: 0.005, max_cost_usd: 0.01} = Session.budget(resumed)
 
@@ -69,23 +50,14 @@ defmodule Lemieux.Session.ExtensionUsageTest do
              Session.document(resumed, "systemone_compaction")
   end
 
-  test "an interrupted charge blocks the next capped dispatch, including after recovery", %{
-    tmp_dir: dir
-  } do
-    runtime = :"extension_pending_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    scripted = Scripted.new([Scripted.complete("must not run")], estimated_cost_usd: 0.01)
+  test "an interrupted charge blocks the next capped dispatch, including after recovery",
+       context do
+    {session, scripted} =
+      SessionFixtures.start_session(context, [Scripted.complete("must not run")],
+        max_cost_usd: 0.10,
+        estimated_cost_usd: 0.01
+      )
 
-    opts = [
-      supervisor: runtime,
-      provider: scripted,
-      store: JSONL.new(dir),
-      model: "test:model",
-      max_cost_usd: 0.10,
-      subscriber: self()
-    ]
-
-    {:ok, session} = Lemieux.start_session(opts)
     id = Session.id(session)
 
     owner = self()
@@ -103,31 +75,26 @@ defmodule Lemieux.Session.ExtensionUsageTest do
     :ok = Session.prompt(session, "continue")
     assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil}}}}
 
-    :ok =
-      DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(runtime), session)
+    ^id = SessionFixtures.stop(context, session)
 
-    {:ok, resumed} = Lemieux.resume_session(Keyword.put(opts, :resume, id))
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id,
+        model: "test:model",
+        provider: scripted,
+        max_cost_usd: 0.10
+      )
+
     assert Session.snapshot(resumed).spent_usd == nil
     :ok = Session.prompt(resumed, "try again")
     assert_receive {:lemieux, ^id, {:finished, {:budget, %{spent: nil}}}}
     assert Scripted.requests(scripted) == []
   end
 
-  test "a declined call releases its reservation and a stale writer settles exactly once", %{
-    tmp_dir: dir
-  } do
-    runtime = :"extension_settle_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  test "a declined call releases its reservation and a stale writer settles exactly once",
+       context do
+    {session, provider} =
+      SessionFixtures.start_session(context, [], max_cost_usd: 1, subscriber: nil)
 
-    opts = [
-      supervisor: runtime,
-      provider: Scripted.new([]),
-      store: JSONL.new(dir),
-      model: "test:model",
-      max_cost_usd: 1
-    ]
-
-    {:ok, session} = Lemieux.start_session(opts)
     id = Session.id(session)
     usage = %{"model" => "test", "input_tokens" => 4, "output_tokens" => 1, "cost_usd" => 0.03}
 
@@ -151,25 +118,22 @@ defmodule Lemieux.Session.ExtensionUsageTest do
     assert Session.snapshot(session).usage.direct["input_tokens"] == 4
     assert Session.budget(session).spent_usd == 0.03
 
-    :ok =
-      DynamicSupervisor.terminate_child(Lemieux.Supervisor.session_supervisor(runtime), session)
+    ^id = SessionFixtures.stop(context, session)
 
-    {:ok, resumed} = Lemieux.resume_session(Keyword.put(opts, :resume, id))
+    {resumed, _provider} =
+      SessionFixtures.resume(context, id,
+        model: "test:model",
+        provider: provider,
+        max_cost_usd: 1,
+        subscriber: nil
+      )
+
     assert Session.budget(resumed).spent_usd == 0.03
   end
 
-  test "unknown external cost remains unknown, never zero", %{tmp_dir: dir} do
-    runtime = :"extension_unknown_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(dir),
-        model: "test:model",
-        max_cost_usd: 1.0
-      )
+  test "unknown external cost remains unknown, never zero", context do
+    {session, _provider} =
+      SessionFixtures.start_session(context, [], subscriber: nil, max_cost_usd: 1.0)
 
     usage = %{
       "model" => "local-scorer-1",
@@ -182,17 +146,8 @@ defmodule Lemieux.Session.ExtensionUsageTest do
     assert Session.budget(session).spent_usd == nil
   end
 
-  test "a stale document writer still records its paid external usage", %{tmp_dir: dir} do
-    runtime = :"extension_conflict_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(dir),
-        model: "test:model"
-      )
+  test "a stale document writer still records its paid external usage", context do
+    {session, _provider} = SessionFixtures.start_session(context, [], subscriber: nil)
 
     assert {:ok, %{revision: 1}} = Session.put_document(session, "judge", 0, %{"winner" => true})
 

@@ -7,13 +7,10 @@ defmodule Lemieux.Eval do
   end offering `/attach` has neither — it has a pid — so these three
   functions ask the session for its runtime and go on from there.
 
-  They used to be on `Lemieux.Session`, for exactly that reason: the session
-  was the one thing that knew which runtime it belonged to. That put a
-  dependency on this opt-in tool inside the core loop, and every embedder
-  without the tool carried it. The session now names its runtime in
-  `Lemieux.Session.snapshot/1`, which is a fact about the session rather than
-  an opinion about evaluation nodes, and this module is the only place that
-  turns the fact into a sandbox address.
+  Keeping these functions here lets the core loop run without depending on
+  this optional tool. Lookup and detach use `Lemieux.Session.info/1`, while
+  attach also needs the session's environment to start a sandbox. All three
+  avoid copying the transcript.
 
   Attaching remains a person's decision, and remains dangerous:
   `Lemieux.Eval.Attach` says why.
@@ -40,8 +37,6 @@ defmodule Lemieux.Eval do
   @spec attached(session :: GenServer.server()) :: node() | nil
   def attached(session), do: Sandbox.target(context(session))
 
-  # `Session.info/1` avoids copying the transcript for lookups and detaches
-  # that never start a sandbox process.
   defp context(session) do
     %{id: id, supervisor: supervisor} = Session.info(session)
     %{session_id: id, supervisor: supervisor}

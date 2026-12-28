@@ -1,5 +1,6 @@
 defmodule Lemieux.Tools.ApplyPatchTest do
   use ExUnit.Case, async: true
+  import LemieuxTest.ToolFixtures, only: [write: 3]
 
   alias Lemieux.Environment.Local
   alias Lemieux.Tool.Result
@@ -27,15 +28,7 @@ defmodule Lemieux.Tools.ApplyPatchTest do
     end
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    %{ctx: %{cwd: tmp_dir, session_id: "s1", call_id: "c1", environment: Local}}
-  end
-
-  defp write(tmp_dir, name, contents) do
-    path = Path.join(tmp_dir, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
+  setup {LemieuxTest.ToolFixtures, :local}
 
   defp read(tmp_dir, name), do: File.read!(Path.join(tmp_dir, name))
 
@@ -327,10 +320,7 @@ defmodule Lemieux.Tools.ApplyPatchTest do
 
   describe "in a session that tracks what it has read" do
     setup %{ctx: ctx} do
-      runtime = :"lemieux_apply_patch_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-      session_id = "01PATCH#{System.unique_integer([:positive])}"
-      %{ctx: Map.merge(ctx, %{session: self(), supervisor: runtime, session_id: session_id})}
+      %{ctx: LemieuxTest.ToolFixtures.with_session(ctx, "01PATCH")}
     end
 
     test "deleting a file the session has not read is refused", %{tmp_dir: tmp_dir, ctx: ctx} do

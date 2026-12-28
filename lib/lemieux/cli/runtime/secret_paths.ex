@@ -192,8 +192,7 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
         do: Sandbox.real(path)
   end
 
-  # The transcript directory exists to hold transcripts, so it is lmx's own
-  # wherever it is; only the work can keep it in reach.
+  # lmx owns transcript directories wherever they live, subject to the same protected paths.
   defp directory(nil, _rules), do: []
 
   defp directory(path, rules) do
@@ -220,7 +219,6 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
     end
   end
 
-  # What hiding must never cover, as the sandbox will see it.
   defp protected(cwd) do
     [cwd, System.user_home(), System.tmp_dir(), "/tmp", "/var/tmp", "/private/tmp"]
     |> Enum.reject(&is_nil/1)

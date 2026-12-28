@@ -47,13 +47,7 @@ defmodule Lemieux.Benchmark.Grader.Command do
   @spec grade(grader :: t(), task :: Task.t(), answer :: String.t()) ::
           {:ok, map()} | {:error, term()}
   def grade(%__MODULE__{} = grader, %Task{} = task, answer) when is_binary(answer) do
-    replacements = %{
-      "{answer}" => answer,
-      "{cwd}" => task.cwd,
-      "{task_id}" => task.id
-    }
-
-    command = interpolate(grader.command, replacements)
+    command = Command.interpolate(grader.command, task, "{answer}", answer)
 
     with {:ok, result} <-
            Command.run(command,
@@ -67,14 +61,6 @@ defmodule Lemieux.Benchmark.Grader.Command do
        |> Map.put("passed", result["exit_status"] == 0 and result["timed_out"] == false)
        |> Map.put("kind", "command")}
     end
-  end
-
-  defp interpolate(argv, replacements) do
-    Enum.map(argv, fn argument ->
-      Enum.reduce(replacements, argument, fn {placeholder, value}, expanded ->
-        String.replace(expanded, placeholder, value)
-      end)
-    end)
   end
 
   defp strings(values) do

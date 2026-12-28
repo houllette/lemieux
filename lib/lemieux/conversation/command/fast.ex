@@ -10,6 +10,7 @@ defmodule Lemieux.Conversation.Command.Fast do
   @behaviour Lemieux.Conversation.Command
 
   alias Lemieux.Conversation
+  alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Session
 
@@ -19,16 +20,13 @@ defmodule Lemieux.Conversation.Command.Fast do
       name: "fast",
       description: "compatibility shortcut for faster service (see /priority)",
       accepts_arguments?: true,
-      action: {:set_fast_mode, "MODE"},
-      actions: [{:set_fast_mode, "MODE"}]
+      action: {:set_fast_mode, "MODE"}
     }
   end
 
   @impl Lemieux.Conversation.Command
-  def parse(mode, _conversation) do
-    mode = String.trim(mode)
-    [{:set_fast_mode, if(mode == "", do: "toggle", else: mode)}]
-  end
+  def parse(mode, _conversation),
+    do: Command.argued(mode, {:set_fast_mode, "toggle"}, :set_fast_mode)
 
   @impl Lemieux.Conversation.Command
   def perform(acc, host, {:set_fast_mode, mode}) do

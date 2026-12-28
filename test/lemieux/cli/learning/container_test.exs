@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
   alias Lemieux.CLI.Learning.Repositories
   alias Lemieux.Contract
   alias Lemieux.Environment
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
   @moduletag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
   @image "python:3.13-alpine@sha256:758d04216452bb905dc25d2c34792b88c111eb4306b754a4cabb655293fca8a5"
@@ -59,10 +60,8 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
   end
 
   test "private verification files are mounted only in grader containers", %{tmp_dir: dir} do
-    workspace = Path.join(dir, "workspace")
-    tests = Path.join(dir, "private")
-    File.mkdir_p!(workspace)
-    File.mkdir_p!(tests)
+    workspace = Paths.directory!(dir, "workspace")
+    tests = Paths.directory!(dir, "private")
     File.write!(Path.join(tests, "private.txt"), "private verifier")
     {:ok, agent} = Container.new(@image, workdir: "/app")
 
@@ -92,10 +91,8 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
   test "imported tasks disclose frozen public paths without disclosing private checks", %{
     tmp_dir: dir
   } do
-    source = Path.join(dir, "source")
-    private = Path.join(dir, "private")
-    File.mkdir_p!(source)
-    File.mkdir_p!(private)
+    source = Paths.directory!(dir, "source")
+    private = Paths.directory!(dir, "private")
     File.write!(Path.join(source, "test_public.py"), "public checks")
     File.write!(Path.join(private, "test_secret.py"), "private check material")
     {:ok, source_sha} = Leases.source_digest(source)
@@ -122,8 +119,7 @@ defmodule Lemieux.CLI.Learning.ContainerTest do
       ]
     }
 
-    path = Path.join(dir, "manifest.json")
-    File.write!(path, JSON.encode!(manifest))
+    path = Paths.file!(dir, "manifest.json", JSON.encode!(manifest))
     assert {[fixture], _metadata} = Repositories.materialize(path, Path.join(dir, "import"))
     assert fixture.task.prompt =~ "Repair the project."
     assert fixture.task.prompt =~ "byte-for-byte unchanged"

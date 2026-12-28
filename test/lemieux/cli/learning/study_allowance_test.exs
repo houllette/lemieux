@@ -13,16 +13,12 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     limits = [max_requests: 2, max_tokens: 100, max_time_ms: 600_000]
     raw = Scripted.new(List.duplicate(Scripted.complete("ok", usage: usage()), 3))
     meter = start_supervised!({Agent, fn -> %{} end})
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, allowance} = StudyAllowance.open(Path.join(dir, "allowance"), limits)
 
     for role <- [:asset_proposer, :asset_critic] do
       recording = Recording.new(meter, raw, role: role, cost_mode: :quota)
 
-      assert :ok =
-               Provider.run(StudyAllowance.provider(allowance, role, recording), request, fn _ ->
-                 :ok
-               end)
+      assert :ok = dispatch(allowance, role, recording)
     end
 
     snapshot = StudyAllowance.snapshot(allowance)
@@ -35,8 +31,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert meter |> Agent.get(&Map.values/1) |> Enum.map(& &1["role"]) |> Enum.sort() ==
              ["asset_critic", "asset_proposer"]
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(allowance, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(allowance, :task, raw)
 
     assert length(Scripted.requests(raw)) == 2
     assert :ok = StudyAllowance.close(allowance)
@@ -45,25 +40,19 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
   test "all stages and roles consume one durable allowance without resetting it", %{tmp_dir: dir} do
     limits = [max_requests: 2, max_tokens: 100, max_time_ms: 60_000]
     raw = Scripted.new(List.duplicate(Scripted.complete("ok", usage: usage()), 3))
-    request = Request.new("test:model", params: [max_tokens: 16])
     path = Path.join(dir, "allowance")
     assert {:ok, first} = StudyAllowance.open(path, limits)
     assert {:error, _} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     assert :ok = StudyAllowance.close(first)
 
     assert {:ok, second} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(second, :proposer, raw), request, fn _ ->
-               :ok
-             end)
+    assert :ok = dispatch(second, :proposer, raw)
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(second, :probe, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(second, :probe, raw)
 
     assert length(Scripted.requests(raw)) == 2
     assert StudyAllowance.snapshot(second)["accounting"]["tokens"] == 14
@@ -80,20 +69,15 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
         Scripted.complete("must not run", usage: usage())
       ])
 
-    request = Request.new("test:model", params: [max_tokens: 16])
     path = Path.join(dir, "allowance")
     assert {:ok, first} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :reflection, raw), request, fn _ ->
-               :ok
-             end)
+    assert :ok = dispatch(first, :reflection, raw)
 
     assert :ok = StudyAllowance.close(first)
     assert {:ok, restored} = StudyAllowance.open(path, limits)
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert length(Scripted.requests(raw)) == 1
     assert :ok = StudyAllowance.close(restored)
@@ -135,10 +119,8 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     File.write!(checkpoint, JSON.encode!(value))
     assert {:ok, restored} = StudyAllowance.open(path, limits)
     raw = Scripted.new([Scripted.complete("must not run", usage: usage())])
-    request = Request.new("test:model", params: [max_tokens: 16])
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert Scripted.requests(raw) == []
     assert :ok = StudyAllowance.close(restored)
@@ -175,25 +157,24 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     on_exit(fn -> Process.exit(worker, :kill) end)
     assert_receive {:dispatch, dispatch}
     dispatch_monitor = LemieuxTest.Sync.monitor(dispatch)
-    Process.exit(worker, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+    LemieuxTest.Sync.kill_and_wait(worker, monitor)
     assert_receive {:DOWN, ^dispatch_monitor, :process, ^dispatch, :killed}
-    assert StudyAllowance.snapshot(first)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(first)
     assert :ok = StudyAllowance.close(first)
     assert {:ok, restored} = StudyAllowance.open(path, limits)
 
-    assert {:error, _} =
-             Provider.run(
-               StudyAllowance.provider(restored, :task, raw),
-               Request.new("test:model", params: [max_tokens: 16]),
-               fn _ -> :ok end
-             )
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert length(Scripted.requests(raw)) == 1
     assert :ok = StudyAllowance.close(restored)
   end
 
   defp usage, do: %{"input_tokens" => 4, "output_tokens" => 3}
+
+  defp dispatch(handle, role, raw) do
+    request = Request.new("test:model", params: [max_tokens: 16])
+    Provider.run(StudyAllowance.provider(handle, role, raw), request, fn _ -> :ok end)
+  end
 
   test "a reserve cannot reopen an expired allowance or change its deadline", %{tmp_dir: dir} do
     path = Path.join(dir, "expired-reserve")
@@ -202,11 +183,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     raw =
       Scripted.new([Scripted.error(:unavailable), Scripted.complete("forbidden", usage: usage())])
 
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, first} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     [{id, _record}] = Map.to_list(StudyAllowance.snapshot(first)["records"])
     assert :ok = StudyAllowance.close(first)
@@ -224,8 +203,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert {:ok, restored} = StudyAllowance.open(path, limits)
     assert StudyAllowance.snapshot(restored)["deadline_ms"] == expired["deadline_ms"]
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert length(Scripted.requests(raw)) == 1
     assert :ok = StudyAllowance.close(restored)
@@ -239,12 +217,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     raw = Scripted.new([Scripted.error(:unavailable)])
     assert {:ok, first} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(
-               StudyAllowance.provider(first, :task, raw),
-               Request.new("test:model", params: [max_tokens: 16]),
-               fn _ -> :ok end
-             )
+    assert :ok = dispatch(first, :task, raw)
 
     [{id, _record}] = Map.to_list(StudyAllowance.snapshot(first)["records"])
     assert :ok = StudyAllowance.close(first)
@@ -282,12 +255,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
       path = Path.join(dir, to_string(role))
       assert {:ok, first} = StudyAllowance.open(path, limits)
 
-      assert :ok =
-               Provider.run(
-                 StudyAllowance.provider(first, role, Scripted.new([step])),
-                 Request.new("test:model", params: [max_tokens: 16]),
-                 fn _ -> :ok end
-               )
+      assert :ok = dispatch(first, role, Scripted.new([step]))
 
       [{id, _record}] = Map.to_list(StudyAllowance.snapshot(first)["records"])
       assert :ok = StudyAllowance.close(first)
@@ -308,11 +276,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
         Scripted.complete("forbidden", usage: usage())
       ])
 
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, first} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     prior = StudyAllowance.snapshot(first)
     [{id, record}] = Map.to_list(prior["records"])
@@ -331,22 +297,19 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert current["deadline_ms"] == prior["deadline_ms"]
     assert current["schema_version"] == 2
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(restored, :task, raw)
 
     assert StudyAllowance.snapshot(restored)["budget_tokens"] == 207
-    assert StudyAllowance.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(restored)
     assert :ok = StudyAllowance.close(restored)
     assert {:ok, again} = StudyAllowance.open(path, limits)
     assert StudyAllowance.snapshot(again)["budget_tokens"] == 207
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(again, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(again, :task, raw)
 
-    assert StudyAllowance.snapshot(again)["budget_tokens"] == nil
+    assert %{"budget_tokens" => nil} = StudyAllowance.snapshot(again)
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(again, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(again, :task, raw)
 
     assert length(Scripted.requests(raw)) == 3
     assert :ok = StudyAllowance.close(again)
@@ -363,11 +326,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     raw =
       Scripted.new([Scripted.error(:unavailable), Scripted.complete("forbidden", usage: usage())])
 
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, first} = StudyAllowance.open(path, limits)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     [{id, _record}] = Map.to_list(StudyAllowance.snapshot(first)["records"])
     assert {:error, _} = StudyAllowance.reserve_unknown(path, limits, id, 100, "locked")
@@ -379,8 +340,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert {:ok, restored} = StudyAllowance.open(path, limits)
     assert StudyAllowance.snapshot(restored)["budget_tokens"] == 100
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert length(Scripted.requests(raw)) == 1
     assert :ok = StudyAllowance.close(restored)
@@ -470,12 +430,7 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
 
     raw = Scripted.new([Scripted.complete("ok", usage: usage())])
 
-    assert :ok =
-             Provider.run(
-               StudyAllowance.provider(allowance, :task, raw),
-               Request.new("test:model", params: [max_tokens: 16]),
-               fn _ -> :ok end
-             )
+    assert :ok = dispatch(allowance, :task, raw)
 
     snapshot = StudyAllowance.snapshot(allowance)
     [record] = Map.values(snapshot["records"])
@@ -500,11 +455,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     before = [max_requests: 2, max_tokens: 100, max_time_ms: 60_000]
     after_limits = [max_requests: 4, max_tokens: 200, max_time_ms: 120_000]
     raw = Scripted.new([Scripted.complete("ok", usage: usage())])
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, first} = StudyAllowance.open(path, before)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     prior = StudyAllowance.snapshot(first)
     assert {:error, _} = StudyAllowance.amend(path, before, after_limits, "explicit approval")
@@ -535,11 +488,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     raw =
       Scripted.new([Scripted.error(:unavailable), Scripted.complete("forbidden", usage: usage())])
 
-    request = Request.new("test:model", params: [max_tokens: 16])
     assert {:ok, first} = StudyAllowance.open(path, before)
 
-    assert :ok =
-             Provider.run(StudyAllowance.provider(first, :task, raw), request, fn _ -> :ok end)
+    assert :ok = dispatch(first, :task, raw)
 
     prior = StudyAllowance.snapshot(first)
     assert :ok = StudyAllowance.close(first)
@@ -547,10 +498,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowanceTest do
     assert {:ok, restored} = StudyAllowance.open(path, after_limits)
     assert StudyAllowance.snapshot(restored)["records"] == prior["records"]
     assert StudyAllowance.snapshot(restored)["accounting"]["requests"] == 1
-    assert StudyAllowance.snapshot(restored)["accounting"]["tokens"] == nil
+    assert %{"accounting" => %{"tokens" => nil}} = StudyAllowance.snapshot(restored)
 
-    assert {:error, _} =
-             Provider.run(StudyAllowance.provider(restored, :task, raw), request, fn _ -> :ok end)
+    assert {:error, _} = dispatch(restored, :task, raw)
 
     assert length(Scripted.requests(raw)) == 1
     assert :ok = StudyAllowance.close(restored)

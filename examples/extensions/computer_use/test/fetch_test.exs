@@ -47,8 +47,9 @@ defmodule LemieuxComputerUse.FetchTest do
     assert {:ok, result} = run(ctx)
     assert result.structured_content["source"] == "browser"
     assert result.structured_content["http_fetch"]["extraction"]["needs_render"]
-    assert result.structured_content["browser_network_bytes"] == nil
-    assert result.structured_content["bytes"] > 0
+    assert %{"browser_network_bytes" => nil, "bytes" => bytes} = result.structured_content
+    assert is_integer(bytes) and bytes > 0
+    assert result.structured_content["http_fetch"]["bytes"] == bytes
     assert result.structured_content["text"] =~ "Rendered text"
     assert_receive {:render_open, _, _}
     assert_receive :render_closed

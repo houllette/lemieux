@@ -1,6 +1,8 @@
 defmodule Lemieux.Store.JSONLTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.JSONLLock, only: [write_lock: 3]
+
   alias Lemieux.Entry
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
@@ -226,7 +228,6 @@ defmodule Lemieux.Store.JSONLTest do
       store: store,
       tmp_dir: tmp_dir
     } do
-      File.mkdir_p!(tmp_dir)
       File.write!(Path.join(tmp_dir, "s1.jsonl"), ~s({"v":2,"id":"half))
       entry = Entry.new(:user, %{"text" => "fresh"})
 
@@ -258,7 +259,6 @@ defmodule Lemieux.Store.JSONLTest do
       store: store,
       tmp_dir: tmp_dir
     } do
-      File.mkdir_p!(tmp_dir)
       File.write!(Path.join(tmp_dir, "s1.jsonl"), "not json at all\nnor this\n")
 
       assert {:error, {:unreadable, "s1", _reason}} = Store.read(store, "s1")
@@ -444,24 +444,6 @@ defmodule Lemieux.Store.JSONLTest do
     def read(_state, _id), do: {:error, :not_found}
     @impl true
     def list_sessions(_state), do: {:ok, []}
-  end
-
-  defp write_lock(dir, id, fields) do
-    {:ok, host} = :inet.gethostname()
-
-    holder =
-      Map.merge(
-        %{
-          "token" => "t",
-          "host" => List.to_string(host),
-          "process" => "<0.1.0>",
-          "since" => "2026-09-28T00:00:00Z"
-        },
-        fields
-      )
-
-    File.mkdir_p!(dir)
-    File.write!(Path.join(dir, id <> ".lock"), JSON.encode!(holder))
   end
 
   describe "session ids that are not ids" do

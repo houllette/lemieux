@@ -62,7 +62,6 @@ defmodule Lemieux.Learning.Qualification.Endpoints do
   def report(plan, rows) do
     with :ok <- preflight(plan),
          {:ok, ordinary} <- Qualification.report(plan, rows),
-         true <- is_map(plan["analysis"]),
          {:ok, seeds} <- seed_requests(plan) do
       streams = stream_rows(plan, rows)
       policy = plan["runtime"]["research_protocol"]["endpoints"]
@@ -371,24 +370,10 @@ defmodule Lemieux.Learning.Qualification.Endpoints do
     {low, high} =
       Enum.reduce(1..50, {0.0, 1.0}, fn _, {low, high} ->
         mid = (low + high) / 2
-        if binomial_cdf(n, losses, mid) > alpha, do: {mid, high}, else: {low, mid}
+        if Paired.binomial_cdf(n, losses, mid) > alpha, do: {mid, high}, else: {low, mid}
       end)
 
     (low + high) / 2
-  end
-
-  defp binomial_cdf(n, maximum, probability) do
-    {terms, _} =
-      Enum.map_reduce(0..maximum, 0.0, fn k, log_combination ->
-        mass =
-          :math.exp(
-            log_combination + k * :math.log(probability) + (n - k) * :math.log(1 - probability)
-          )
-
-        {mass, log_combination + :math.log(n - k) - :math.log(k + 1)}
-      end)
-
-    Enum.sum(terms)
   end
 
   defp verdict(true), do: "supported_in_registered_scope"

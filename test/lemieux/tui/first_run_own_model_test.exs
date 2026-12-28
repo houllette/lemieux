@@ -13,14 +13,6 @@ defmodule Lemieux.TUI.FirstRunOwnModelTest do
 
   @moduletag :tmp_dir
 
-  defp opened(first_run, session) do
-    [id: "01FIRSTRUN", model: "test:model", test_mode: {80, 24}, first_run: first_run]
-    |> TUI.new()
-    |> Map.put(:session, session)
-    |> sized()
-    |> TUI.FirstRun.open()
-  end
-
   defp config(dir, model) do
     path = Path.join(dir, "config.json")
     File.write!(path, JSON.encode!(%{"version" => 1, "model" => model, "providers" => %{}}))
@@ -41,7 +33,9 @@ defmodule Lemieux.TUI.FirstRunOwnModelTest do
   end
 
   defp paste_key(state) do
-    state = state |> press("enter") |> type("sk-test-key") |> press("enter")
+    paste = %ExRatatui.Event.Paste{content: "sk-test-key"}
+    assert {:noreply, pasted} = TUI.handle_event(paste, press(state, "enter"))
+    state = press(pasted, "enter")
     assert state.modal == nil
     state
   end
@@ -53,7 +47,8 @@ defmodule Lemieux.TUI.FirstRunOwnModelTest do
     session = fake_session(snapshot("01OWNMODEL"))
 
     state =
-      opened(%{providers: [own], config_path: path, selected: "openai"}, session) |> paste_key()
+      first_run_panel(%{providers: [own], config_path: path, selected: "openai"}, session)
+      |> paste_key()
 
     assert_receive {:first_run_saved, ^own, {:ok, true} = result}
     refute_received {:set_model, _model}
@@ -64,7 +59,7 @@ defmodule Lemieux.TUI.FirstRunOwnModelTest do
     assert System.get_env(own.env) == "sk-test-key"
 
     assert {:noreply, said} = TUI.handle_info({:first_run_saved, own, result}, state)
-    text = said |> screen() |> String.replace(~r/\s+/, " ")
+    text = unwrapped(said)
     assert text =~ "using openai:gpt-4.1-mini"
     refute text =~ "gpt-6-sol"
   end
@@ -76,7 +71,8 @@ defmodule Lemieux.TUI.FirstRunOwnModelTest do
     table = row(env(), %{})
     session = fake_session(snapshot("01TABLEROW"))
 
-    opened(%{providers: [table], config_path: path, selected: "openai"}, session) |> paste_key()
+    first_run_panel(%{providers: [table], config_path: path, selected: "openai"}, session)
+    |> paste_key()
 
     assert_receive {:first_run_saved, ^table, {:ok, true}}
     assert_received {:set_model, "openai:gpt-6-sol"}

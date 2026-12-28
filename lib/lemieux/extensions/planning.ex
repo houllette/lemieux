@@ -91,9 +91,7 @@ defmodule Lemieux.Extensions.Planning do
     with {:ok, %{revision: current, value: plan}} <- read(session),
          :ok <- current_revision(current, revision),
          {:ok, next} <- Reducer.apply(plan, command) do
-      if next == plan,
-        do: {:ok, %{revision: current, value: plan}},
-        else: Session.put_document(session, @namespace, revision, next)
+      commit(session, command, current, plan, next, 1)
     end
   end
 
@@ -116,14 +114,14 @@ defmodule Lemieux.Extensions.Planning do
   defp write(session, command, attempts) do
     with {:ok, %{revision: revision, value: plan}} <- read(session),
          {:ok, next} <- Reducer.apply(plan, command) do
-      commit_set(session, command, revision, plan, next, attempts)
+      commit(session, command, revision, plan, next, attempts)
     end
   end
 
-  defp commit_set(_session, _tasks, revision, plan, plan, _attempts),
+  defp commit(_session, _command, revision, plan, plan, _attempts),
     do: {:ok, %{revision: revision, value: plan}}
 
-  defp commit_set(session, command, revision, _plan, next, attempts) do
+  defp commit(session, command, revision, _plan, next, attempts) do
     case Session.put_document(session, @namespace, revision, next) do
       {:error, {:conflict, _current}} when attempts > 1 -> write(session, command, attempts - 1)
       committed -> committed
@@ -162,8 +160,6 @@ defmodule Lemieux.Extensions.Planning do
 
   @doc "Completion percentage: equal root weights, with child fractions inside each root."
   @spec progress(tasks :: [map()]) :: float()
-  def progress([]), do: 0.0
-
   def progress(tasks) do
     roots = Enum.filter(tasks, &is_nil(&1["parent_id"]))
 

@@ -101,20 +101,9 @@ defmodule Lemieux.CLI.Learning.StudyAllowance do
         ) ::
           {:ok, map()} | {:error, term()}
   def amend(directory, previous, limits, approval) do
-    directory = Path.expand(directory)
-    lock = Path.join(directory, "owner.lock")
-
-    with true <- valid_limits?(previous) and valid_limits?(limits),
-         :ok <- Journal.safe(directory),
-         :ok <- File.mkdir(lock) do
-      try do
-        StudyRegistration.amend(directory, previous, limits, approval)
-      after
-        File.rmdir(lock)
-      end
-    else
-      _refused -> {:error, :study_amendment_unavailable}
-    end
+    with_owner_lock(directory, [previous, limits], :study_amendment_unavailable, fn directory ->
+      StudyRegistration.amend(directory, previous, limits, approval)
+    end)
   end
 
   @doc """
@@ -135,19 +124,25 @@ defmodule Lemieux.CLI.Learning.StudyAllowance do
           approval :: String.t()
         ) :: {:ok, map()} | {:error, term()}
   def reserve_unknown(directory, limits, id, tokens, approval) do
+    with_owner_lock(directory, [limits], :study_reserve_unavailable, fn directory ->
+      StudyRegistration.reserve_unknown(directory, limits, id, tokens, approval)
+    end)
+  end
+
+  defp with_owner_lock(directory, limit_sets, unavailable, change) do
     directory = Path.expand(directory)
     lock = Path.join(directory, "owner.lock")
 
-    with true <- valid_limits?(limits),
+    with true <- Enum.all?(limit_sets, &valid_limits?/1),
          :ok <- Journal.safe(directory),
          :ok <- File.mkdir(lock) do
       try do
-        StudyRegistration.reserve_unknown(directory, limits, id, tokens, approval)
+        change.(directory)
       after
         File.rmdir(lock)
       end
     else
-      _refused -> {:error, :study_reserve_unavailable}
+      _refused -> {:error, unavailable}
     end
   end
 

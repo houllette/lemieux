@@ -1,4 +1,4 @@
-# One corpus, several models, nothing else different.
+# Compare model and provider routes on one corpus.
 #
 #     set -a; . ./.env; set +a
 #     LMX_MODELS=zai_coding_plan:glm-5.3,ixway:gpt-5.6-luna \
@@ -6,15 +6,12 @@
 #     mix run examples/experiments/models_verdict.exs \
 #       tmp/experiments/models/<run>/report.json
 #
-# The arms differ in exactly one factor: the model. Corpus, prompt, tools,
-# turn limits, sampling and budgets are identical, so a difference in pass
-# rate or in spend is the model and not the configuration around it.
+# Each arm shares the prompt, tools and turn limit. The provider route can
+# change transport timeouts and sampling defaults, so pass rate and spend
+# describe the model and route together.
 #
-# Why this is worth its own file. `Lemieux.Learning.Discovery` already evaluates
-# a case across a model portfolio, but that lane speaks `Extension.Profile`,
-# whose tool vocabulary is closed to read/write/edit/bash — it cannot express
-# `delegate`, or any host tool. This one runs `Lemieux.Agent.Session` directly,
-# so whatever a host can equip, a comparison can measure.
+# This script builds sessions directly from the tool catalog below. Profiles
+# can also select host tools by name when the host supplies a tool_registry.
 #
 # Environment:
 #   LMX_MODELS        comma-separated models; one arm each. Required.
@@ -27,7 +24,6 @@
 #   LMX_MODELS_TURNS  parent turn limit; default 24
 #   LMX_MODELS_RUN    run directory name under tmp/experiments/models
 
-alias Lemieux.CLI.Options
 alias Lemieux.CLI.Runtime
 alias Lemieux.Tools
 
@@ -65,17 +61,12 @@ tools =
       end)
   end
 
-# An `ixway:` model resolves only through a provider carrying the gateway
-# connection, so the route follows the model rather than the file. Built per
-# attempt: provider state must not be shared across arms.
+# Build a fresh provider per attempt so arms never share provider state.
 provider = fn model ->
-  fn ->
-    if String.starts_with?(model, "ixway:") do
-      {:ok, options} = Options.parse([])
-      Runtime.provider(options)
-    else
-      Lemieux.Providers.ReqLLM.new(receive_timeout: 120_000)
-    end
+  if String.starts_with?(model, "ixway:") do
+    Runtime.provider()
+  else
+    Lemieux.Providers.ReqLLM.new(receive_timeout: 120_000)
   end
 end
 
@@ -101,7 +92,7 @@ File.write!(suite, JSON.encode!(Map.put(manifest, "tasks", tasks)))
 arm = fn model ->
   fn ->
     [
-      provider: provider.(model).(),
+      provider: provider.(model),
       model: model,
       sessions_dir: Path.join(output_dir, "sessions"),
       session_options: [

@@ -7,7 +7,7 @@ defmodule Lemieux.WatchesTest do
   alias Lemieux.Jobs.Journal.Files
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -29,13 +29,14 @@ defmodule Lemieux.WatchesTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = :"watch_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} =
+      SessionFixtures.runtime(Path.join(dir, "sessions"))
+
     provider = Scripted.new([Scripted.complete("follow-up")])
 
     opts = [
       supervisor: runtime,
-      store: JSONL.new(Path.join(dir, "sessions")),
+      store: store,
       provider: provider,
       model: "test:model",
       subscriber: self()
@@ -113,13 +114,14 @@ defmodule Lemieux.WatchesTest do
         {task, worker}
       end
 
-    server =
-      start(ctx,
-        sources: %{
-          "background" => {Watches.Background, %{supervisor: ctx.runtime, session_id: ctx.id}}
-        },
-        default_follow_up: true
-      )
+    opts = [
+      sources: %{
+        "background" => {Watches.Background, %{supervisor: ctx.runtime, session_id: ctx.id}}
+      },
+      default_follow_up: true
+    ]
+
+    server = start(ctx, opts)
 
     watches =
       for {task, _} <- tasks do
@@ -159,13 +161,7 @@ defmodule Lemieux.WatchesTest do
         &Map.put(&1, "delivery", "pending")
       )
 
-    server =
-      start(ctx,
-        sources: %{
-          "background" => {Watches.Background, %{supervisor: ctx.runtime, session_id: ctx.id}}
-        },
-        default_follow_up: true
-      )
+    server = start(ctx, opts)
 
     send(server, :deliver_results)
 
@@ -208,14 +204,12 @@ defmodule Lemieux.WatchesTest do
 
   defp tick(server), do: send(server, :tick)
 
-  defp completed(pid),
-    do:
-      send(
-        pid,
-        {:answer,
-         {:done,
-          %{"outcome" => "failure", "logs" => "failing test", "url" => "https://example.test/42"}}}
-      )
+  defp completion do
+    {:done,
+     %{"outcome" => "failure", "logs" => "failing test", "url" => "https://example.test/42"}}
+  end
+
+  defp completed(pid), do: send(pid, {:answer, completion()})
 
   test "waiting spends zero requests; idle completion continues once", ctx do
     server = start(ctx)
@@ -255,21 +249,20 @@ defmodule Lemieux.WatchesTest do
              Watches.forget(server, watch["id"])
   end
 
-  test "busy completion is durable and delivered at the next idle boundary", ctx do
+  defp busy_watch(ctx, follow_up \\ []) do
     parent = self()
 
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(parent, {:model_waiting, self()})
+    hold = fn _request ->
+      send(parent, {:model_waiting, self()})
 
-          receive do
-            :finish -> Scripted.complete("first finished")
-          end
-        end,
-        Scripted.complete("then inspected")
-      ])
+      receive do
+        :finish -> Scripted.complete("first finished")
+      after
+        60_000 -> raise "model fixture not released"
+      end
+    end
 
+    provider = Scripted.new([hold | follow_up])
     {:ok, session} = Lemieux.start_session(Keyword.put(ctx.opts, :provider, provider))
     id = Session.id(session)
     server = start(ctx, session: session, session_id: id)
@@ -277,16 +270,30 @@ defmodule Lemieux.WatchesTest do
     assert_receive {:model_waiting, model}
     {:ok, watch} = register(server, follow_up: true)
     assert_receive {:observing, observer, _target}
-    completed(observer)
+
+    %{
+      provider: provider,
+      session: session,
+      id: id,
+      server: server,
+      watch_id: watch["id"],
+      model: model,
+      observer: observer
+    }
+  end
+
+  test "busy completion is durable and delivered at the next idle boundary", ctx do
+    busy = busy_watch(ctx, [Scripted.complete("then inspected")])
+
+    completed(busy.observer)
     # The observer's next message is synchronized by a call after its result
     # was processed, rather than relying on a short sleep.
-    receive_result(server, watch["id"])
-    assert length(Scripted.requests(provider)) == 1
-    assert {:ok, %{"delivery" => "pending"}} = Watches.get(server, watch["id"])
-    send(model, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 2
+    receive_result(busy.server, busy.watch_id)
+    assert length(Scripted.requests(busy.provider)) == 1
+    assert {:ok, %{"delivery" => "pending"}} = Watches.get(busy.server, busy.watch_id)
+    send(busy.model, :finish)
+    SessionFixtures.await_stop(busy.session)
+    SessionFixtures.assert_finished(busy.id, :stop, busy.provider, requests: 2)
   end
 
   test "recovery observes the same target; recorded completion survives reconnect", ctx do
@@ -297,10 +304,7 @@ defmodule Lemieux.WatchesTest do
     :ok = stop_supervised(Server)
     assert_receive {:DOWN, ^monitor, :process, ^observer, _reason}
 
-    DynamicSupervisor.terminate_child(
-      Lemieux.Supervisor.session_supervisor(ctx.runtime),
-      ctx.session
-    )
+    SessionFixtures.stop(ctx, ctx.session)
 
     recovered = start(ctx, session: nil)
     assert_receive {:observing, second, ^target}
@@ -340,10 +344,11 @@ defmodule Lemieux.WatchesTest do
     server = start(ctx)
     {:ok, watch} = register(server, follow_up: true)
     assert_receive {:observing, observer, _target}
+    assert [{task_ref, %{task: %{pid: ^observer}}}] = Map.to_list(:sys.get_state(server).tasks)
     ref = Process.monitor(observer)
     assert {:ok, %{"status" => "stopped"}} = Watches.stop(server, watch["id"])
     assert_receive {:DOWN, ^ref, :process, ^observer, _reason}
-    completed(observer)
+    send(server, {task_ref, completion()})
     tick(server)
     assert {:ok, %{"status" => "stopped"}} = Watches.get(server, watch["id"])
     assert Scripted.requests(ctx.provider) == []
@@ -383,7 +388,10 @@ defmodule Lemieux.WatchesTest do
     journal = ctx.server_opts[:journal]
     {:ok, _record} = Journal.update(journal, watch["id"], &Map.put(&1, "delivery", "pending"))
     recovered = start(ctx)
-    assert {:ok, %{"delivery" => "delivered"}} = Watches.get(recovered, watch["id"])
+
+    assert {:ok, %{"delivery" => "delivered", "continuation" => "already_delivered"}} =
+             Watches.get(recovered, watch["id"])
+
     assert length(Scripted.requests(ctx.provider)) == 1
   end
 
@@ -406,39 +414,20 @@ defmodule Lemieux.WatchesTest do
   end
 
   test "cancelling a busy agent revokes pending continuation while preserving the watch", ctx do
-    parent = self()
+    busy = busy_watch(ctx)
 
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(parent, :model_started)
-
-          receive do
-            :finish -> Scripted.complete("finished")
-          end
-        end
-      ])
-
-    {:ok, session} = Lemieux.start_session(Keyword.put(ctx.opts, :provider, provider))
-    id = Session.id(session)
-    server = start(ctx, session: session, session_id: id)
-    :ok = Session.prompt(session, "work")
-    assert_receive :model_started
-    {:ok, watch} = register(server, follow_up: true)
-    assert_receive {:observing, observer, _target}
-    :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(busy.session, busy.id)
 
     assert {:ok, %{"status" => "watching", "follow_up" => false}} =
-             Watches.get(server, watch["id"])
+             Watches.get(busy.server, busy.watch_id)
 
-    completed(observer)
-    receive_result(server, watch["id"])
+    completed(busy.observer)
+    receive_result(busy.server, busy.watch_id)
 
     assert {:ok, %{"delivery" => "delivered", "continuation" => "notification_only"}} =
-             Watches.get(server, watch["id"])
+             Watches.get(busy.server, busy.watch_id)
 
-    assert length(Scripted.requests(provider)) == 1
+    assert length(Scripted.requests(busy.provider)) == 1
   end
 
   test "bounded output and mismatched session attachment fail closed", ctx do
@@ -461,36 +450,18 @@ defmodule Lemieux.WatchesTest do
   end
 
   test "stopping a recorded completion revokes a queued follow-up", ctx do
-    parent = self()
+    busy = busy_watch(ctx)
 
-    provider =
-      Scripted.new([
-        fn _request ->
-          send(parent, {:model_waiting, self()})
-
-          receive do
-            :finish -> Scripted.complete("finished")
-          end
-        end
-      ])
-
-    {:ok, session} = Lemieux.start_session(Keyword.put(ctx.opts, :provider, provider))
-    id = Session.id(session)
-    server = start(ctx, session: session, session_id: id)
-    :ok = Session.prompt(session, "work")
-    assert_receive {:model_waiting, model}
-    {:ok, watch} = register(server, follow_up: true)
-    assert_receive {:observing, observer, _target}
-    completed(observer)
-    receive_result(server, watch["id"])
+    completed(busy.observer)
+    receive_result(busy.server, busy.watch_id)
 
     assert {:ok, %{"status" => "completed", "follow_up" => false}} =
-             Watches.stop(server, watch["id"])
+             Watches.stop(busy.server, busy.watch_id)
 
-    send(model, :finish)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    receive_record(server, watch["id"], &(&1["delivery"] == "delivered"))
-    assert length(Scripted.requests(provider)) == 1
+    send(busy.model, :finish)
+    SessionFixtures.await_stop(busy.session)
+    receive_record(busy.server, busy.watch_id, &(&1["delivery"] == "delivered"))
+    assert length(Scripted.requests(busy.provider)) == 1
   end
 
   test "reconnect uses current continuation authority", ctx do
@@ -498,10 +469,7 @@ defmodule Lemieux.WatchesTest do
     {:ok, watch} = register(server, follow_up: true)
     assert_receive {:observing, observer, _target}
 
-    DynamicSupervisor.terminate_child(
-      Lemieux.Supervisor.session_supervisor(ctx.runtime),
-      ctx.session
-    )
+    SessionFixtures.stop(ctx, ctx.session)
 
     completed(observer)
     receive_result(server, watch["id"])

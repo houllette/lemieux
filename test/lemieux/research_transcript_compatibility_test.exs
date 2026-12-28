@@ -3,7 +3,6 @@ defmodule Lemieux.ResearchTranscriptCompatibilityTest do
 
   alias Lemieux.{Context, Entry, Session}
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -29,8 +28,7 @@ defmodule Lemieux.ResearchTranscriptCompatibilityTest do
   end
 
   test "a research transcript resumes without activating or replaying archived advice", context do
-    name = :"research_resume_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: name})
+    %{runtime: name, store: store} = LemieuxTest.SessionFixtures.runtime(context.tmp_dir)
     File.write!(Path.join(context.tmp_dir, "legacy.jsonl"), @history)
     provider = Scripted.new([Scripted.complete("Still teal")])
 
@@ -38,7 +36,7 @@ defmodule Lemieux.ResearchTranscriptCompatibilityTest do
              Lemieux.resume_session(
                supervisor: name,
                provider: provider,
-               store: JSONL.new(context.tmp_dir),
+               store: store,
                resume: "legacy",
                subscriber: self()
              )

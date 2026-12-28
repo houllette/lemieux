@@ -6,6 +6,9 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+  import LemieuxTest.SkillFixtures, only: [run: 3]
+
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Skill
@@ -36,7 +39,6 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
     %{
       home: home,
       store: store,
-      skill: skill,
       tool: SkillTool.new([skill], home: home)
     }
   end
@@ -82,9 +84,6 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
 
     assert {:error, linked} = load(ctx, "escape.md")
     assert linked =~ "outside the skill's directory"
-
-    for {:ok, text} <- [load(ctx, "../secret.md"), load(ctx, "escape.md")],
-        do: flunk("loaded #{text}")
   end
 
   test "refuses an absolute path, even to a file inside the skill", ctx do
@@ -183,8 +182,7 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
     write(plugin, "shared/checklist.md", "The shared checklist.")
     write(tmp_dir, "plugins/outside.md", "Not the plugin's.")
 
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
     {:ok, workspace} = Discovery.discover(repo, personal?: false, plugin_dirs: [plugin])
     [tool] = Discovery.host_tools(workspace)
     load = &run(tool, %{"name" => "kit:review", "file" => &1}, %{})
@@ -213,8 +211,7 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
 
   describe "a repository's skill" do
     setup %{tmp_dir: tmp_dir} do
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(Path.join(repo, ".git"))
+      repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
       kit = Path.join(repo, ".claude/skills/kit")
       write(kit, "SKILL.md", "---\nname: kit\ndescription: Kit.\n---\nBody")
       write(kit, "guide.md", "Repository guide.")
@@ -254,18 +251,4 @@ defmodule Lemieux.Extensions.Workspace.SkillFileTest do
   end
 
   defp load(ctx, file), do: run(ctx.tool, %{"name" => "omarchy", "file" => file}, %{})
-
-  defp write(directory, name, contents) do
-    path = Path.join(directory, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
-
-  defp run(tool, arguments, context) do
-    SkillTool.run(
-      tool,
-      arguments,
-      Map.put_new(context, :environment, Lemieux.Environment.local())
-    )
-  end
 end

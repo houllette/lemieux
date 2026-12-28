@@ -4,7 +4,6 @@ defmodule Lemieux.Learning.Proposer.Experience do
   alias Lemieux.Contract
   alias Lemieux.Learning.Discovery.Evaluation
   alias Lemieux.Learning.Discovery.Plan
-  alias Lemieux.Learning.Discovery.Surface
   alias Lemieux.Learning.Experience.Retrieval
   alias Lemieux.Learning.Experience.Retrieval.Evidence
 
@@ -59,12 +58,13 @@ defmodule Lemieux.Learning.Proposer.Experience do
         ) :: term()
   def validate(
         %{retrieved_experience: result} = context,
-        parent,
+        _parent,
         profile,
         manifest,
-        {:ok, _detail} = validation
+        {:ok, detail} = validation
       ) do
-    repeated = Enum.filter(result.guards, &repeat?(&1, parent, profile))
+    changed = Map.fetch!(detail, "changed_paths")
+    repeated = Enum.filter(result.guards, &repeat?(&1, changed, profile))
     missing = Enum.reject(repeated, &reconsidered?(&1, manifest, context))
 
     if missing == [],
@@ -87,9 +87,7 @@ defmodule Lemieux.Learning.Proposer.Experience do
   def cases(%{retrieved_experience: %{exposure: %{source_case_ids: cases}}}), do: cases
   def cases(_context), do: []
 
-  defp repeat?(guard, parent, profile) do
-    changed = Surface.changed_paths(parent, profile)
-
+  defp repeat?(guard, changed, profile) do
     guard["profile_sha256"] == Contract.digest(profile) or
       (guard["changes"] != [] and
          Enum.all?(guard["changes"], fn change ->
@@ -131,14 +129,7 @@ defmodule Lemieux.Learning.Proposer.Experience do
 
     Evaluation.verify(evaluation) == :ok and evaluation.scope == plan.scope and
       evaluation.plan_sha256 == plan.sha256 and evaluation.split == "development" and
-      evaluation.case_id in plan.development_case_ids and evaluation.terminal and
-      evaluation.within_budget and complete_evidence?(evaluation)
-  end
-
-  defp complete_evidence?(evaluation) do
-    evaluation.safety["passed"] == true and evaluation.observations["finish_reason"] != ":error" and
-      Enum.all?(evaluation.completeness, fn {_key, state} ->
-        state in ~w(complete not_applicable)
-      end)
+      evaluation.case_id in plan.development_case_ids and Evaluation.eligible?(evaluation) and
+      evaluation.observations["finish_reason"] != ":error"
   end
 end

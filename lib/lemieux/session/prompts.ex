@@ -5,7 +5,6 @@ defmodule Lemieux.Session.Prompts do
 
   alias Lemieux.Attribution
   alias Lemieux.Clock
-  alias Lemieux.Diagnostic
   alias Lemieux.Hooks
   alias Lemieux.Ingress
   alias Lemieux.Input
@@ -47,17 +46,7 @@ defmodule Lemieux.Session.Prompts do
     source = if state.aside, do: :aside, else: :prompt
     state = Input.begin(state, source, text, attestation)
 
-    if Hooks.registered?(state.hooks, :user_prompt) do
-      hooks = state.hooks
-      context = hook_context(state)
-
-      {:noreply,
-       start_hook(state, {:prompt, from, text, literal?}, fn ->
-         Hooks.user_prompt(hooks, text, context)
-       end)}
-    else
-      {:noreply, submit(state, from, text, literal?)}
-    end
+    {:noreply, user_prompt(state, text, {:prompt, from, text, literal?})}
   end
 
   # A webhook or file supplied as input is data. Apply prompt policy first,
@@ -73,17 +62,7 @@ defmodule Lemieux.Session.Prompts do
 
   def start_follow_up_hook(state, {text, attestation}) do
     state = Input.begin(state, :queued_follow_up, text, attestation)
-
-    if Hooks.registered?(state.hooks, :user_prompt) do
-      hooks = state.hooks
-      context = hook_context(state)
-
-      start_hook(state, {:follow_up, text}, fn ->
-        Hooks.user_prompt(hooks, text, context)
-      end)
-    else
-      expand(state, :follow_up, text)
-    end
+    user_prompt(state, text, {:follow_up, text})
   end
 
   # External evidence must never expand @references from a job's log into
@@ -95,16 +74,17 @@ defmodule Lemieux.Session.Prompts do
     text = event["text"]
     turns = if Keyword.get(opts, :preserve_turns, false), do: state.turns_taken, else: 0
     state = Input.begin(state, :extension_injected, text)
+    user_prompt(state, text, {:notification, event["id"], text, turns})
+  end
 
+  defp user_prompt(state, text, action) do
     if Hooks.registered?(state.hooks, :user_prompt) do
       hooks = state.hooks
       context = hook_context(state)
 
-      start_hook(state, {:notification, event["id"], text, turns}, fn ->
-        Hooks.user_prompt(hooks, text, context)
-      end)
+      start_hook(state, action, fn -> Hooks.user_prompt(hooks, text, context) end)
     else
-      accept_notification(state, event["id"], text, turns)
+      finish_hook(state, action, {:ok, text})
     end
   end
 
@@ -160,7 +140,7 @@ defmodule Lemieux.Session.Prompts do
     |> Core.forget_wave()
     |> Core.forget_context_recovery()
     |> Instrumentation.start_prompt_telemetry()
-    |> Compacting.continue()
+    |> Requests.start_turn()
   end
 
   @doc "Opens a new evidence run and advances its sequence number."
@@ -430,7 +410,7 @@ defmodule Lemieux.Session.Prompts do
       |> Input.begin(:extension_injected, feedback)
       |> Core.append({:user, payload, nil})
       |> Map.put(:stop_hook_active, true)
-      |> Compacting.continue()
+      |> Requests.start_turn()
     else
       ToolWave.stop(
         state,
@@ -447,14 +427,14 @@ defmodule Lemieux.Session.Prompts do
     |> begin_run()
     |> Instrumentation.start_prompt_telemetry()
     |> Core.emit({:question_continuation, :started})
-    |> Compacting.continue()
+    |> Requests.start_turn()
   end
 
   @doc "Handles outstanding questions and queued work when the turn stops."
   @spec finish_stop(state :: State.t(), stop_reason :: term()) :: State.t()
   def finish_stop(state, stop_reason) do
     if Questions.continue_at_stop?(state, stop_reason) do
-      Compacting.continue(state)
+      Requests.start_turn(state)
     else
       finalize_stop(state, stop_reason)
     end
@@ -498,20 +478,9 @@ defmodule Lemieux.Session.Prompts do
   @doc "Settles the interrupted hook action and reports the failure to its caller."
   @spec hook_crashed(state :: State.t(), action :: term(), reason :: term()) :: State.t()
   def hook_crashed(state, action, reason) do
-    state =
-      if Diagnostic.internal_crash?(reason) do
-        diagnostic =
-          Diagnostic.new("hook", "A Lemieux lifecycle hook failed unexpectedly.", reason)
-
-        Core.append(
-          state,
-          {:error, %{"reason" => diagnostic["message"], "diagnostic" => diagnostic}, nil}
-        )
-      else
-        state
-      end
-
-    finish_crashed_hook(state, action, reason)
+    state
+    |> Diagnostics.record_crash("hook", "A Lemieux lifecycle hook failed unexpectedly.", reason)
+    |> finish_crashed_hook(action, reason)
   end
 
   defp finish_crashed_hook(state, {:refresh, from}, reason) do
@@ -663,19 +632,9 @@ defmodule Lemieux.Session.Prompts do
   defp aside_kind(%Aside{kind: kind}), do: kind
   defp aside_kind(nil), do: nil
 
-  defp drop_provider_retry(%{provider_retry: nil} = state),
-    do: %{state | retry_note: nil, retry_failure: nil}
-
-  defp drop_provider_retry(%{provider_retry: retry} = state) do
-    Clock.cancel(state.clock, retry.timer)
-    %{state | provider_retry: nil, retry_note: nil, retry_failure: nil}
-  end
-
   # Nothing is released: the tasks that were waiting have just been killed, so
   # there is nobody left to answer. Dropping the timers stops a call that no
   # longer exists being "denied" minutes later.
-  defp drop_parked(%{parked: parked} = state) when map_size(parked) == 0, do: state
-
   defp drop_parked(state) do
     Enum.reduce(state.parked, state, &cancel_park/2)
   end
@@ -693,10 +652,7 @@ defmodule Lemieux.Session.Prompts do
 
   defp cancel_park({id, waiting}, state) do
     Approvals.cancel_timer(state, waiting.timer)
-
-    %{state | parked: Map.delete(state.parked, id)}
-    |> Core.append({:approval, Approvals.record(id, waiting, :cancelled, %{}), nil})
-    |> observe_working()
+    Approvals.close(state, id, waiting, :cancelled, %{})
   end
 
   @doc "Cancels active work and discards queued actions belonging to the abandoned turn."
@@ -759,10 +715,10 @@ defmodule Lemieux.Session.Prompts do
     Compacting.cancel_mcp_wait(state, state.mcp_wait)
 
     reply_cancelled_hook(state.hook_task)
+    if state.provider_retry, do: Clock.cancel(state.clock, state.provider_retry.timer)
 
     state =
       state
-      |> drop_provider_retry()
       |> ToolWave.checkpoint_turn()
       |> ToolWave.checkpoint_cancelled_tools()
       |> drop_parked()
@@ -775,6 +731,7 @@ defmodule Lemieux.Session.Prompts do
         turn_ref: nil,
         task: nil,
         pending_dispatch: nil,
+        provider_retry: nil,
         hook_task: nil,
         compaction: %{state.compaction | compacting: nil},
         mcp_wait: nil,

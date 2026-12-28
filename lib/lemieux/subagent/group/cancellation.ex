@@ -22,7 +22,6 @@ defmodule Lemieux.Subagent.Group.Cancellation do
 
   @type callbacks :: %{
           required(:complete_child) => (map(), map(), atom(), [Entry.t()] -> map()),
-          required(:maybe_finish) => (map() -> map()),
           required(:publish) => (map(), atom(), map() -> map())
         }
 
@@ -65,11 +64,9 @@ defmodule Lemieux.Subagent.Group.Cancellation do
   end
 
   def begin(state, children, status, reason, from, callbacks) do
-    fresh =
-      Enum.filter(children, fn child ->
-        current = state.children[child.id]
-        current.status not in @terminal and is_nil(current.cancel_status)
-      end)
+    # An overlapping request waits for all its targets but cannot replace
+    # an earlier reason, restart a grace period or launch a second cancel.
+    fresh = Enum.filter(children, &is_nil(&1.cancel_status))
 
     state =
       if fresh != [] do
@@ -86,11 +83,11 @@ defmodule Lemieux.Subagent.Group.Cancellation do
 
     # Cancel running children before queued ones so `cancel_deadlines` is
     # populated before any queued child settles synchronously mid-batch.
-    {queued, active} = Enum.split_with(children, &(state.children[&1.id].status == :queued))
+    {queued, active} = Enum.split_with(fresh, &(&1.status == :queued))
 
     state =
       Enum.reduce(active ++ queued, state, fn child, acc ->
-        cancel_one(acc, acc.children[child.id], status, reason, callbacks)
+        cancel_one(acc, child, status, reason, callbacks)
       end)
 
     targets =
@@ -99,11 +96,8 @@ defmodule Lemieux.Subagent.Group.Cancellation do
       |> Enum.reject(&(state.children[&1].status in @terminal))
       |> MapSet.new()
 
-    state = state |> add_waiter(from, targets) |> settle()
-
-    # A queued child never started, so it is already terminal and there is
-    # nothing left to wait for.
-    callbacks.maybe_finish.(state)
+    # A fully queued batch can already be complete. Its caller still needs a reply.
+    state |> add_waiter(from, targets) |> settle()
   end
 
   # The grace interval for one or more children is over. Only children whose
@@ -212,16 +206,6 @@ defmodule Lemieux.Subagent.Group.Cancellation do
   def describe_reason({:stalled, note}), do: "stalled: #{note}"
   def describe_reason(reason), do: inspect(reason)
 
-  defp cancel_one(state, %{status: status}, _cancel_status, _reason, _callbacks)
-       when status in @terminal,
-       do: state
-
-  # Already cancelling: preserve the original cancel status, reason, deadline,
-  # and in-flight cancel task rather than overwriting them or spawning another.
-  defp cancel_one(state, %{cancel_status: existing}, _status, _reason, _callbacks)
-       when not is_nil(existing),
-       do: state
-
   defp cancel_one(state, child, status, reason, callbacks) do
     state = remember_cancel(state, child, status, reason)
     ask_to_stop(state, state.children[child.id], status, reason, callbacks)
@@ -266,9 +250,6 @@ defmodule Lemieux.Subagent.Group.Cancellation do
     state
   end
 
-  defp ask_to_stop(state, child, status, _reason, callbacks),
-    do: callbacks.complete_child.(state, child, status, [])
-
   defp safe_session_cancel(session, reason) do
     Session.cancel(session, reason)
   catch
@@ -279,8 +260,7 @@ defmodule Lemieux.Subagent.Group.Cancellation do
     stragglers =
       state.cancel_deadlines
       |> Enum.filter(fn {_id, deadline} -> deadline <= cutoff end)
-      |> Enum.map(fn {id, _deadline} -> state.children[id] end)
-      |> Enum.reject(&(is_nil(&1) or &1.status in @terminal))
+      |> Enum.map(fn {id, _deadline} -> Map.fetch!(state.children, id) end)
 
     state = %{
       state
@@ -296,9 +276,8 @@ defmodule Lemieux.Subagent.Group.Cancellation do
     # from it. Its transcript is durable, and the parent's copy is what replay reads.
     state =
       Enum.reduce(stragglers, state, fn child, acc ->
-        current = acc.children[child.id]
-        if current.session, do: terminate_session(acc, current.session)
-        force_complete(acc, current, callbacks)
+        terminate_session(acc, child.session)
+        force_complete(acc, child, callbacks)
       end)
 
     settle(state)
@@ -320,18 +299,11 @@ defmodule Lemieux.Subagent.Group.Cancellation do
   defp reply_satisfied_waiters(state) do
     {done, kept} =
       Enum.split_with(state.cancel_waiters, fn {_from, targets} ->
-        Enum.all?(targets, &child_terminal?(state, &1))
+        Enum.all?(targets, &(state.children[&1].status in @terminal))
       end)
 
     Enum.each(done, fn {from, _targets} -> GenServer.reply(from, :ok) end)
     %{state | cancel_waiters: kept}
-  end
-
-  defp child_terminal?(state, child_id) do
-    case state.children[child_id] do
-      %{status: status} -> status in @terminal
-      nil -> true
-    end
   end
 
   defp reschedule_timer(state) do
@@ -348,10 +320,7 @@ defmodule Lemieux.Subagent.Group.Cancellation do
     end
   end
 
-  defp finish_cancel(%{cancel_started_at: nil} = state) do
-    cancel_timer(state, state.cancel_timer_ref)
-    %{state | cancel_timer_ref: nil, cancel_timer_at: nil, cancel_timer_token: nil}
-  end
+  defp finish_cancel(%{cancel_started_at: nil} = state), do: state
 
   defp finish_cancel(state) do
     cancel_timer(state, state.cancel_timer_ref)
@@ -363,8 +332,6 @@ defmodule Lemieux.Subagent.Group.Cancellation do
       %{group_id: state.id, root_session_id: state.root_id, outcome: outcome(terminated)},
       %{terminated: terminated}
     )
-
-    state = reply_satisfied_waiters(state)
 
     %{
       state

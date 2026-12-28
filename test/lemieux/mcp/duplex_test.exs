@@ -15,6 +15,7 @@ defmodule Lemieux.MCP.DuplexTest do
   alias Lemieux.MCP.Transport.Stdio
   alias Lemieux.Tool.Result
   alias LemieuxTest.CommandGate
+  alias LemieuxTest.MCPFixture
 
   @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
 
@@ -37,11 +38,6 @@ defmodule Lemieux.MCP.DuplexTest do
   defp cancelled(client),
     do: client |> Client.call_tool("cancelled", %{"wait" => true}) |> text() |> JSON.decode!()
 
-  defp held_call(client, gate) do
-    {:ok, port} = :inet.port(gate.listener)
-    Client.call_tool(client, "slow", %{"control_port" => port})
-  end
-
   defp after_progress(client) do
     LemieuxTest.Sync.state(client, fn state ->
       Enum.any?(state.pending, fn {_id, entry} -> entry.progress_count == 1 end)
@@ -56,23 +52,14 @@ defmodule Lemieux.MCP.DuplexTest do
   end
 
   test "a fast call is answered while a slow one on the same server is still running" do
-    client = start()
-    gate = CommandGate.new()
-    slow = Task.async(fn -> held_call(client, gate) end)
-    socket = CommandGate.ready(gate)
-    fast = Task.async(fn -> Client.call_tool(client, "fast", %{"text" => "hi"}) end)
-
-    assert text(Task.await(fast)) == "fast: hi"
-    assert Task.yield(slow, 0) == nil
-    assert :ok = CommandGate.release(socket)
-    assert text(Task.await(slow)) == "released"
+    MCPFixture.assert_independent(start(), "hi")
   end
 
   test "a call whose caller goes away is withdrawn, and the server hears about it" do
     client = start()
 
     gate = CommandGate.new()
-    caller = spawn(fn -> held_call(client, gate) end)
+    caller = spawn(fn -> MCPFixture.held_call(client, gate) end)
     on_exit(fn -> Process.exit(caller, :kill) end)
     socket = CommandGate.ready(gate)
     Process.exit(caller, :kill)
@@ -86,7 +73,7 @@ defmodule Lemieux.MCP.DuplexTest do
   test "a deadline counts silence: progress keeps a long call alive" do
     client = start("duplex", tool_timeout: :timer.minutes(1))
     gate = CommandGate.new()
-    call = Task.async(fn -> held_call(client, gate) end)
+    call = Task.async(fn -> MCPFixture.held_call(client, gate) end)
     socket = CommandGate.ready(gate)
     [{id, first}] = Map.to_list(:sys.get_state(client).pending)
     assert Process.read_timer(first.timer) in 1..60_000
@@ -106,17 +93,11 @@ defmodule Lemieux.MCP.DuplexTest do
   end
 
   test "completed work and an unmatched response leave the call pending until its matching frame" do
-    log =
-      capture_log([level: :debug], fn ->
+    {id, log} =
+      with_log([level: :debug], fn ->
         client = start()
         gate = CommandGate.new()
-        {:ok, port} = :inet.port(gate.listener)
-
-        call =
-          Task.async(fn ->
-            Client.call_tool(client, "slow", %{"control_port" => port, "split_reply" => true})
-          end)
-
+        call = Task.async(fn -> MCPFixture.held_call(client, gate, %{"split_reply" => true}) end)
         socket = CommandGate.ready(gate)
         assert text(Client.call_tool(client, "fast", %{"text" => "probe"})) == "fast: probe"
 
@@ -132,10 +113,9 @@ defmodule Lemieux.MCP.DuplexTest do
         assert :ok = CommandGate.release(socket)
         assert text(Task.await(call)) == "completed " <> String.duplicate("x", 100_000)
         assert Client.info(client).stdio.pending_count == 0
-        send(self(), {:request, id})
+        id
       end)
 
-    assert_received {:request, id}
     assert log =~ "request #{id} sent"
     assert log =~ "request #{id} progress"
     assert log =~ "request #{id} response"
@@ -164,14 +144,10 @@ defmodule Lemieux.MCP.DuplexTest do
           Client.info(client).stdio.recent
 
         gate = CommandGate.new()
-        {:ok, port} = :inet.port(gate.listener)
 
         call =
           Task.async(fn ->
-            Client.call_tool(client, "slow", %{
-              "control_port" => port,
-              "reply_after_cancellation" => true
-            })
+            MCPFixture.held_call(client, gate, %{"reply_after_cancellation" => true})
           end)
 
         socket = CommandGate.ready(gate)
@@ -222,15 +198,7 @@ defmodule Lemieux.MCP.DuplexTest do
   test "a legacy server works the same way after its handshake" do
     client = start("legacy_duplex")
     assert Client.info(client).era == :legacy
-
-    gate = CommandGate.new()
-    slow = Task.async(fn -> held_call(client, gate) end)
-    socket = CommandGate.ready(gate)
-    fast = Task.async(fn -> Client.call_tool(client, "fast", %{"text" => "old"}) end)
-    assert text(Task.await(fast)) == "fast: old"
-    assert Task.yield(slow, 0) == nil
-    assert :ok = CommandGate.release(socket)
-    assert text(Task.await(slow)) == "released"
+    MCPFixture.assert_independent(client, "old")
   end
 
   describe "tools whose names no provider accepts" do
@@ -279,17 +247,24 @@ defmodule Lemieux.MCP.DuplexTest do
   describe "a server that goes away" do
     test "fails every call in flight at once, rather than leaving them waiting" do
       client = start()
-      gate = CommandGate.new()
-      slow = Task.async(fn -> held_call(client, gate) end)
-      socket = CommandGate.ready(gate)
+
+      held =
+        for _ <- 1..2 do
+          gate = CommandGate.new()
+          task = Task.async(fn -> MCPFixture.held_call(client, gate) end)
+          {task, CommandGate.ready(gate)}
+        end
 
       %{transport: %{port: port}} = :sys.get_state(client)
       {:os_pid, os_pid} = Port.info(port, :os_pid)
       System.cmd("kill", ["-9", to_string(os_pid)])
-      assert :ok = CommandGate.closed(socket)
 
-      assert {:error, message} = Task.await(slow, 5_000)
-      assert message =~ "python3"
+      for {task, socket} <- held do
+        assert :ok = CommandGate.closed(socket)
+        assert {:error, message} = Task.await(task)
+        assert message =~ "python3"
+      end
+
       assert {:error, _} = Client.call_tool(client, "fast", %{})
       assert Process.alive?(client)
     end

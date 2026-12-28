@@ -15,19 +15,7 @@ defmodule Lemieux.CLI.UpdateTest do
 
   @releases "https://github.com/houllette/lemieux/releases"
 
-  defp update(argv, host) do
-    stdout =
-      capture_io(fn ->
-        stderr =
-          capture_io(:stderr, fn -> send(self(), {:result, CLI.run(argv, updates: host)}) end)
-
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:result, result}
-    assert_received {:stderr, stderr}
-    %{result: result, stdout: stdout, stderr: stderr}
-  end
+  defp update(argv, host), do: LemieuxTest.CLI.lmx(argv, updates: host)
 
   # The installed host's shape, with every step that must not run failing
   # the test if it does.
@@ -47,7 +35,7 @@ defmodule Lemieux.CLI.UpdateTest do
   test "says so and succeeds when lmx is up to date" do
     result = update(["update"], host(check: fn -> :current end))
 
-    assert result.result == :ok
+    assert result.status == :ok
     assert result.stdout =~ "Checking #{@releases}"
     assert result.stdout =~ "lmx v#{Lemieux.version()} is up to date."
     assert result.stderr == ""
@@ -72,7 +60,7 @@ defmodule Lemieux.CLI.UpdateTest do
 
     result = update(["update"], host)
 
-    assert result.result == :ok
+    assert result.status == :ok
     assert_received :staged
     assert_received :applied
     assert result.stdout =~ "Downloading lmx v9.9.9"
@@ -83,7 +71,7 @@ defmodule Lemieux.CLI.UpdateTest do
   test "--check reports an available release without staging it" do
     result = update(["update", "--check"], host(check: fn -> {:ok, %{"version" => "9.9.9"}} end))
 
-    assert result.result == :ok
+    assert result.status == :ok
     assert result.stdout =~ "lmx v9.9.9 is available. Run lmx update to install it."
   end
 
@@ -91,8 +79,7 @@ defmodule Lemieux.CLI.UpdateTest do
   # person from updating to the release that reads it (issues #3 and #5).
   test "the installed host's factory gets an empty extension selection, and the config file is never read",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, "{not json")
+    path = LemieuxTest.Paths.file!(dir, "config.json", "{not json")
     previous = System.get_env("LMX_CONFIG")
     System.put_env("LMX_CONFIG", path)
 
@@ -111,7 +98,7 @@ defmodule Lemieux.CLI.UpdateTest do
 
     result = update(["update"], factory)
 
-    assert result.result == :ok
+    assert result.status == :ok
     assert_received {:options, %{extensions: []}}
     assert result.stdout =~ "is up to date"
     assert result.stderr == ""
@@ -126,14 +113,14 @@ defmodule Lemieux.CLI.UpdateTest do
 
     result = update(["update"], host)
 
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
     assert result.stderr =~ "lmx update: v9.9.9 is not signed yet"
   end
 
   test "an lmx nothing installed says how to update instead" do
     result = update(["update"], fn _options -> nil end)
 
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
     assert result.stderr =~ "lmx update: This lmx was not installed by install.sh"
     assert result.stderr =~ @releases
   end
@@ -148,7 +135,7 @@ defmodule Lemieux.CLI.UpdateTest do
       )
 
     result = update(["update"], checks_only)
-    assert result.result == :ok
+    assert result.status == :ok
 
     assert result.stdout =~
              "lmx v9.9.9 is available. This lmx can check for updates but not install them"
@@ -160,7 +147,7 @@ defmodule Lemieux.CLI.UpdateTest do
       )
 
     result = update(["update"], manual)
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
     assert result.stderr =~ "Download lmx v9.9.9 from #{@releases}"
     assert result.stderr =~ "install.sh"
   end
@@ -168,7 +155,7 @@ defmodule Lemieux.CLI.UpdateTest do
   test "a check that cannot reach the releases fails and says so" do
     result = update(["update"], host(check: fn -> {:error, :update_unavailable} end))
 
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
 
     assert result.stderr =~
              "lmx update: The update check is unavailable: lmx could not reach #{@releases}"
@@ -176,7 +163,7 @@ defmodule Lemieux.CLI.UpdateTest do
 
   test "another session's newer installation, or one that supersedes this one, is success" do
     result = update(["update"], host(check: fn -> {:installed, "9.9.9"} end))
-    assert result.result == :ok
+    assert result.status == :ok
 
     assert result.stdout =~
              "lmx v9.9.9 is already installed; it runs the next time you start lmx."
@@ -189,7 +176,7 @@ defmodule Lemieux.CLI.UpdateTest do
       )
 
     result = update(["update"], superseded)
-    assert result.result == :ok
+    assert result.status == :ok
     assert result.stdout =~ "A newer update is already installed by another session"
   end
 
@@ -202,7 +189,7 @@ defmodule Lemieux.CLI.UpdateTest do
       )
 
     result = update(["update"], failing)
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
     assert result.stderr =~ "lmx update: Another lmx is installing an update"
 
     worded =
@@ -213,18 +200,18 @@ defmodule Lemieux.CLI.UpdateTest do
       )
 
     result = update(["update"], worded)
-    assert result.result == {:error, 1}
+    assert result.status == {:error, 1}
     assert result.stderr =~ "lmx update: no verified signature"
   end
 
   test "an unknown option or argument is a usage error" do
     result = update(["update", "--now"], host([]))
-    assert result.result == {:error, 2}
+    assert result.status == {:error, 2}
     assert result.stderr =~ "lmx update: unrecognised option --now"
     assert result.stderr =~ "usage: lmx update [--check]"
 
     result = update(["update", "now"], host([]))
-    assert result.result == {:error, 2}
+    assert result.status == {:error, 2}
     assert result.stderr =~ "unrecognised argument now"
   end
 

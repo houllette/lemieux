@@ -34,6 +34,7 @@ defmodule Lemieux.Tool.Result do
 
   # `metadata["extension_notices"]` is reserved for committed post-tool hook
   # accounting. The runner replaces tool-supplied values before appending feedback.
+  alias Lemieux.Tool
   alias Lemieux.Tool.Attachment
 
   @typedoc "A renderer-neutral, transcript-safe tool result."
@@ -63,7 +64,7 @@ defmodule Lemieux.Tool.Result do
   @spec new(model_text :: iodata(), opts :: keyword()) :: t()
   def new(model_text, opts \\ []) when is_list(opts) do
     result = %__MODULE__{
-      model_text: model_text |> IO.iodata_to_binary() |> sanitize(),
+      model_text: model_text |> IO.iodata_to_binary() |> Tool.sanitize(),
       structured_content: Keyword.get(opts, :structured_content),
       content: Keyword.get(opts, :content, []),
       artifacts: Keyword.get(opts, :artifacts, []),
@@ -100,12 +101,18 @@ defmodule Lemieux.Tool.Result do
   @doc "Returns only the optional JSON evidence carried by `result`."
   @spec to_map(result :: t()) :: map()
   def to_map(%__MODULE__{} = result) do
+    Map.new(evidence(result), fn {key, value} -> {Atom.to_string(key), value} end)
+  end
+
+  @doc false
+  @spec evidence(result :: t()) :: map()
+  def evidence(%__MODULE__{} = result) do
     %{}
-    |> put_present("structured_content", result.structured_content)
-    |> put_present("content", result.content)
-    |> put_present("artifacts", result.artifacts)
-    |> put_present("cost", result.cost)
-    |> put_present("metadata", result.metadata)
+    |> put_present(:structured_content, result.structured_content)
+    |> put_present(:content, result.content)
+    |> put_present(:artifacts, result.artifacts)
+    |> put_present(:cost, result.cost)
+    |> put_present(:metadata, result.metadata)
   end
 
   @doc "Bounds the structured evidence without ever writing invalid partial JSON."
@@ -162,29 +169,13 @@ defmodule Lemieux.Tool.Result do
       result.cost,
       result.metadata
     ]
-    |> Enum.all?(&json_safe?/1)
+    |> Enum.all?(&Tool.json_shape?/1)
   end
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, _key, []), do: map
   defp put_present(map, _key, value) when value == %{}, do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  defp json_safe?(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: true
-
-  defp json_safe?(value) when is_list(value), do: Enum.all?(value, &json_safe?/1)
-
-  defp json_safe?(value) when is_map(value) do
-    Enum.all?(value, fn {key, nested} -> is_binary(key) and json_safe?(nested) end)
-  end
-
-  defp json_safe?(_value), do: false
-
-  defp sanitize(text) do
-    if String.valid?(text), do: text, else: String.replace_invalid(text)
-  end
 
   defp digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 end

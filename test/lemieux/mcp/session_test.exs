@@ -17,82 +17,13 @@ defmodule Lemieux.MCP.SessionTest do
   alias Lemieux.Request
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.SerialMCP
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
   @fixture Path.expand("../../fixtures/mcp_server.py", __DIR__)
-
-  # A server that offers prompts and no tools, spoken in memory so no fixture
-  # mode is needed for it.
-  # Reports the connect options it was configured with to a registered test
-  # process, named in its configuration, and offers one tool.
-  defmodule Probe do
-    @moduledoc false
-    @behaviour Lemieux.MCP.Transport
-
-    @impl true
-    def configure(config, opts) do
-      send(String.to_existing_atom(config["probe"]), {:configured, opts[:interactive_auth]})
-      {:ok, %{}}
-    end
-
-    @impl true
-    def connect(config), do: {:ok, config}
-
-    @impl true
-    def call(state, %{"id" => id, "method" => "server/discover"}, _timeout),
-      do: {:ok, %{"id" => id, "result" => %{"supportedVersions" => ["2026-07-28"]}}, state}
-
-    def call(state, %{"id" => id, "method" => "tools/list"}, _timeout) do
-      tools = [%{"name" => "t", "inputSchema" => %{"type" => "object"}}]
-      {:ok, %{"id" => id, "result" => %{"tools" => tools}}, state}
-    end
-
-    @impl true
-    def notify(state, _message), do: {:ok, state}
-    @impl true
-    def prepare_tools(state, tools), do: {tools, state}
-    @impl true
-    def close(_state), do: :ok
-  end
-
-  defmodule BlockingProbe do
-    @moduledoc false
-    @behaviour Lemieux.MCP.Transport
-
-    @impl true
-    def configure(config, opts) do
-      send(
-        String.to_existing_atom(config["probe"]),
-        {:connecting, self(), opts[:interactive_auth]}
-      )
-
-      receive do
-        :proceed -> {:ok, %{}}
-      end
-    end
-
-    @impl true
-    def connect(config), do: {:ok, config}
-
-    @impl true
-    def call(state, %{"id" => id, "method" => "server/discover"}, _timeout),
-      do: {:ok, %{"id" => id, "result" => %{"supportedVersions" => ["2026-07-28"]}}, state}
-
-    def call(state, %{"id" => id, "method" => "tools/list"}, _timeout) do
-      tools = [%{"name" => "t", "inputSchema" => %{"type" => "object"}}]
-      {:ok, %{"id" => id, "result" => %{"tools" => tools}}, state}
-    end
-
-    @impl true
-    def notify(state, _message), do: {:ok, state}
-    @impl true
-    def prepare_tools(state, tools), do: {tools, state}
-    @impl true
-    def close(_state), do: :ok
-  end
 
   defmodule PromptsOnly do
     @moduledoc false
@@ -123,33 +54,15 @@ defmodule Lemieux.MCP.SessionTest do
     def close(_state), do: :ok
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_mcp_session_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {SessionFixtures, :runtime}
 
   defp server(name \\ "fixture", mode \\ "modern") do
     %{"name" => name, "transport" => "stdio", "command" => "python3", "args" => [@fixture, mode]}
   end
 
   defp start(context, script, opts \\ []) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [],
-          mcp_servers: [server()]
-        ]
-        |> Keyword.merge(opts)
-      )
+    opts = Keyword.merge([tools: [], mcp_servers: [server()]], opts)
+    {session, provider} = SessionFixtures.start_session(context, script, opts)
 
     # Servers connect off the session process now, so a test that inspects
     # what they contributed waits for them first; `mcp_status/1` answers once
@@ -159,8 +72,29 @@ defmodule Lemieux.MCP.SessionTest do
     {session, provider}
   end
 
-  defp call(name, arguments \\ %{"text" => "hi"}),
-    do: %{id: "m1", name: name, arguments: arguments}
+  defp echo_script(finish \\ [{:done, :stop}]) do
+    [Scripted.tool_call("m1", "fixture__echo", %{"text" => "hi"}), finish]
+  end
+
+  defp start_blocking_session(context) do
+    probe = :"mcp_blocking_probe_#{System.unique_integer([:positive])}"
+    Process.register(self(), probe)
+
+    {session, _provider} =
+      SessionFixtures.start_session(context, [],
+        tools: [],
+        mcp_servers: [
+          %{"name" => "blocking", "transport" => "probe", "probe" => "#{probe}", "block" => true}
+        ],
+        mcp_transports: %{"probe" => SerialMCP},
+        mcp_connect_opts: [interactive_auth: false]
+      )
+
+    # Discovery is deliberately held, so don't wait on mcp_status here.
+    assert_receive {:connecting, first, false}
+    assert_receive {:lemieux, _, {:mcp_server, %{name: "blocking", status: :connecting}}}
+    {session, first}
+  end
 
   describe "a configured server's tools" do
     test "are offered to the model under a name carrying the server", context do
@@ -218,10 +152,7 @@ defmodule Lemieux.MCP.SessionTest do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          echo_script(),
           cwd: context.tmp_dir,
           mcp_servers: [Map.put(server(), "env", %{"LEMIEUX_TEST_SCOPE" => "allowed"})],
           mcp_stdio_launcher: launcher
@@ -232,18 +163,13 @@ defmodule Lemieux.MCP.SessionTest do
 
       assert cwd == context.tmp_dir
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "echo: hi"
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
+      SessionFixtures.stop(context, session)
 
       assert_receive :stdio_launcher_closed
     end
@@ -272,32 +198,25 @@ defmodule Lemieux.MCP.SessionTest do
   describe "calling one" do
     test "routes to the server and returns what it said", context do
       {session, provider} =
-        start(context, [
-          [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-          [{:text_delta, "done"}, {:done, :stop}]
-        ])
+        start(context, echo_script(Scripted.complete("done")))
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "echo: hi"
       assert payload["structured_content"] == %{"echo" => "echo: hi"}
       assert payload["content"] == [%{"type" => "text", "text" => "echo: hi"}]
       assert payload["tool_identity"]["canonical_name"] == "mcp.fixture/fixture__echo"
-      refute payload["error"]
+      assert payload["error"] == false
     end
 
     test "is written to the transcript like any other tool call", context do
       {session, _provider} =
-        start(context, [
-          [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-          [{:done, :stop}]
-        ])
+        start(context, echo_script())
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
       assert {:ok, entries} = Store.read(context.store, Session.id(session))
       assert %Entry{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
@@ -307,16 +226,15 @@ defmodule Lemieux.MCP.SessionTest do
     test "a failure on the server is a result the model reads", context do
       {session, provider} =
         start(context, [
-          [{:tool_call, call("fixture__explode", %{})}, {:done, :tool_calls}],
+          Scripted.tool_call("m1", "fixture__explode", %{}),
           [{:done, :stop}]
         ])
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
-      assert payload["error"]
+      payload = SessionFixtures.tool_result(provider)
+      assert payload["error"] == true
     end
   end
 
@@ -327,10 +245,7 @@ defmodule Lemieux.MCP.SessionTest do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          echo_script(),
           hooks: [
             before_tool_call: fn call, _context ->
               {:deny, "no remote tools for you: #{call.name}"}
@@ -338,28 +253,28 @@ defmodule Lemieux.MCP.SessionTest do
           ]
         )
 
-      :ok = Session.prompt(session, "use the tool")
-      assert_receive {:lemieux, _, {:finished, :stop}}
+      SessionFixtures.begin_turn(session, "use the tool")
+      SessionFixtures.await_stop(session)
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] =~ "no remote tools for you"
-      assert payload["error"]
+      assert payload["error"] == true
+
+      assert {:ok, %{stdio: %{pending_count: 0, recent: [_ | _] = recent}}} =
+               Session.inspect_mcp(session, "fixture")
+
+      refute Enum.any?(recent, & &1.tool?)
     end
 
     test "a hook can park one for approval, and resolving it runs the call", context do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          echo_script(),
           hooks: [before_tool_call: fn _call, _context -> :pending end]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
       assert_receive {:lemieux, ^id, {:tool_approval, parked}}
       assert parked.name == "fixture__echo"
@@ -367,9 +282,11 @@ defmodule Lemieux.MCP.SessionTest do
       :ok = Session.resolve_tool(session, "m1", :allow)
       assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "echo: hi"
+
+      assert {:ok, %{stdio: %{recent: [%{tool?: true, phase: :response} | _]}}} =
+               Session.inspect_mcp(session, "fixture")
     end
   end
 
@@ -382,26 +299,21 @@ defmodule Lemieux.MCP.SessionTest do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-            [{:text_delta, "done"}, {:done, :stop}]
-          ],
+          echo_script(Scripted.complete("done")),
           mcp_servers: [server("fixture", "mrtr")]
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
-      assert_receive {:lemieux, ^id, {:question, question}}, 5_000
+      assert_receive {:lemieux, ^id, {:question, question}}
       assert question.question =~ "who is asking?"
 
       :ok = Session.answer(session, question.call_id, "octocat")
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "hello octocat"
-      refute payload["error"]
+      assert payload["error"] == false
     end
 
     test "a tool worker exiting closes its nested question", context do
@@ -415,14 +327,14 @@ defmodule Lemieux.MCP.SessionTest do
       {session, _provider} =
         start(
           context,
-          [[{:tool_call, call("fixture__echo")}, {:done, :tool_calls}], [{:done, :stop}]],
+          echo_script(),
           mcp_servers: [server("fixture", "mrtr")],
           hooks: [before_tool_call: hook],
           approval_timeout: :infinity
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
+
       assert_receive {:worker, pid}
       assert_receive {:lemieux, ^id, {:question, %{call_id: question}}}
       Process.exit(pid, :kill)
@@ -444,29 +356,24 @@ defmodule Lemieux.MCP.SessionTest do
       {session, provider} =
         start(
           context,
-          [
-            [{:tool_call, call("fixture__echo")}, {:done, :tool_calls}],
-            [{:done, :stop}]
-          ],
+          echo_script(),
           mcp_servers: [server("fixture", "mrtr")],
           approval_timeout: 40,
           clock: clock
         )
 
-      id = Session.id(session)
-      :ok = Session.prompt(session, "use the tool")
+      id = SessionFixtures.begin_turn(session, "use the tool")
 
       # Nobody answers the server's question; its forty milliseconds pass when
       # the test moves the clock, however slow the machine is.
       Manual.await_timer(clock, &match?({:park_timeout, _call_id, _from}, &1.message))
       Manual.advance(clock, 40, settle: session)
 
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      assert_receive {:lemieux, ^id, {:finished, :stop}}
 
-      assert [_first, %Request{entries: entries}] = Scripted.requests(provider)
-      assert %{payload: payload} = Enum.find(entries, &(&1.type == :tool_result))
+      payload = SessionFixtures.tool_result(provider)
       assert payload["output"] == "declined"
-      assert payload["error"]
+      assert payload["error"] == true
     end
   end
 
@@ -501,26 +408,9 @@ defmodule Lemieux.MCP.SessionTest do
 
     test "a resumed session reconnects to them", context do
       {session, _provider} = start(context, [[{:done, :stop}]])
-      id = Session.id(session)
+      id = SessionFixtures.stop(context, session)
 
-      :ok =
-        DynamicSupervisor.terminate_child(
-          Lemieux.Supervisor.session_supervisor(context.runtime),
-          session
-        )
-
-      LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-      provider = Scripted.new([[{:done, :stop}]])
-
-      {:ok, resumed} =
-        Lemieux.resume_session(
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          subscriber: self(),
-          resume: id
-        )
+      {resumed, provider} = SessionFixtures.resume(context, id)
 
       :ok = Session.prompt(resumed, "again")
       assert_receive {:lemieux, ^id, {:finished, _}}
@@ -647,6 +537,10 @@ defmodule Lemieux.MCP.SessionTest do
       assert :ok = Session.reconnect_mcp(session, :all)
       assert length(Session.snapshot(session).entries) == before_all
       assert [%{name: "fixture", tool_count: 4}] = Session.mcp_status(session)
+      assert [%{name: "fixture", client: third}] = Session.mcp_clients(session)
+      refute second == third
+      refute Process.alive?(second)
+      assert Process.alive?(third)
 
       assert Session.reconnect_mcp(session, "missing") == {:error, :unknown_server}
     end
@@ -747,7 +641,7 @@ defmodule Lemieux.MCP.SessionTest do
       {session, _provider} =
         start(context, [[{:done, :stop}]],
           mcp_servers: [%{"name" => "probe", "transport" => "probe", "probe" => "#{probe}"}],
-          mcp_transports: %{"probe" => __MODULE__.Probe},
+          mcp_transports: %{"probe" => SerialMCP},
           mcp_connect_opts: [interactive_auth: false]
         )
 
@@ -759,26 +653,12 @@ defmodule Lemieux.MCP.SessionTest do
 
     test "re-enabling a server connects asynchronously with interactive_auth without freezing info",
          context do
-      probe = :"mcp_enable_probe_#{System.unique_integer([:positive])}"
-      Process.register(self(), probe)
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [],
-          mcp_servers: [
-            %{"name" => "blocking", "transport" => "blocking_probe", "probe" => "#{probe}"}
-          ],
-          mcp_transports: %{"blocking_probe" => __MODULE__.BlockingProbe},
-          mcp_connect_opts: [interactive_auth: false]
-        )
-
-      assert_receive {:connecting, first_task, false}
+      {session, first_task} = start_blocking_session(context)
       send(first_task, :proceed)
+
+      assert_receive {:lemieux, _,
+                      {:mcp_server, %{name: "blocking", status: :connected, tool_count: 1}}}
+
       assert_receive {:lemieux, _, {:ready, _}}
 
       assert :ok = Session.set_mcp_enabled(session, "blocking", false)
@@ -799,28 +679,10 @@ defmodule Lemieux.MCP.SessionTest do
 
     test "reconnecting a pending server does not wake waiters or emit ready prematurely",
          context do
-      probe = :"mcp_reconnect_probe_#{System.unique_integer([:positive])}"
-      Process.register(self(), probe)
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          tools: [],
-          mcp_servers: [
-            %{"name" => "blocking", "transport" => "blocking_probe", "probe" => "#{probe}"}
-          ],
-          mcp_transports: %{"blocking_probe" => __MODULE__.BlockingProbe},
-          mcp_connect_opts: [interactive_auth: false]
-        )
-
-      assert_receive {:connecting, _first_task, false}
+      {session, _first} = start_blocking_session(context)
 
       status_waiter = Task.async(fn -> Session.mcp_status(session, 5_000) end)
-      assert wait_until(fn -> :sys.get_state(session).mcp_waiters != [] end, 50)
+      assert :ok = LemieuxTest.Sync.state(session, &(&1.mcp_waiters != []))
 
       reconnector = Task.async(fn -> Session.reconnect_mcp(session, "blocking") end)
       assert_receive {:connecting, second_task, true}
@@ -836,25 +698,19 @@ defmodule Lemieux.MCP.SessionTest do
                       {:ready, %{mcp: [%{name: "blocking", status: :connected, tool_count: 1}]}}}
     end
 
-    defp wait_until(_fun, 0), do: false
-
-    defp wait_until(fun, attempts) do
-      if fun.() do
-        true
-      else
-        Process.sleep(20)
-        wait_until(fun, attempts - 1)
-      end
-    end
-
     test "a server with zero tools reports why reconnect did not provide tools", context do
       {session, _provider} =
         start(context, [[{:done, :stop}]], mcp_servers: [server("empty", "empty")])
+
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "empty", status: :connecting}}}
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "empty", status: :failed}}}
 
       assert [%{name: "empty", tool_count: 0, error: "the server offered no tools"}] =
                Session.mcp_status(session)
 
       assert :ok = Session.reconnect_mcp(session, "empty")
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "empty", status: :connecting}}}
+      assert_receive {:lemieux, _, {:mcp_server, %{name: "empty", status: :failed}}}
 
       assert [%{name: "empty", tool_count: 0, error: "the server offered no tools"}] =
                Session.mcp_status(session)
@@ -874,6 +730,7 @@ defmodule Lemieux.MCP.SessionTest do
           end
         ])
 
+      assert [%{name: "fixture", client: client}] = Session.mcp_clients(session)
       :ok = Session.prompt(session, "wait")
       assert_receive {:answering, provider_task}
 
@@ -881,6 +738,8 @@ defmodule Lemieux.MCP.SessionTest do
       assert Session.remove_mcp_server(session, "fixture") == {:error, :busy}
       assert Session.reconnect_mcp(session, "fixture") == {:error, :busy}
       assert Session.reconnect_mcp(session, :all) == {:error, :busy}
+      assert Session.set_mcp_enabled(session, "fixture", false) == {:error, :busy}
+      assert [%{name: "fixture", client: ^client}] = Session.mcp_clients(session)
 
       send(provider_task, :release)
       assert_receive {:lemieux, _, {:finished, :stop}}

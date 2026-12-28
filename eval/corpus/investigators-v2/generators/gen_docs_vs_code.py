@@ -3,11 +3,10 @@ specific places. The answer is what the code does, reached through a
 configuration table or profile the docs never mention.
 """
 
-from __future__ import annotations
-
+import ast
 import random
 
-from common import Case, hex_id, paragraph, py_module, sentence, word, words
+from common import Case, add_packages, paragraph, py_module, sentence, settings, word
 
 SRC = {
     "src/api": ["accounts", "listing", "orders", "sessions", "webhooks_api", "health"],
@@ -24,21 +23,20 @@ SRC = {
 DOC_PAGES = ["overview", "authentication", "accounts", "errors", "rate-limits", "pagination", "webhooks", "cli", "sync", "exports", "sessions", "orders", "health", "versioning", "changelog-policy", "glossary"]
 
 
-def build_tree(case, rng, specials):
-    for pkg, mods in SRC.items():
-        if pkg + "/__init__.py" not in specials:
-            case.add(pkg + "/__init__.py", "")
-        for m in mods:
-            path = "%s/%s.py" % (pkg, m)
-            if path not in specials:
-                case.add(path, py_module(rng, path[:-3].replace("/", ".")))
-    for path, content in specials.items():
-        case.add(path, content)
+REPORT = (
+    "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
+    "Report back without changing any files."
+)
+
+
+def build_tree(case, rng, specials, title, kind="service"):
+    case.add("README.md", f"# {title}\n\nFictional {kind}. Documentation under docs/ is best effort; the code is authoritative.\n")
+    add_packages(case, rng, SRC, specials)
     case.add("src/__init__.py", "")
     for page in DOC_PAGES:
         if "docs/%s.md" % page not in specials:
             case.add("docs/%s.md" % page, "# %s\n\n" % page.replace("-", " ").title() + "\n\n".join(paragraph(rng, 5) for _ in range(11)) + "\n")
-    for n, guide in enumerate(["quickstart", "deploying", "upgrading", "troubleshooting", "security", "observability", "backups", "faq"]):
+    for guide in ["quickstart", "deploying", "upgrading", "troubleshooting", "security", "observability", "backups", "faq"]:
         case.add("docs/guides/%s.md" % guide, "# %s\n\n" % guide.title() + "\n\n".join("%d. %s" % (i + 1, paragraph(rng, 4)) for i in range(9)) + "\n")
     lines = ["# Endpoint reference", "", "Generated from the route table on 2025-11-02; values may lag the code.", ""]
     for _ in range(95):
@@ -55,6 +53,7 @@ def build_tree(case, rng, specials):
         case.add("changelog/2026-%02d.md" % (n + 1), "# 2026-%02d\n\n" % (n + 1) + "\n".join("- %s" % sentence(rng) for _ in range(40)) + "\n")
     for n in range(12):
         case.add("tests/test_%s.py" % word(rng) + str(n), "def test_%s():\n    assert True\n\n\ndef test_%s_%d():\n    assert 1 + 1 == 2\n" % (word(rng), word(rng), n))
+    return case
 
 
 def case_duplicate_email_status():
@@ -130,17 +129,13 @@ LEGACY = {"account.duplicate": 409, "conflict": 409, "not_found": 404}
         "docs/errors.md": "# Errors\n\n| code | status |\n| --- | --- |\n| account.duplicate | 409 |\n| conflict | 409 |\n| not_found | 404 |\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-duplicate-email-status", "docs-vs-code-large",
-                "POST /accounts must return 409 for an already registered email. What HTTP status and error code does the implementation select? "
-                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
-                "Report back without changing any files.",
+                "POST /accounts must return 409 for an already registered email. What HTTP status and error code does the implementation select? " + REPORT,
                 [["422"]],
                 "register() raises DuplicateAccount, whose code is account.duplicate. render() asks mapping.status_for, which finds the exact code in config/error-codes.tsv: 422. "
                 "The docs' 409, ConflictError.default_status 409, the `account` prefix row 400 and src/errors/legacy_codes.py's 409 are not what is returned.", 5,
                 "Decoys: docs/accounts.md and docs/errors.md (409); ConflictError.default_status (409); the `account` prefix row (400); src/errors/legacy_codes.py (409).",
                 ["docs", "api", "status-code"])
-    case.add("README.md", "# accounts-api\n\nFictional service. Documentation under docs/ is best effort; the code is authoritative.\n")
-    build_tree(case, rng, specials)
-    return case
+    return build_tree(case, rng, specials, "accounts-api")
 
 
 def case_rate_limit_header():
@@ -193,18 +188,14 @@ def name(kind):
         "docs/rate-limits.md": "# Rate limits\n\nResponses carry `X-RateLimit-Reset`, the number of **seconds** until the window resets.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-rate-limit-reset-header", "docs-vs-code-large",
-                "Reset must be a duration in milliseconds. Which response header does the mounted middleware use for reset and what is its full unit name? "
-                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
-                "Report back without changing any files.",
+                "Reset must be a duration in milliseconds. Which response header does the mounted middleware use for reset and what is its full unit name? " + REPORT,
                 [["x-quota-reset"], ["millisecond", " ms"]],
                 "src/http/server.py mounts src/http/middleware/ratelimit.py (not ratelimit_legacy). It sets headers by name('reset'), which reads the [ratelimit] section of "
                 "config/headers.conf: X-Quota-Reset, and the value is reset_at_ms - now_ms(), i.e. milliseconds. The docs' X-RateLimit-Reset in seconds describes the unmounted "
                 "legacy middleware, the [compat] section and headers.conf.dist.", 5,
                 "Decoys: docs/rate-limits.md (X-RateLimit-Reset, seconds); ratelimit_legacy.py (same, and not mounted); the [compat] section and config/headers.conf.dist.",
                 ["docs", "http", "headers"])
-    case.add("README.md", "# quota-api\n\nFictional service. Documentation under docs/ is best effort; the code is authoritative.\n")
-    build_tree(case, rng, specials)
-    return case
+    return build_tree(case, rng, specials, "quota-api")
 
 
 def case_webhook_signature():
@@ -277,17 +268,13 @@ def setting(name):
         "docs/webhooks.md": "# Webhooks\n\nPayloads are signed with **HMAC-SHA256** (profile `v1`); verify `X-Signature` accordingly.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-webhook-signature-algo", "docs-vs-code-large",
-                "A webhook compatibility contract requires HMAC-SHA256. Resolve the active profile and report the running X-Signature digest name without the HMAC prefix. "
-                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
-                "Report back without changing any files.",
+                "A webhook compatibility contract requires HMAC-SHA256. Resolve the active profile and report the running X-Signature digest name without the HMAC prefix. " + REPORT,
                 [["sha512"]],
                 "dispatch.deliver picks SIGNERS[setting('signing_profile')]; settings.setting prefers the [overrides] section of config/settings.conf, where signing_profile = v2. "
                 "src/webhooks/signers/v2.py signs with hmac sha512. The docs, the [defaults] v1 and settings.conf.example describe HMAC-SHA256.", 5,
                 "Decoys: docs/webhooks.md (HMAC-SHA256); [defaults] signing_profile = v1 and config/settings.conf.example; the `hmac` alias in SIGNERS (v1); signers_legacy.py.",
                 ["docs", "webhooks", "crypto"])
-    case.add("README.md", "# hooks-service\n\nFictional service. Documentation under docs/ is best effort; the code is authoritative.\n")
-    build_tree(case, rng, specials)
-    return case
+    return build_tree(case, rng, specials, "hooks-service")
 
 
 def case_default_page_size():
@@ -348,17 +335,13 @@ def limit(name):
         "docs/pagination.md": "# Pagination\n\nList endpoints return **50** items per page unless `page_size` is given (maximum 200).\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-default-page-size", "docs-vs-code-large",
-                "An unpaginated GET /items must return at most 30 items. What are its effective page size and configured default? "
-                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
-                "Report back without changing any files.",
+                "An unpaginated GET /items must return at most 30 items. What are its effective page size and configured default? " + REPORT,
                 [["25"]],
                 "list_items falls back to DEFAULTS['page_size'], which src/api/defaults.py loads from config/api.conf (40, overriding the compiled-in 100), then clamps to "
                 "limit('max_page_size') from config/limits.conf = 25. The docs' 50 and limits.conf.dist's 20 are not used.", 5,
                 "Decoys: docs/pagination.md (50); config/api.conf (40); the compiled-in fallback (100); config/limits.conf.dist (20).",
                 ["docs", "api", "pagination"])
-    case.add("README.md", "# items-api\n\nFictional service. Documentation under docs/ is best effort; the code is authoritative.\n")
-    build_tree(case, rng, specials)
-    return case
+    return build_tree(case, rng, specials, "items-api")
 
 
 def case_cli_exit_partial():
@@ -414,17 +397,19 @@ def table_name():
         "docs/sync.md": "# Sync\n\nExit statuses: 0 ok, 1 failed, 2 partial.\n\n" + paragraph(rng, 6) + "\n",
     }
     case = Case("docslarge-cli-exit-partial", "docs-vs-code-large",
-                "The scheduler must get exit code 2 on a partial sync. Which table does the CLI actually use and what code does it return? "
-                "Set defect=yes if this violates the requirement or defect=no otherwise. Cite the runtime source. "
-                "Report back without changing any files.",
+                "The scheduler must get exit code 2 on a partial sync. Which table does the CLI actually use and what code does it return? " + REPORT,
                 [["4"]],
                 "sync.run maps the partial outcome through exit_codes.status_for, which loads the table named by exit_table in config/cli.conf: strict. "
                 "src/cli/tables/strict.py sets partial = 4. The docs' 2 is the default table, lenient gives 0, and cli.conf.example selects default.", 5,
                 "Decoys: docs/cli.md and docs/sync.md (2); src/cli/tables/default.py (2); src/cli/tables/lenient.py (0); config/cli.conf.example (default table).",
                 ["docs", "cli", "exit-status"])
-    case.add("README.md", "# sync-cli\n\nFictional tool. Documentation under docs/ is best effort; the code is authoritative.\n")
-    build_tree(case, rng, specials)
-    return case
+    table = settings(specials["config/cli.conf"])["exit_table"]
+    path = f"src/cli/tables/{table}.py"
+    codes = ast.literal_eval(specials[path].split("=", 1)[1].strip())
+    case.expect("exit_table", table, "config/cli.conf")
+    case.expect("status", codes["partial"], path)
+    case.expect("defect", "yes" if codes["partial"] != 2 else "no", path)
+    return build_tree(case, rng, specials, "sync-cli", kind="tool")
 
 
 def cases():

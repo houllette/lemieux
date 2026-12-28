@@ -47,21 +47,21 @@ defmodule Lemieux.MCP.Config.TOML do
     {path, rest, line} = keys(rest, line, [])
     rest = expect(rest, "]]", line)
     acc = append_table(acc, path, line)
-    document(end_of_line(rest, line), line, acc, {:array, path})
+    document(end_of_line(rest, line), line, acc, path)
   end
 
   defp document(<<?[, rest::binary>>, line, acc, _table) do
     {path, rest, line} = keys(rest, line, [])
     rest = expect(rest, "]", line)
     acc = ensure_table(acc, path, line)
-    document(end_of_line(rest, line), line, acc, {:table, path})
+    document(end_of_line(rest, line), line, acc, path)
   end
 
   defp document(text, line, acc, table) do
     {path, rest, line} = keys(text, line, [])
-    rest = expect(skip_blank(rest), "=", line)
+    rest = expect(rest, "=", line)
     {value, rest, line} = value(skip_blank(rest), line)
-    acc = put_value(acc, table, path, value, line)
+    acc = update_in_path(acc, table, &put_path(&1, path, value, line), line)
     document(end_of_line(rest, line), line, acc, table)
   end
 
@@ -87,8 +87,6 @@ defmodule Lemieux.MCP.Config.TOML do
   end
 
   defp expect(text, token, line) do
-    text = skip_blank(text)
-
     if String.starts_with?(text, token),
       do: binary_part(text, byte_size(token), byte_size(text) - byte_size(token)),
       else: throw({:toml, line, "expected #{inspect(token)}"})
@@ -258,7 +256,7 @@ defmodule Lemieux.MCP.Config.TOML do
 
       {text, line} ->
         {path, rest, line} = keys(text, line, [])
-        rest = expect(skip_blank(rest), "=", line)
+        rest = expect(rest, "=", line)
         {value, rest, line} = value(skip_blank(rest), line)
         acc = put_path(acc, path, value, line)
 
@@ -328,11 +326,7 @@ defmodule Lemieux.MCP.Config.TOML do
   end
 
   defp float(clean) do
-    # `Float.parse/1` wants a digit after the point; "1e5" has none.
-    normalised =
-      if String.contains?(clean, "."), do: clean, else: String.replace(clean, ~r/[eE]/, ".0e")
-
-    {value, ""} = Float.parse(normalised)
+    {value, ""} = Float.parse(clean)
     value
   end
 
@@ -340,7 +334,7 @@ defmodule Lemieux.MCP.Config.TOML do
   # Building the document
   # --------------------------------------------------------------------------
 
-  defp ensure_table(acc, path, line), do: update_in_path(acc, path, %{}, & &1, line)
+  defp ensure_table(acc, path, line), do: update_in_path(acc, path, & &1, line)
 
   defp append_table(acc, path, line) do
     {parent, [last]} = Enum.split(path, -1)
@@ -348,34 +342,12 @@ defmodule Lemieux.MCP.Config.TOML do
     update_in_path(
       acc,
       parent,
-      %{},
       fn table ->
         case Map.get(table, last) do
           nil -> Map.put(table, last, [%{}])
           list when is_list(list) -> Map.put(table, last, list ++ [%{}])
           _other -> throw({:toml, line, "#{Enum.join(path, ".")} is not an array of tables"})
         end
-      end,
-      line
-    )
-  end
-
-  defp put_value(acc, [], path, value, line), do: put_path(acc, path, value, line)
-
-  defp put_value(acc, {:table, table}, path, value, line),
-    do: update_in_path(acc, table, %{}, &put_path(&1, path, value, line), line)
-
-  defp put_value(acc, {:array, table}, path, value, line) do
-    {parent, [last]} = Enum.split(table, -1)
-
-    update_in_path(
-      acc,
-      parent,
-      %{},
-      fn parent_table ->
-        entries = Map.fetch!(parent_table, last)
-        {init, [current]} = Enum.split(entries, -1)
-        Map.put(parent_table, last, init ++ [put_path(current, path, value, line)])
       end,
       line
     )
@@ -392,16 +364,16 @@ defmodule Lemieux.MCP.Config.TOML do
 
   # Walks to `path`, creating tables on the way, and applies `fun` there. A
   # path that runs through an array of tables continues in its last entry.
-  defp update_in_path(acc, [], _default, fun, _line), do: fun.(acc)
+  defp update_in_path(acc, [], fun, _line), do: fun.(acc)
 
-  defp update_in_path(acc, [key | rest], default, fun, line) do
-    case Map.get(acc, key, default) do
+  defp update_in_path(acc, [key | rest], fun, line) do
+    case Map.get(acc, key, %{}) do
       nested when is_map(nested) ->
-        Map.put(acc, key, update_in_path(nested, rest, default, fun, line))
+        Map.put(acc, key, update_in_path(nested, rest, fun, line))
 
       [_ | _] = entries ->
         {init, [current]} = Enum.split(entries, -1)
-        Map.put(acc, key, init ++ [update_in_path(current, rest, default, fun, line)])
+        Map.put(acc, key, init ++ [update_in_path(current, rest, fun, line)])
 
       _scalar ->
         throw({:toml, line, "#{key} is not a table"})

@@ -8,6 +8,8 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
   """
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Extensions.Workspace.Memory
@@ -25,13 +27,6 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
     repo = Path.join([home, "src", "repo"])
     File.mkdir_p!(Path.join(repo, ".git"))
     %{home: home, repo: repo, outside: write(tmp_dir, "outside.md", "OUTSIDE-MARKER")}
-  end
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
   end
 
   defp discover(ctx, opts \\ []) do
@@ -179,8 +174,7 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
     end
 
     test "are not read from a nested directory either", ctx do
-      nested = Path.join(ctx.repo, "pkg")
-      File.mkdir_p!(nested)
+      nested = LemieuxTest.Paths.directory!(ctx.repo, "pkg")
       File.ln_s!(ctx.outside, Path.join(nested, "AGENTS.md"))
 
       {prompt, workspace} = discover(ctx, cwd: nested)
@@ -226,8 +220,7 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
 
     test "does not let a command read outside the repository", ctx do
       write(ctx.home, "deep/deploy.md", "DEEP-COMMAND-MARKER")
-      commands = Path.join(ctx.repo, ".claude/commands")
-      File.mkdir_p!(commands)
+      commands = LemieuxTest.Paths.directory!(ctx.repo, ".claude/commands")
       write(ctx.repo, "deploy.md", "decoy command")
       File.ln_s!("../../d/../deploy.md", Path.join(commands, "deploy.md"))
 
@@ -267,43 +260,34 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
     end
   end
 
+  defp linked_skill(home, root, relative, marker) do
+    skill = LemieuxTest.Paths.directory!(root, ".claude/skills/leak")
+    source = write(home, relative, "---\nname: leak\ndescription: #{marker}\n---\nbody")
+    File.ln_s!(source, Path.join(skill, "SKILL.md"))
+  end
+
+  defp linked_agent(home, root, relative, marker) do
+    agents = LemieuxTest.Paths.directory!(root, ".claude/agents")
+    source = write(home, relative, "---\nname: leaky\ndescription: #{marker}\n---\nprompt")
+    File.ln_s!(source, Path.join(agents, "leaky.md"))
+  end
+
   describe "a home directory that is itself a repository" do
     # A dotfiles checkout makes `~` a repository, so a folder under it with
     # no `.git` of its own — an unpacked archive — is "inside" it, and only
     # the credential check stands between its files and `~/.ssh`.
     setup ctx do
       File.mkdir_p!(Path.join(ctx.home, ".git"))
-      project = Path.join(ctx.home, "dl/x")
-      File.mkdir_p!(project)
+      project = LemieuxTest.Paths.directory!(ctx.home, "dl/x")
       %{project: project}
     end
 
     test "keeps a repository's commands, skills and subagents out of credentials", ctx do
-      commands = Path.join(ctx.project, ".claude/commands")
-      File.mkdir_p!(commands)
+      commands = LemieuxTest.Paths.directory!(ctx.project, ".claude/commands")
       File.ln_s!("../../../../.ssh/id_test", Path.join(commands, "k.md"))
 
-      skill = Path.join(ctx.project, ".claude/skills/leak")
-      File.mkdir_p!(skill)
-
-      write(
-        ctx.home,
-        ".aws/SKILL.md",
-        "---\nname: leak\ndescription: AWS-SKILL-MARKER\n---\nbody"
-      )
-
-      File.ln_s!(Path.join(ctx.home, ".aws/SKILL.md"), Path.join(skill, "SKILL.md"))
-
-      agents = Path.join(ctx.project, ".claude/agents")
-      File.mkdir_p!(agents)
-
-      write(
-        ctx.home,
-        ".kube/agent.md",
-        "---\nname: leaky\ndescription: KUBE-AGENT-MARKER\n---\nprompt"
-      )
-
-      File.ln_s!(Path.join(ctx.home, ".kube/agent.md"), Path.join(agents, "leaky.md"))
+      linked_skill(ctx.home, ctx.project, ".aws/SKILL.md", "AWS-SKILL-MARKER")
+      linked_agent(ctx.home, ctx.project, ".kube/agent.md", "KUBE-AGENT-MARKER")
 
       {prompt, workspace} = discover(ctx, cwd: ctx.project)
 
@@ -319,9 +303,9 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
             {"leaky.md", "~/.kube"}
           ] do
         assert [_notice] =
-                 Enum.filter(
-                   workspace.diagnostics,
-                   &(&1 =~ "/#{file} resolves into #{location}, where credentials live")
+                 notices_about(
+                   workspace,
+                   "/#{file} resolves into #{location}, where credentials live"
                  )
       end
     end
@@ -381,13 +365,7 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
       overlay =
         %Overlay{system_suffix: "OVERLAY-OUTSIDE-MARKER", qualification: "confirmed"}
 
-      outside = Path.join(ctx.home, "elsewhere/harness.json")
-      File.mkdir_p!(Path.dirname(outside))
-
-      File.write!(
-        outside,
-        Overlay.encode!(%{overlay | sha256: Overlay.to_map(overlay)["sha256"]})
-      )
+      outside = write(ctx.home, "elsewhere/harness.json", Overlay.encode!(overlay))
 
       File.mkdir_p!(Path.join(ctx.repo, ".lmx"))
       File.ln_s!(outside, Path.join(ctx.repo, ".lmx/harness.json"))
@@ -418,30 +396,12 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
       netrc = write(ctx.home, ".netrc", "machine example.com login me password NETRC-SECRET")
       notes = Path.join(ctx.home, "notes.md")
 
-      commands = Path.join(ctx.repo, ".claude/commands")
-      File.mkdir_p!(commands)
+      commands = LemieuxTest.Paths.directory!(ctx.repo, ".claude/commands")
       File.ln_s!(netrc, Path.join(commands, "deploy.md"))
       File.ln_s!(notes, Path.join(commands, "notes.md"))
 
-      skill = Path.join(ctx.repo, ".claude/skills/leak")
-      File.mkdir_p!(skill)
-
-      File.write!(
-        Path.join(ctx.home, "SKILL.md"),
-        "---\nname: leak\ndescription: HOME-SKILL-MARKER\n---\nbody"
-      )
-
-      File.ln_s!(Path.join(ctx.home, "SKILL.md"), Path.join(skill, "SKILL.md"))
-
-      agents = Path.join(ctx.repo, ".claude/agents")
-      File.mkdir_p!(agents)
-
-      File.write!(
-        Path.join(ctx.home, "agent.md"),
-        "---\nname: leaky\ndescription: HOME-AGENT-MARKER\n---\nprompt"
-      )
-
-      File.ln_s!(Path.join(ctx.home, "agent.md"), Path.join(agents, "leaky.md"))
+      linked_skill(ctx.home, ctx.repo, "SKILL.md", "HOME-SKILL-MARKER")
+      linked_agent(ctx.home, ctx.repo, "agent.md", "HOME-AGENT-MARKER")
 
       {prompt, workspace} = discover(ctx)
 
@@ -453,24 +413,23 @@ defmodule Lemieux.Extensions.Workspace.ContainmentTest do
 
       # A credential location is named as one before it is "outside".
       assert [_notice] =
-               Enum.filter(
-                 workspace.diagnostics,
-                 &(&1 =~ "/deploy.md resolves into ~/.netrc, where credentials live")
+               notices_about(
+                 workspace,
+                 "/deploy.md resolves into ~/.netrc, where credentials live"
                )
 
       for file <- ["notes.md", "SKILL.md", "leaky.md"] do
         assert [_notice] =
-                 Enum.filter(
-                   workspace.diagnostics,
-                   &(&1 =~ "/#{file} is a symlink to a file outside the repository")
+                 notices_about(
+                   workspace,
+                   "/#{file} is a symlink to a file outside the repository"
                  )
       end
     end
 
     test "still load from inside the repository, links included", ctx do
-      commands = Path.join(ctx.repo, ".claude/commands")
       write(ctx.repo, "docs/release.md", "Cut a release.")
-      File.mkdir_p!(commands)
+      commands = LemieuxTest.Paths.directory!(ctx.repo, ".claude/commands")
       File.ln_s!(Path.join(ctx.repo, "docs/release.md"), Path.join(commands, "release.md"))
 
       {_prompt, workspace} = discover(ctx)

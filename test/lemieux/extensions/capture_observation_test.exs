@@ -54,8 +54,8 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   end
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(cwd)
+    cwd = LemieuxTest.Paths.directory!(dir, "workspace")
+
     File.write!(Path.join(cwd, "value"), "broken")
     context = %{cwd: cwd, session_id: "session", environment: Lemieux.Environment.local()}
     %{cwd: cwd, root: Path.join(dir, "capture"), context: context}
@@ -113,9 +113,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   end
 
   test "duplicate terminal delivery never snapshots the repaired workspace", ctx do
-    entries = failure_entries()
-    harness = harness(ctx, entries)
-    checkpoint(harness, ctx.context, Enum.take(entries, 1))
+    harness = checkpoint_failed_turn(ctx, ctx.context)
     assert :ok = Hooks.session_end(harness.hooks, :normal, ctx.context)
     assert {:ok, [original]} = Capture.history(ctx.root, ctx.cwd)
     File.write!(Path.join(ctx.cwd, "value"), "fixed")
@@ -157,11 +155,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
     File.write!(Path.join(ctx.cwd, "client_secret.json"), "secret-token")
     File.write!(Path.join(ctx.cwd, "large.txt"), String.duplicate("x", 1024))
     File.ln_s!(Path.join(ctx.cwd, "value"), Path.join(ctx.cwd, "link"))
-    entries = failure_entries()
-    harness = harness(ctx, entries, max_file_bytes: 64)
-    checkpoint(harness, ctx.context, Enum.take(entries, 1))
-    Hooks.session_end(harness.hooks, :normal, ctx.context)
-    assert {:ok, [record]} = Capture.history(ctx.root, ctx.cwd)
+    record = captured(ctx, max_file_bytes: 64)
     refute record["inputs"]["complete"]
     assert Enum.map(record["inputs"]["files"], & &1["path"]) == ["value"]
     refute JSON.encode!(record) =~ Base.encode64("private-provider-key")
@@ -232,8 +226,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
 
   test "a blocked environment is killed within the observation budget", ctx do
     context = %{ctx.context | environment: {SlowEnvironment, self()}}
-    harness = harness(ctx, failure_entries(), timeout_ms: 20)
-    log = capture_log(fn -> checkpoint(harness, context, Enum.take(failure_entries(), 1)) end)
+    log = capture_log(fn -> checkpoint_failed_turn(ctx, context, timeout_ms: 20) end)
     assert_receive {:capture_worker, pid}
     refute Process.alive?(pid)
     assert log =~ "evidence unavailable"
@@ -242,13 +235,12 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
 
   test "unsupported streaming never falls back to a whole-file read", ctx do
     context = %{ctx.context | environment: {UnsupportedEnvironment, self()}}
-    harness = harness(ctx, failure_entries())
 
     # A worker exception can be swallowed by the hook, and concurrent tests
     # can log during capture. Observe the environment calls themselves.
     log =
       capture_log(fn ->
-        checkpoint(harness, context, Enum.take(failure_entries(), 1))
+        harness = checkpoint_failed_turn(ctx, context)
         assert_receive {:stream, ".lmx/capture.json"}
         assert :ok = Hooks.session_end(harness.hooks, :normal, context)
         assert_receive {:stream, ".lmx/capture.json"}
@@ -261,8 +253,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
 
   test "oversized project policy is stopped before consuming the stream", ctx do
     context = %{ctx.context | environment: {BoundedPolicy, self()}}
-    harness = harness(ctx, failure_entries())
-    checkpoint(harness, context, Enum.take(failure_entries(), 1))
+    checkpoint_failed_turn(ctx, context)
     assert_receive {:policy_chunk, 1}
     assert_receive {:policy_chunk, 2}
     refute_received {:policy_chunk, 3}
@@ -274,9 +265,8 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
 
     for bytes <- [~s({"enabled":false,"extra":true}), "invalid", String.duplicate("x", 4097)] do
       File.write!(Path.join(ctx.cwd, ".lmx/capture.json"), bytes)
-      harness = harness(ctx, failure_entries())
-      checkpoint(harness, ctx.context, Enum.take(failure_entries(), 1))
-      Hooks.session_end(harness.hooks, :normal, ctx.context)
+      harness = checkpoint_failed_turn(ctx, ctx.context)
+      assert :ok = Hooks.session_end(harness.hooks, :normal, ctx.context)
       refute File.exists?(ctx.root)
     end
   end
@@ -284,9 +274,8 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   test "child sessions and aside work produce no capture side effects", ctx do
     for extra <- [%{root_session_id: "parent"}, %{aside: :reflection}] do
       context = Map.merge(ctx.context, extra)
-      harness = harness(ctx, failure_entries())
-      checkpoint(harness, context, Enum.take(failure_entries(), 1))
-      Hooks.session_end(harness.hooks, :normal, context)
+      harness = checkpoint_failed_turn(ctx, context)
+      assert :ok = Hooks.session_end(harness.hooks, :normal, context)
       refute File.exists?(ctx.root)
     end
   end
@@ -312,9 +301,7 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
   end
 
   test "forget prevents late terminal delivery from recreating an earlier capture", ctx do
-    entries = failure_entries()
-    harness = harness(ctx, entries)
-    checkpoint(harness, ctx.context, Enum.take(entries, 1))
+    harness = checkpoint_failed_turn(ctx, ctx.context)
     assert :ok = Capture.forget(ctx.root, ctx.cwd)
     assert :ok = Hooks.session_end(harness.hooks, :normal, ctx.context)
     assert {:ok, []} = Capture.history(ctx.root, ctx.cwd)
@@ -407,12 +394,12 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
           end
         )
 
-      harness = harness(ctx, failure_entries())
-      checkpoint(harness, context, Enum.take(failure_entries(), 1))
-      Hooks.session_end(harness.hooks, :normal, context)
-      assert {:ok, records} = Capture.history(ctx.root, ctx.cwd)
-      assert Enum.all?(records, &(&1["inputs"]["files"] == [] and not &1["inputs"]["complete"]))
-      Capture.forget(ctx.root, ctx.cwd)
+      record = captured(%{ctx | context: context})
+
+      assert %{"files" => [], "complete" => false, "skipped" => [%{"path" => "value"}]} =
+               record["inputs"]
+
+      assert :ok = Capture.forget(ctx.root, ctx.cwd)
     end
   end
 
@@ -430,13 +417,18 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
     end
   end
 
-  defp captured(ctx) do
-    entries = failure_entries()
-    harness = harness(ctx, entries)
-    checkpoint(harness, ctx.context, Enum.take(entries, 1))
+  defp captured(ctx, opts \\ []) do
+    harness = checkpoint_failed_turn(ctx, ctx.context, opts)
     assert :ok = Hooks.session_end(harness.hooks, :normal, ctx.context)
     assert {:ok, [record]} = Capture.history(ctx.root, ctx.cwd)
     record
+  end
+
+  defp checkpoint_failed_turn(ctx, context, opts \\ []) do
+    [prompt | _] = entries = failure_entries()
+    harness = harness(ctx, entries, opts)
+    checkpoint(harness, context, [prompt])
+    harness
   end
 
   defp checkpoint(harness, context, entries) do

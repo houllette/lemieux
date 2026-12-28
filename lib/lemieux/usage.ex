@@ -67,9 +67,7 @@ defmodule Lemieux.Usage do
   defp missing?(_flags, _key), do: false
 
   defp cost_basis(total, left, right) do
-    bases =
-      Enum.flat_map([left, right], &usage_bases/1)
-      |> Enum.uniq()
+    bases = Enum.flat_map([left, right], &usage_bases/1)
 
     if "api_equivalent" in bases,
       do:
@@ -166,11 +164,16 @@ defmodule Lemieux.Usage do
   @doc "Returns the measured USD cost, or `nil` when it was not measured."
   @spec cost_usd(usage :: map()) :: number() | nil
   def cost_usd(usage) when is_map(usage) do
-    usage = json(usage)
+    cost(json(usage))
+  end
 
-    case cost(usage) do
-      value when is_number(value) -> value
-      _unknown -> nil
+  # Older usage maps lack flags. The caller still checks the actual counts.
+  @doc false
+  @spec reported?(usage :: map()) :: boolean()
+  def reported?(usage) do
+    case Map.get(usage, "usage_reported") do
+      %{} = flags -> Map.get(flags, "input") != false and Map.get(flags, "output") != false
+      reported -> reported in [nil, true]
     end
   end
 

@@ -1,5 +1,4 @@
-import copy
-def intervals(value):
+def solve(value):
     events = {}
     for start, end, weight in value:
         if start > end or weight < 0:
@@ -18,5 +17,3 @@ def intervals(value):
         load += events[point]
         previous = point
     return result
-
-solve = intervals

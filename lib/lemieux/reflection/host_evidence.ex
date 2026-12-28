@@ -114,10 +114,7 @@ defmodule Lemieux.Reflection.HostEvidence do
     }
   end
 
-  # A host that hands over something that is not a map has a bug, and saying so
-  # beats quietly reporting no gateway at all: "there is no gateway" and "the
-  # gateway record could not be read" are the difference between an absence that
-  # means nothing and one that means something.
+  # Keep malformed host input visible so a broken integration can be diagnosed.
   def project(evidence, _entries) do
     Map.merge(@not_supplied, %{
       "availability" => "unusable",
@@ -175,10 +172,8 @@ defmodule Lemieux.Reflection.HostEvidence do
 
   defp window(_window), do: nil
 
-  # Freshness is a comparison, not a timestamp: what matters is whether the gateway
-  # was still collecting when the session made its last request. A gateway whose
-  # window closed first has an excuse for every record it is missing, and a reader
-  # who does not know that reads those absences as requests that never happened.
+  # Check whether the gateway covered the latest session entry, using
+  # collection time when the window has no usable end.
   defp freshness(evidence, entries) do
     latest = latest_entry_at(entries)
     collected = time(evidence["collected_at"])
@@ -255,10 +250,6 @@ defmodule Lemieux.Reflection.HostEvidence do
     }
   end
 
-  # The one place the two ledgers meet, and they meet as a comparison. The
-  # gateway's own `"totals"` wins over a sum of its records when it supplies
-  # one: an aggregate the gateway computed is what the gateway will bill, and
-  # recomputing it here would quietly claim the records are complete.
   defp reconciliation(evidence, records, requests, entries) do
     gateway = gateway_totals(evidence, records)
     local = local_totals(entries, requests)
@@ -278,6 +269,7 @@ defmodule Lemieux.Reflection.HostEvidence do
     }
   end
 
+  # Prefer the gateway's declared totals because its records can be incomplete.
   defp gateway_totals(%{"totals" => totals}, _records) when is_map(totals),
     do: Map.new(@counters, &{&1, number(totals[&1])})
 
@@ -405,12 +397,7 @@ defmodule Lemieux.Reflection.HostEvidence do
   defp number(value) when is_number(value), do: value
   defp number(_value), do: nil
 
-  defp time(value) when is_binary(value) do
-    case DateTime.from_iso8601(value) do
-      {:ok, time, _offset} -> time
-      _invalid -> nil
-    end
-  end
+  defp time(value) when is_binary(value), do: Lemieux.Timestamp.parse(value)
 
   defp time(%DateTime{} = value), do: value
   defp time(_value), do: nil

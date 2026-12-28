@@ -5,7 +5,6 @@ defmodule Lemieux.Conversation.DoctorTest do
   alias Lemieux.Conversation.Doctor
   alias Lemieux.Extensions.Permissions
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   test "limits, tool counts and MCP sign-in hints distinguish missing measurements from zero" do
     info = %{
@@ -88,15 +87,14 @@ defmodule Lemieux.Conversation.DoctorTest do
 
   @tag :tmp_dir
   test "a preflight inspects only key presence and survives a stopped session", %{tmp_dir: dir} do
-    runtime = :"doctor_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     provider = Scripted.new([])
 
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
         provider: provider,
-        store: JSONL.new(dir),
+        store: store,
         model: "openai:gpt-4o",
         cwd: dir
       )

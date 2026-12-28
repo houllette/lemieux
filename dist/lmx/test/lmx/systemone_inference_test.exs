@@ -202,7 +202,7 @@ defmodule Lmx.SystemOneInferenceTest do
 
   test "changing the shared route while inference is active requires a restart", %{tmp_dir: dir} do
     settings = Map.delete(@shared, "mcp_servers")
-    {options, _} = prepare(dir, settings)
+    {options, prepared} = prepare(dir, settings)
     runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
     start_supervised!({Lemieux.Supervisor, name: runtime})
 
@@ -211,16 +211,23 @@ defmodule Lmx.SystemOneInferenceTest do
         supervisor: runtime,
         provider: Scripted.new([]),
         model: "test:model",
+        harness: prepared.harness,
         store: JSONL.new(dir)
       )
 
     {:ok, watcher} = ConfigReload.start(session, self(), options)
+    before = Lemieux.Session.request_hooks(session)
+
+    assert Enum.any?(
+             before,
+             &(:erlang.fun_info(&1, :module) == {:module, Lemieux.Extensions.SystemOne.Inference})
+           )
 
     next = put_in(settings, ["systemone_providers", "local", "model"], "changed")
 
     File.write!(Config.path(options.config), JSON.encode!(next))
     assert :ok = ConfigReload.poll(watcher)
-    assert Lemieux.Session.request_hooks(session) == []
+    assert Lemieux.Session.request_hooks(session) == before
     assert_receive {:config_reload_notice, ^session, :warning, [notice]}
     assert notice =~ "Restart lmx"
     assert notice =~ "systemone_providers"

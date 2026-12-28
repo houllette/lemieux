@@ -49,8 +49,7 @@ defmodule Lemieux.Learning.Extension.Workbench do
          {:ok, registry} <- registry(config[:agents]),
          root =
            Path.expand(Keyword.get(config, :workbench_dir, "tmp/extension-workbench"), base_dir),
-         {:ok, project} <- read_or_create(root, config, base_dir, registry),
-         :ok <- Project.validate(project, registry, base_dir) do
+         {:ok, project} <- read_or_create(root, config, base_dir) do
       state = %__MODULE__{
         root: root,
         base_dir: Path.expand(base_dir),
@@ -79,10 +78,8 @@ defmodule Lemieux.Learning.Extension.Workbench do
           {:ok, t()} | {:error, term()}
   def put_variant(state, name, base, overrides) do
     variant = %{"base" => base, "overrides" => overrides}
-
-    with :ok <- Project.variant(name, variant, state.registry) do
-      persist(%{state | project: put_in(state.project, ["variants", name], variant)})
-    end
+    project = put_in(state.project, ["variants", Access.key(name)], variant)
+    persist(%{state | project: project})
   end
 
   @doc "Adds a validated set of variants atomically; existing names cannot be replaced."
@@ -230,18 +227,15 @@ defmodule Lemieux.Learning.Extension.Workbench do
 
   defp registry(_agents), do: {:error, :invalid_agents}
 
-  defp read_or_create(root, config, base_dir, registry) do
+  defp read_or_create(root, config, base_dir) do
     case read_json(Path.join(root, "project.json")) do
       {:error, :enoent} ->
         with {:ok, manifest} <- Manifest.read(Path.expand(config[:suite], base_dir)) do
           {:ok, Project.new(manifest, Enum.map(config[:agents], &elem(&1, 0)))}
         end
 
-      {:ok, project} ->
-        with :ok <- Project.validate(project, registry, base_dir), do: {:ok, project}
-
-      error ->
-        error
+      result ->
+        result
     end
   end
 

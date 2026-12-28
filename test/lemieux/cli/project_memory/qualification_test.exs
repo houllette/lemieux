@@ -10,8 +10,7 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
   @tag :tmp_dir
   test "the offline controls verify identity and bytes independently of ranking and suggestions",
        %{tmp_dir: tmp} do
-    runtime = :"lmx_qualification_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     project = %{
       name: "press",
@@ -150,6 +149,8 @@ defmodule Lemieux.CLI.ProjectMemory.QualificationTest do
     report = Report.read()
     assert map_size(report.projects) == 8
     assert report.policies["words"].top3 == 105
+    assert report.policies["words"].answers.none.answerable["correct"] == 0
+    assert report.policies["words"].answers.none.abstain["correct"] == 295
     assert report.policies["aliases"].top3 == 116
 
     for {model, counts} <- [

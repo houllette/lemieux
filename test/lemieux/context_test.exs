@@ -19,6 +19,8 @@ defmodule Lemieux.ContextTest do
 
   defp usage(fields), do: Map.new(fields, fn {key, value} -> {to_string(key), value} end)
 
+  defp child(usage), do: Entry.new(:subagent_result, %{"child_id" => "01C", "usage" => usage})
+
   describe "position" do
     test "missing usage on the latest answer invalidates an older measurement" do
       old = entry(:assistant, usage(input_tokens: 100_000, output_tokens: 1_000))
@@ -189,18 +191,14 @@ defmodule Lemieux.ContextTest do
 
     test "newest-first single-pass projection matches oldest-first across compactions and subagents" do
       delegated =
-        Entry.new(
-          :subagent_result,
-          %{
-            "child_id" => "child-1",
-            "usage" => %{
-              "input_tokens" => 50,
-              "output_tokens" => 10,
-              "cached_tokens" => 5,
-              "cache_creation_tokens" => 2,
-              "cost_usd" => 0.01
-            }
-          }
+        child(
+          usage(
+            input_tokens: 50,
+            output_tokens: 10,
+            cached_tokens: 5,
+            cache_creation_tokens: 2,
+            cost_usd: 0.01
+          )
         )
 
       entries = [
@@ -377,8 +375,6 @@ defmodule Lemieux.ContextTest do
   end
 
   describe "delegated spend" do
-    defp child(usage), do: Entry.new(:subagent_result, %{"child_id" => "01C", "usage" => usage})
-
     # A child's tokens are the parent's bill and never the parent's window:
     # the child has its own transcript, and nothing it read will be in the
     # parent's next request.
@@ -462,7 +458,6 @@ defmodule Lemieux.ContextTest do
       assert bands[:system] == 222
       assert bands[:tools] == 446
       assert bands[:conversation] == 232
-      assert bands[:system] + bands[:tools] + bands[:conversation] == 900
 
       # Measured directly, not apportioned.
       assert bands[:output] == 100

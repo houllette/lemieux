@@ -1,6 +1,8 @@
 defmodule Lemieux.FeedbackFlowTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.FeedbackFixtures, only: [provenance: 0]
+
   alias Lemieux.Asset.Registry
   alias Lemieux.Feedback
   alias Lemieux.Feedback.Flow
@@ -9,8 +11,7 @@ defmodule Lemieux.FeedbackFlowTest do
 
   test "turns formatter feedback into a failing case and approved reversible asset without a model call",
        context do
-    source = Path.join(context.tmp_dir, "source")
-    File.mkdir_p!(source)
+    source = LemieuxTest.Paths.directory!(context.tmp_dir, "source")
     File.write!(Path.join(source, "code.ex"), "defmodule Code,do: nil\n")
 
     {:ok, feedback} =
@@ -45,15 +46,5 @@ defmodule Lemieux.FeedbackFlowTest do
     assert {:ok, activated, registry, _activation} = Flow.approve(flow, actor, Registry.new())
     assert activated.proposal.status == :approved
     assert Registry.active(registry, {:project_instruction, :project, "project"})
-  end
-
-  defp provenance do
-    %{
-      "host" => "standalone",
-      "tenant_id" => "local",
-      "project_id" => "project",
-      "session_id" => "session",
-      "entry_id" => "entry"
-    }
   end
 end

@@ -91,12 +91,8 @@ defmodule Lemieux.MCP.Protocol do
     meta = %{
       @meta_version => Keyword.get(opts, :version) || @modern,
       @meta_client_info => %{"name" => "lemieux", "version" => Lemieux.version()},
-      # A server MUST NOT ask for input of a kind the client has not declared, so this
-      # list is exactly what lemieux can satisfy. Form-mode elicitation is a question
-      # with a schema, which a host already knows how to answer
-      # (`Lemieux.Session.answer/3`). Deliberately undeclared: `url` mode needs a
-      # browser and a consent step a library cannot assume, sampling would mean lending
-      # the server lemieux's model, and roots is deprecated.
+      # Servers may only request declared inputs. Advertise the modes
+      # supported by Lemieux.MCP.Elicitation.question/2.
       @meta_capabilities => %{"elicitation" => %{"form" => %{}}}
     }
 
@@ -231,9 +227,7 @@ defmodule Lemieux.MCP.Protocol do
   defp tool(_tool, server, _opts),
     do: {:error, "#{server} listed a tool with no name; left out."}
 
-  # The specification requires an object schema. A server that leaves out
-  # `"type"` means one; a server that names another type has written something
-  # no provider accepts as a tool's parameters.
+  # Treat an omitted type as the object schema MCP requires.
   defp input_schema(%{"type" => "object"} = schema, _server, _name), do: {:ok, schema}
 
   defp input_schema(schema, _server, _name) when not is_map_key(schema, "type"),
@@ -459,8 +453,6 @@ defmodule Lemieux.MCP.Protocol do
   defp uri_name(%URI{path: path}) when is_binary(path) and path != "", do: Path.basename(path)
   defp uri_name(_uri), do: ""
 
-  # The audit record of a block that became an attachment: everything it said
-  # except the bytes, which live once, in the attachment.
   defp recorded(map, bytes_key, attachment) do
     map
     |> Map.delete(bytes_key)

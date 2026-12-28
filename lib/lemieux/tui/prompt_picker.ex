@@ -169,13 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(%{modal: picker} = state, panes) do
       area = area(picker, panes)
 
-      body = %{
-        area
-        | x: area.x + 1,
-          y: area.y + 1,
-          width: max(area.width - 2, 0),
-          height: max(area.height - 2, 0)
-      }
+      body = Takeover.inner(area)
 
       theme = Screen.theme(state)
 

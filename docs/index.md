@@ -82,7 +82,7 @@ are runnable agents and extensions, each with a check that runs offline.
 - [Desktop launchers and Omarchy](desktop.md): the application launcher
   entry, Omarchy keybindings and menus, and how launchers start `lmx`.
 - [Trust model](../SECURITY.md#what-lmx-trusts-by-default): what runs without
-  asking, what is guarded, and the opt-ins (permissions, sandbox, hooks).
+  asking and how permissions, the sandbox and hooks affect those defaults.
 - [Troubleshooting](troubleshooting.md): diagnosis and recovery.
 
 ## Embedding Lemieux

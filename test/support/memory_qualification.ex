@@ -164,7 +164,6 @@ defmodule LemieuxTest.MemoryQualification do
 
     %{
       id: id,
-      target: target,
       first: first,
       rank: rank,
       search_us: us,

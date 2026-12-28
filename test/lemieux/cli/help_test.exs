@@ -151,7 +151,6 @@ defmodule Lemieux.CLI.HelpTest do
             "lmx feedback --mine",
             "draft-case",
             "--failure-exit-status",
-            "corpus promote",
             "harness export",
             "--build-ext",
             "--quota",

@@ -14,7 +14,6 @@ defmodule Lemieux.ExtensionBuilderTest do
   alias Lemieux.Learning.Extension.Export
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool.Descriptor
 
   defmodule EffortProvider do
@@ -33,15 +32,15 @@ defmodule Lemieux.ExtensionBuilderTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: root} do
-    supervisor = :"builder_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
-    %{runtime: [supervisor: supervisor, store: JSONL.new(Path.join(root, "sessions")), cwd: root]}
+    %{runtime: supervisor, store: store} =
+      LemieuxTest.SessionFixtures.runtime(Path.join(root, "sessions"))
+
+    %{runtime: [supervisor: supervisor, store: store, cwd: root]}
   end
 
   test "TUI, headless and Agent use the same tuning and runtime provider", context do
     profile = Builder.profile("test:model")
-    path = Path.join(context.tmp_dir, "profile.json")
-    File.write!(path, JSON.encode!(profile))
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "profile.json", JSON.encode!(profile))
     provider = Scripted.new([Scripted.complete("built")], estimated_cost_usd: 0.001)
     runtime = Keyword.put(context.runtime, :provider, provider)
     {:ok, cli} = Options.parse(["--extension-profile", path])
@@ -109,8 +108,7 @@ defmodule Lemieux.ExtensionBuilderTest do
 
   test "a headless profile can exclude the CLI scout", context do
     profile = Builder.profile("test:model", quota: true) |> Map.put("tools", [])
-    path = Path.join(context.tmp_dir, "reviewer.json")
-    File.write!(path, JSON.encode!(profile))
+    path = LemieuxTest.Paths.file!(context.tmp_dir, "reviewer.json", JSON.encode!(profile))
     provider = Scripted.new([Scripted.complete("reviewed")])
     runtime = Keyword.put(context.runtime, :provider, provider)
 
@@ -139,19 +137,7 @@ defmodule Lemieux.ExtensionBuilderTest do
   end
 
   test "builder acceptance reads project-local notes and rejects altered tuning", context do
-    profile = %{
-      "execution" => "live",
-      "model" => "test:placeholder",
-      "tools" => ["read"],
-      "options" => %{
-        "system" => "Summarize local reports.",
-        "max_turns" => 4,
-        "max_tokens" => 512,
-        "temperature" => 0.2,
-        "max_cost_usd" => 0.5,
-        "reasoning_effort" => "default"
-      }
-    }
+    profile = LemieuxTest.CodingProfile.report()
 
     target = Path.join(context.tmp_dir, "report_helper")
     assert {:ok, _} = Scaffold.create(target, "report_helper", profile)
@@ -377,15 +363,18 @@ defmodule Lemieux.ExtensionBuilderTest do
   end
 
   test "profile flags refuse silent tuning changes and unsupported options", context do
-    for argv <- [
-          ["--build-ext", "--system", "replace"],
-          ["--build-ext", "--elixir"],
-          ["--build-ext", "--no-delegate"],
-          ["--build-ext", "--resume", "old"],
-          ["--build-ext", "--extension-profile", "file"]
+    runtime = Keyword.put(context.runtime, :provider, Scripted.new([], estimated_cost_usd: 0.001))
+
+    for {flags, reason} <- [
+          {["--system", "replace"], :conflicting_profile_flags},
+          {["--elixir"], :conflicting_profile_flags},
+          {["--no-delegate"], :conflicting_profile_flags},
+          {["--resume", "old"], :resume_without_profile_flags},
+          {["--extension-profile", "file"], :choose_builder_or_profile}
         ] do
-      {:ok, options} = Options.parse(argv)
-      assert {:error, _} = ExtensionExperience.prepare(options, context.runtime)
+      {:ok, options} = Options.parse(["--build-ext" | flags])
+      assert {:error, diagnostic} = ExtensionExperience.prepare(options, runtime)
+      assert diagnostic =~ inspect(reason)
     end
 
     profile = Builder.profile("test:model")
@@ -467,11 +456,11 @@ defmodule Lemieux.ExtensionBuilderTest do
     assert plan["candidate_count"] == 3
     assert plan["planned_attempts"] == 12
     assert plan["maximum_direct_requests"] == 240
-    refute plan["fits_budget"]
-    refute plan["executed"]
+    assert %{"fits_budget" => false, "executed" => false} = plan
     assert {:ok, enough} = Workflow.run(tool, %{args | "max_attempts" => 12}, %{})
-    assert JSON.decode!(enough)["fits_budget"]
+    assert %{"fits_budget" => true, "executed" => false} = JSON.decode!(enough)
     assert {:error, _} = Workflow.run(tool, Map.delete(args, "case_count"), %{})
+    refute_received {:effort_request, _}
   end
 
   test "workflow credentials stay outside descriptors and remote hosts cannot write local scaffolds",

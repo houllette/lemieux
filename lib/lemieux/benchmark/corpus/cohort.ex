@@ -84,10 +84,10 @@ defmodule Lemieux.Benchmark.Corpus.Cohort do
 
     Enum.zip(items, decisions)
     |> Enum.reduce_while({:ok, []}, fn {revisions, decision}, {:ok, acc} ->
-      with {:ok, seconds} <- elapsed(decision, hd(revisions), acc),
+      with {:ok, seconds, closed} <- elapsed(decision, hd(revisions), acc),
            {:ok, row} <- review(decision, revisions, index, seconds),
            false <- duplicate?(row, acc) do
-        {:cont, {:ok, [Map.put(row, :decided_at, decision["decided_at"]) | acc]}}
+        {:cont, {:ok, [Map.put(row, :decided_at, closed) | acc]}}
       else
         _ -> {:halt, {:error, :invalid_review_decision}}
       end
@@ -107,7 +107,7 @@ defmodule Lemieux.Benchmark.Corpus.Cohort do
          true <- DateTime.compare(opened, item.created_at) != :lt,
          true <- ordered?(opened, acc),
          us when us > 0 <- DateTime.diff(closed, opened, :microsecond) do
-      {:ok, us / 1_000_000}
+      {:ok, us / 1_000_000, closed}
     else
       _ -> :invalid
     end
@@ -118,10 +118,7 @@ defmodule Lemieux.Benchmark.Corpus.Cohort do
 
   defp ordered?(_opened, []), do: true
 
-  defp ordered?(opened, [previous | _]) do
-    {:ok, closed, _} = timestamp(previous.decided_at)
-    DateTime.compare(opened, closed) != :lt
-  end
+  defp ordered?(opened, [previous | _]), do: DateTime.compare(opened, previous.decided_at) != :lt
 
   defp review(%{"status" => "rejected", "reason" => reason}, _item, _tasks, _seconds)
        when reason in @reasons, do: {:ok, %{reason: reason}}

@@ -14,33 +14,23 @@ defmodule Lemieux.Memory.Search do
           {:ok, [map()]} | {:error, term()}
   def run(memory, query, opts) do
     with {:ok, opts} <- options(query, opts) do
-      bounded_lookup(memory, query, opts)
+      Worker.bounded(fn -> lookup(memory, query, opts) end, opts[:timeout_ms])
     end
   end
 
-  # A user-initiated search can still answer from fresh local evidence
-  # when an optional encoder times out. Never replay an old shortlist.
   @doc "Retries an explicit search locally if the optional embedder is unavailable."
   @spec explicit(memory :: Memory.t(), query :: String.t(), options :: keyword()) ::
           {:ok, [map()]} | {:error, term()}
   def explicit(memory, query, options) do
     case run(memory, query, options) do
       {:error, reason} = error when reason in [:timeout, :unavailable] ->
+        # Retry from current rows because the shortlist can change during encoding.
         if options[:embedder],
           do: run(memory, query, Keyword.delete(options, :embedder)),
           else: error
 
       other ->
         other
-    end
-  end
-
-  defp bounded_lookup(memory, query, opts) do
-    case Worker.run(fn -> lookup(memory, query, opts) end, opts[:timeout_ms]) do
-      {:ok, {:error, :source_failed}} -> {:error, :unavailable}
-      {:ok, outcome} -> outcome
-      {:error, :timeout} -> {:error, :timeout}
-      _ -> {:error, :unavailable}
     end
   end
 

@@ -59,14 +59,16 @@ to reach a local embedding service. See `lmx help agent-memory`.
 | `lmx feedback`, `lmx corpus`, `lmx harness` | Experimental [harness-learning commands](#harness-learning-and-feedback-commands) |
 | `lmx --version` | Print the version |
 
-`lmx explain` prints a sanitized JSON report: the model and what chose it
-(`model_source`), the route, which credentials are present (never their
-values), tools, limits, the defaults that were applied and the log file. It
-makes no model request, though an extension's start-up code or a gateway
+`lmx explain` reports the model and what chose it (`model_source`), route,
+tools, limits, applied defaults and log file as JSON. It shows credential
+status without exposing values. For Vertex, `not_required` means startup
+needs no API key. OAuth happens at request time.
+
+The command makes no model request, though extension code or a gateway
 lookup can still run. `--explain-against FILE` compares with a saved report,
-and `--no-user-extensions` leaves your own extensions out. It exits 1 after
-the report when two tools share a name, because a session would refuse to
-start with them; see [Troubleshooting](troubleshooting.md).
+and `--no-user-extensions` leaves your own extensions out. If two tools share
+a name, the command prints the report and exits 1 because a session would
+refuse to start. See [Troubleshooting](troubleshooting.md).
 
 `lmx skills` lists the Agent Skills and legacy commands a session started
 in this directory finds: for each, where it came from (bundled, Omarchy, a
@@ -375,6 +377,9 @@ Shift-Page Up / Shift-Page Down (Shift-Fn-Up / Shift-Fn-Down on a laptop) or
 the mouse wheel to scroll the conversation. Terminal.app also sends
 Shift-Up / Shift-Down as plain arrows, which browse history there. Use the
 clickable Tasks badge or F6 to open Tasks when Shift-Up is not reported.
+
+If the session disconnects, Tasks clears pending confirmations and ignores
+late replies. Reconnect and check the current task status before retrying.
 
 In Tasks, each list row's descriptive summary and the Result/Output body use
 muted grey italics. Task names, states, elapsed times, headings and controls
@@ -864,29 +869,14 @@ closed and 143 for SIGTERM; see [Signals](#signals-and-closed-terminals).
 
 ## Which model lmx starts on
 
-When no `--model`, `LMX_MODEL`, config `"model"` or Ixway route names a
-model, `lmx` tries, in order:
+An explicit model, Ixway route or single provider default takes precedence.
+Otherwise `lmx` checks your last choice, configured provider keys, then
+[Ollama](providers.md#use-a-local-model) and MTPLX. If none works, the
+terminal UI opens the provider panel and `lmx run` exits 3.
 
-1. the model you last chose, if it can still be reached: its provider has a
-   key, or, for an `ollama:` model, the daemon serves it. "Chose" means a
-   terminal UI session started on it because you named it: with a flag,
-   `LMX_MODEL`, the config file or an Ixway route, or with `/model` or
-   `/provider` after a start that failed. A model you switch to in a running
-   session, or name for `lmx run`, is not remembered;
-2. the recommended model of the first provider whose key is set, in this
-   order: Anthropic, OpenAI, Google Gemini, xAI, OpenRouter, DeepSeek, Z.AI
-   Coding Plan (`lmx help models` lists each one's model and variable);
-3. a model the local Ollama daemon serves that can call tools, with a notice
-   that says so and that the daemon's context length needs raising (see [Use
-   a local model](providers.md#use-a-local-model));
-4. nothing usable: the terminal UI opens its provider panel with no provider
-   preselected, and `lmx run` exits 3 with a sentence that names your
-   choices.
-
-`--config none` without `LMX_HOME` skips steps 1 to 3 and starts on
-`anthropic:claude-sonnet-5` unless `--model` or `LMX_MODEL` names another.
-`lmx explain` reports the model and what chose it (`model_source`).
-[Configuration](configuration.md#which-model-lmx-starts-on) has the details.
+`--config none` without `LMX_HOME` skips automatic selection. `lmx explain`
+shows the model and what chose it (`model_source`).
+See [startup selection](configuration.md#which-model-lmx-starts-on) for details.
 
 ## Working directory and continuing
 
@@ -1241,9 +1231,10 @@ lmx log SESSION --jsonl
 ```
 
 `lmx log` abbreviates large tool results and omits thinking blocks so you can
-follow the conversation; on a terminal its output is cleaned of escape
-sequences. Each `— MODEL, tools: … —` header names the tools offered in the
-next request. `--jsonl` prints every entry exactly, as JSON lines.
+follow the conversation. On a terminal it strips escape sequences. If a
+tool call lacks an argument map, the log shows the tool name and continues.
+Each `— MODEL, tools: … —` header names the tools offered in the next
+request. `--jsonl` prints every entry exactly, as JSON lines.
 
 ### Continue a session
 

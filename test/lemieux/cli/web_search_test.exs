@@ -12,26 +12,12 @@ defmodule Lemieux.CLI.WebSearchTest do
   alias Lemieux.Store.JSONL
   alias Lemieux.Tool
   alias Lemieux.Tool.Descriptor
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   setup do
-    saved = %{
-      "LMX_WEB_SEARCH" => System.get_env("LMX_WEB_SEARCH"),
-      "BRAVE_SEARCH_API_KEY" => System.get_env("BRAVE_SEARCH_API_KEY")
-    }
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
-
-    System.delete_env("LMX_WEB_SEARCH")
-    System.delete_env("BRAVE_SEARCH_API_KEY")
-
-    :ok
+    LemieuxTest.GlobalState.clear_env(~w(LMX_WEB_SEARCH BRAVE_SEARCH_API_KEY))
   end
 
   test "search is absent unless explicitly selected" do
@@ -49,12 +35,11 @@ defmodule Lemieux.CLI.WebSearchTest do
     assert reason =~ "supported backend"
   end
 
-  test "selecting Brave requires its credential without exposing it in an error" do
+  test "selecting Brave requires its credential" do
     assert {:ok, options} = Options.parse(["--web-search", "brave"])
 
     assert {:error, message} = Runtime.standard_tools(options, [])
     assert message =~ "BRAVE_SEARCH_API_KEY"
-    refute message =~ "super"
   end
 
   test "a saved search key equips search and guarded fetch by default", %{tmp_dir: dir} do
@@ -133,18 +118,13 @@ defmodule Lemieux.CLI.WebSearchTest do
   end
 
   test "a model-provider credential cannot supply the selected search backend", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(
-      path,
-      JSON.encode!(%{
+    path =
+      Paths.write_config(dir, %{
         "web_search" => "brave",
         "providers" => %{"brave" => %{"api_key" => "model-provider-key"}},
         "web_search_providers" => %{"other_search" => %{"api_key" => "other-search-key"}}
       })
-    )
 
-    File.chmod!(path, 0o600)
     assert {:ok, options} = Options.parse(["--config", path])
     # The file chose Brave with no Brave key: search stays off, and the
     # startup warning names the field, never what sits in the other sections.
@@ -162,9 +142,7 @@ defmodule Lemieux.CLI.WebSearchTest do
   # choice is a default; the flag and the variable are orders.
   test "Brave chosen in the file without a key is a warning and no search; by flag or variable it is an error",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(%{"web_search" => "brave"}))
-    File.chmod!(path, 0o600)
+    path = Paths.write_config(dir, %{"web_search" => "brave"})
 
     assert {:ok, options} = Options.parse(["--config", path])
     assert options.web_search == nil
@@ -187,7 +165,9 @@ defmodule Lemieux.CLI.WebSearchTest do
     assert reason =~ "web_search_providers.brave.api_key"
 
     System.put_env("LMX_WEB_SEARCH", "brave")
-    assert {:ok, %{web_search: "brave"}} = Options.parse(["--config", path])
+    assert {:ok, %{web_search: "brave"} = selected} = Options.parse(["--config", path])
+    assert {:error, reason} = Runtime.standard_tools(selected, [])
+    assert reason =~ "web_search_providers.brave.api_key"
   end
 
   # The Elixir profile is applied over the standard catalog, so what it keeps
@@ -243,15 +223,7 @@ defmodule Lemieux.CLI.WebSearchTest do
     path = write_config(tmp_dir, %{"web_search" => "brave"})
     store = JSONL.new(tmp_dir)
 
-    assert {:ok, original_options} = Options.parse(["--config", path])
-    original_supervisor = unique_supervisor("original")
-
-    assert {:ok, original} =
-             Runtime.start_session(original_options,
-               provider: Scripted.new([]),
-               store: store,
-               supervisor: original_supervisor
-             )
+    {original_supervisor, original} = LemieuxTest.CLI.start_web_session(store, ["--config", path])
 
     id = Session.id(original)
     assert "web_search" in Session.snapshot(original).tools
@@ -261,30 +233,15 @@ defmodule Lemieux.CLI.WebSearchTest do
     refute JSON.encode!(config.payload) =~ "saved-brave-key"
     Supervisor.stop(original_supervisor)
 
-    assert {:ok, plain_options} = Options.parse(["--resume", id])
-    plain_supervisor = unique_supervisor("plain")
-
-    assert {:ok, plain} =
-             Runtime.start_session(plain_options,
-               provider: Scripted.new([]),
-               store: store,
-               supervisor: plain_supervisor
-             )
+    {plain_supervisor, plain} = LemieuxTest.CLI.start_web_session(store, ["--resume", id])
 
     refute "web_search" in Session.snapshot(plain).tools
     Supervisor.stop(plain_supervisor)
 
     write_config(tmp_dir, %{"web_search" => "brave"}, "changed-brave-key")
-    assert {:ok, rebound_options} = Options.parse(["--resume", id, "--config", path])
 
-    rebound_supervisor = unique_supervisor("rebound")
-
-    assert {:ok, rebound} =
-             Runtime.start_session(rebound_options,
-               provider: Scripted.new([]),
-               store: store,
-               supervisor: rebound_supervisor
-             )
+    {rebound_supervisor, rebound} =
+      LemieuxTest.CLI.start_web_session(store, ["--resume", id, "--config", path])
 
     assert "web_search" in Session.snapshot(rebound).tools
     assert search_key(:sys.get_state(rebound).tools) == "changed-brave-key"
@@ -299,11 +256,8 @@ defmodule Lemieux.CLI.WebSearchTest do
   end
 
   defp write_config(dir, settings, key \\ "saved-brave-key") do
-    path = Path.join(dir, "config.json")
     settings = Map.put(settings, "web_search_providers", %{"brave" => %{"api_key" => key}})
-    File.write!(path, JSON.encode!(settings))
-    File.chmod!(path, 0o600)
-    path
+    Paths.write_config(dir, settings)
   end
 
   defp search_key(tools) do
@@ -312,7 +266,4 @@ defmodule Lemieux.CLI.WebSearchTest do
 
     backend.api_key
   end
-
-  defp unique_supervisor(label),
-    do: :"lemieux_cli_web_search_#{label}_#{System.unique_integer([:positive])}"
 end

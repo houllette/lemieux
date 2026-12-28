@@ -97,13 +97,7 @@ defmodule Lemieux.CLI.CodexModels do
   end
 
   defp from_local(params, nested, opts) do
-    source =
-      Keyword.get_lazy(opts, :source, fn ->
-        Path.join(
-          System.get_env("CODEX_HOME") || Path.join(System.user_home!(), ".codex"),
-          "auth.json"
-        )
-      end)
+    source = Keyword.get_lazy(opts, :source, &CodexAuth.default_source/0)
 
     case CodexAuth.credential(source: source) do
       {:ok, value} ->

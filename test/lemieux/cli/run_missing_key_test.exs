@@ -4,9 +4,6 @@ defmodule Lemieux.CLI.RunMissingKeyTest do
   # a run before a session exists.
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
 
@@ -15,24 +12,15 @@ defmodule Lemieux.CLI.RunMissingKeyTest do
   defp run(argv, env, dir) do
     store = JSONL.new(dir)
 
-    stderr =
-      capture_io(:stderr, fn ->
-        capture_io(fn ->
-          send(
-            self(),
-            {:status,
-             CLI.run(argv,
-               store: store,
-               supervisor: :"lemieux_run_missing_key_#{System.unique_integer([:positive])}",
-               cwd: dir,
-               env: env,
-               stdin_terminal?: true
-             )}
-          )
-        end)
-      end)
+    %{status: status, stderr: stderr} =
+      LemieuxTest.CLI.lmx(argv,
+        store: store,
+        supervisor: :"lemieux_run_missing_key_#{System.unique_integer([:positive])}",
+        cwd: dir,
+        env: env,
+        stdin_terminal?: true
+      )
 
-    assert_received {:status, status}
     assert Store.list_sessions(store) == {:ok, []}
     {status, stderr}
   end

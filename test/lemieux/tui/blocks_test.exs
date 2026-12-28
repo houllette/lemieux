@@ -3,11 +3,8 @@ defmodule Lemieux.TUI.BlocksTest do
   Recognising Markdown blocks in an answer that arrives one fragment at a
   time.
 
-  Every test drives the same three functions the screen does — `open/2` for
-  a line that has just begun, `extend/2` for text streamed onto it, and
-  `close/2` once the next line has started — because a block that is only
-  right when the whole answer is known would be wrong on the screen, where
-  the whole answer is never known until the end.
+  Line-by-line tests exercise `open/2` and `close/2`. Fragment tests also
+  call `extend/2` to check what appears before the answer is complete.
   """
 
   use ExUnit.Case, async: true
@@ -109,7 +106,7 @@ defmodule Lemieux.TUI.BlocksTest do
       assert spans_text(spans) == "def f, do: 1"
       # Highlighted: `def` is a keyword, so it does not share the colour of
       # what follows it.
-      assert length(spans) > 1
+      assert length(Enum.uniq_by(spans, & &1.style.fg)) > 1
     end
 
     test "lines are highlighted as they close, before the block does" do
@@ -122,7 +119,7 @@ defmodule Lemieux.TUI.BlocksTest do
                lines
 
       assert spans_text(spans) == "def f, do: 1"
-      assert length(spans) > 1
+      assert length(Enum.uniq_by(spans, & &1.style.fg)) > 1
     end
 
     test "closing re-highlights the block as one source" do
@@ -210,7 +207,7 @@ defmodule Lemieux.TUI.BlocksTest do
                rows
 
       assert spans_text(spans) == "def f"
-      assert length(spans) > 1
+      assert length(Enum.uniq_by(spans, & &1.style.fg)) > 1
     end
   end
 

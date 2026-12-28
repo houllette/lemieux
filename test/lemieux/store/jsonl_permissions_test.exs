@@ -60,8 +60,8 @@ defmodule Lemieux.Store.JSONLPermissionsTest do
   # `/tmp`, a project, a shared volume: a store run as root used to chmod
   # whatever directory it was given, sticky bit and all.
   test "a directory that already existed keeps its mode", %{tmp_dir: tmp_dir} do
-    dir = Path.join(tmp_dir, "shared")
-    File.mkdir_p!(dir)
+    dir = LemieuxTest.Paths.directory!(tmp_dir, "shared")
+
     File.chmod!(dir, 0o777)
     store = JSONL.new(dir)
 

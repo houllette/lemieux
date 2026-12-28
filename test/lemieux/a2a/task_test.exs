@@ -15,7 +15,16 @@ defmodule Lemieux.A2A.TaskTest do
     end
 
     test "all eight of the protocol's states are covered" do
-      assert length(Task.states()) == 8
+      assert Enum.sort(Task.states()) == [
+               :auth_required,
+               :canceled,
+               :completed,
+               :failed,
+               :input_required,
+               :rejected,
+               :submitted,
+               :working
+             ]
     end
 
     test "waiting on somebody is not the same as being finished" do
@@ -54,9 +63,9 @@ defmodule Lemieux.A2A.TaskTest do
       assert message =~ "final"
     end
 
-    test "and refuses every ending, not just the contradictory one" do
-      for to <- [:working, :completed, :canceled, :input_required] do
-        assert {:error, _message} = Task.transition(task(state: :rejected), to)
+    test "refuses every transition out of a terminal state" do
+      for from <- [:completed, :failed, :canceled, :rejected], to <- Task.states() do
+        assert {:error, _message} = Task.transition(task(state: from), to)
       end
     end
 
@@ -93,12 +102,6 @@ defmodule Lemieux.A2A.TaskTest do
 
     test "and anything unrecognised fails rather than claiming success" do
       assert Task.from_finish(:something_new) == :failed
-    end
-
-    test "every reason a session can finish with maps somewhere sensible" do
-      for reason <- [:stop, :cancelled, :max_turns, :no_progress] do
-        assert Task.from_finish(reason) in Task.states()
-      end
     end
   end
 

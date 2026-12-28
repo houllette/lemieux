@@ -269,10 +269,8 @@ defmodule Lemieux.Environment.Local do
     end
   end
 
-  # Confined exactly as `write_file/4` is, so a path `write` would refuse is
-  # one this refuses to delete, and never the working directory itself or a
-  # directory under it: this removes files, the way `rm -f` without `-r`
-  # does, and an absent file is already what the caller asked for.
+  # Delete files only, including links. Refuse directories and treat an
+  # absent file as already deleted.
   @impl Lemieux.Environment
   def delete_file(state, cwd, path) when is_binary(path) do
     # The directory is confined, the last name is not resolved: deleting a
@@ -376,7 +374,9 @@ defmodule Lemieux.Environment.Local do
   # `Path.safe_relative/2`, which sees the relative path this produces; all
   # this decides is whether an absolute path *names* somewhere under `cwd`.
   # One that does not is left absolute, and `safe_relative/2` refuses it.
-  defp relative_inside(path, cwd) do
+  @doc false
+  @spec relative_inside(path :: String.t(), cwd :: Path.t()) :: String.t()
+  def relative_inside(path, cwd) do
     if Path.type(path) == :absolute do
       expanded = Path.expand(path)
       root = Path.expand(cwd)

@@ -1,6 +1,8 @@
 defmodule ResearchExtension.SystemOneTest do
   use ExUnit.Case, async: false
 
+  import ResearchExtension.ProviderFixtures
+
   alias ResearchExtension.{Discovery, SystemOne}
   @moduletag :tmp_dir
 
@@ -227,17 +229,6 @@ defmodule ResearchExtension.SystemOneTest do
       api_key_header: nil,
       headers: %{},
       model: "clef-flash"
-    }
-
-  defp typesafe(key),
-    do: %{
-      name: "typesafe",
-      type: :typesafe,
-      base_url: "https://api.typesafe.ai",
-      api_key: key,
-      api_key_header: nil,
-      headers: %{},
-      model: nil
     }
 
   defp question,

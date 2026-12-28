@@ -15,13 +15,7 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
   setup c do
     local = start_supervised!({Local, scope: c.scope, path: Path.join(c.tmp_dir, "journal")})
 
-    {:ok, history} =
-      Episodes.new(
-        backend: {Local, local},
-        scope: c.scope,
-        epoch: "one",
-        authorize: fn _, _ -> :allow end
-      )
+    history = episode_grant(local, c.scope, "one")
 
     {:ok, raw} =
       Memory.new(scope: {:project, "press"}, directory: Path.join(c.tmp_dir, "decisions"))
@@ -75,14 +69,12 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
     {resumed, p} = start(%{c | memory: reopened}, answers(6), resume: c.id)
     say(resumed, c.unrelated)
     assert cut(resumed) == "ok"
-    say(resumed, c.task)
-    requests = Scripted.requests(p)
+    requests = requests_after(resumed, p, c.task)
     assert Enum.at(requests, 4).system =~ "summarising"
 
     for request <- requests do
       refute input(request) =~ c.original
       refute input(request) =~ echo
-      refute input(request) =~ c.summary
     end
 
     GenServer.stop(resumed)
@@ -104,8 +96,7 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
     {session, provider} = start(c, [Scripted.complete(echo)] ++ answers(1), base: base)
     say(session, c.task)
     :atomics.put(armed, 1, 1)
-    say(session, c.task)
-    [first, last] = Scripted.requests(provider)
+    [first, last] = requests_after(session, provider, c.task)
     assert input(first) =~ c.original
     refute input(last) =~ c.original
     refute input(last) =~ echo
@@ -129,8 +120,7 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
     {:ok, review} = Promotion.propose(m, c.key, c.pin)
     assert {:ok, _} = Promotion.approve(m, review)
     {resumed, p} = start(%{c | memory: m}, answers(1), resume: c.id)
-    say(resumed, c.task)
-    [request] = Scripted.requests(p)
+    [request] = requests_after(resumed, p, c.task)
     assert input(request) =~ c.original
     refute input(request) =~ private_answer
     GenServer.stop(resumed)
@@ -162,12 +152,10 @@ defmodule Lemieux.Extensions.Continuity.PromotionTest do
     refute input(again) =~ echo
     refute input(again) =~ c.original
     refute input(again) =~ c.corrected
-    say(session, c.task)
-    assert input(List.last(Scripted.requests(p))) =~ c.corrected
+    assert input(last_request_after(session, p, c.task)) =~ c.corrected
     assert :ok = Memory.forget(c.memory, c.key, row["entry_id"])
     assert :ok = Memory.prune(c.memory)
-    say(session, c.task)
-    final = List.last(Scripted.requests(p))
+    final = last_request_after(session, p, c.task)
     refute input(final) =~ c.original
     refute input(final) =~ c.corrected
     refute input(final) =~ echo

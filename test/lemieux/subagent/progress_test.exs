@@ -11,12 +11,13 @@ defmodule Lemieux.Subagent.ProgressTest do
 
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Entry
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Definition
   alias Lemieux.Subagent.Delegate
@@ -26,32 +27,10 @@ defmodule Lemieux.Subagent.ProgressTest do
 
   @moduletag :tmp_dir
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
+  setup {LemieuxTest.SessionFixtures, :parent_setup}
 
-    parent_provider =
-      Scripted.new([[{:text_delta, "parent"}, {:done, :stop}]], estimated_cost_usd: 0.01)
-
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: parent_provider,
-        store: store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{
-      runtime: runtime,
-      store: store,
-      parent: parent,
-      parent_id: Session.id(parent),
-      clock: Manual.new()
-    }
+  setup %{parent: parent} do
+    %{parent_id: Session.id(parent), clock: Manual.new()}
   end
 
   describe "a check that finds the child working" do
@@ -93,9 +72,6 @@ defmodule Lemieux.Subagent.ProgressTest do
       assert_in_delta result.usage["cost_usd"], 0.011, 0.0001
     end
 
-    # A crash is the failure that would have mattered most: the check task
-    # dies, no verdict is ever sent, and without the monitor the child would
-    # run with no clock armed at all until the group's own deadline.
     @tag :capture_log
     test "a check that crashes falls open and the next interval is still armed", ctx do
       child = reading(~w(a b c), gate: self(), then: [])
@@ -314,7 +290,11 @@ defmodule Lemieux.Subagent.ProgressTest do
       Enum.map(paths, turn) ++
         gated ++
         Enum.map(rest, turn) ++
-        [Scripted.complete(body("done"), usage: %{"input_tokens" => 10, "cost_usd" => 0.01})]
+        [
+          Scripted.complete(answer_body("done"),
+            usage: %{"input_tokens" => 10, "cost_usd" => 0.01}
+          )
+        ]
 
     Scripted.new(script, estimated_cost_usd: 0.01)
   end
@@ -423,14 +403,4 @@ defmodule Lemieux.Subagent.ProgressTest do
   end
 
   defp task(objective), do: Task.new(objective: objective, snapshot: %{"git" => "abc"})
-
-  defp body(answer) do
-    JSON.encode!(%{
-      "answer" => answer,
-      "findings" => [],
-      "artifacts" => [],
-      "uncertainties" => [],
-      "coverage" => %{"searched" => ["lib"], "skipped" => []}
-    })
-  end
 end

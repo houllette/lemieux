@@ -32,8 +32,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         rows: [],
         query: "",
         notice: nil,
-        result_notice: nil,
-        loading?: false
+        result_notice: nil
       })
       |> rows()
     end
@@ -77,8 +76,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state.modal
         | token: token,
           notice: if(notice, do: "Updating tools…"),
-          result_notice: notice,
-          loading?: true
+          result_notice: notice
       })
     end
 
@@ -94,7 +92,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       state
       |> Choices.put_tool_statuses(statuses)
       |> put_in([Access.key!(:modal), :token], nil)
-      |> put_in([Access.key!(:modal), :loading?], false)
       |> put_in([Access.key!(:modal), :notice], state.modal.result_notice)
       |> rows()
     end
@@ -109,7 +106,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
           put_in(state.modal, %{
             state.modal
             | token: nil,
-              loading?: false,
               notice: describe(reason)
           })
 
@@ -258,10 +254,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state =
         cond do
-          inside?(event, g.button) ->
+          Takeover.inside?(event, g.button) ->
             toggle(state)
 
-          inside?(event, g.list) ->
+          Takeover.inside?(event, g.list) ->
             row = Enum.at(state.modal.rows, g.start + event.y - g.list.y)
             if row, do: put_in(state.modal.selected, row.name), else: state
 
@@ -273,11 +269,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def mouse(_event, state), do: {:noreply, state}
-
-    defp inside?(event, rect),
-      do:
-        event.x >= rect.x and event.x < rect.x + rect.width and event.y >= rect.y and
-          event.y < rect.y + rect.height
 
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
@@ -350,7 +341,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp source(%{source: {:mcp, server}}), do: "MCP #{server}"
     defp source(_row), do: "Local"
     defp text(value, colour), do: %Line{spans: [%Span{content: value, style: %Style{fg: colour}}]}
-    defp empty(%{modal: %{loading?: true}}), do: "Loading tools…"
+    defp empty(%{modal: %{token: token}}) when not is_nil(token), do: "Loading tools…"
     defp empty(%{modal: %{query: ""}}), do: "No tools available."
     defp empty(_state), do: "No matching tools."
     defp boundary(_state, nil), do: ""
@@ -363,7 +354,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp button_label(_state, nil), do: ""
-    defp button_label(%{modal: %{loading?: true}}, _row), do: "Updating…"
+    defp button_label(%{modal: %{token: token}}, _row) when not is_nil(token), do: "Updating…"
 
     defp button_label(state, row) do
       case decision(state, [row.name], not row.enabled?) do
@@ -375,12 +366,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp geometry(state, panes) do
       area = Takeover.tray(panes, min(length(state.modal.rows), 10) + 9)
 
-      inner = %Rect{
-        x: area.x + min(area.width, 1),
-        y: area.y + min(area.height, 1),
-        width: max(area.width - 2, 0),
-        height: max(area.height - 2, 0)
-      }
+      inner = Takeover.tray_inner(area)
 
       list_height = min(max(length(state.modal.rows), 1), max(inner.height - 6, 0))
       index = Enum.find_index(state.modal.rows, &(&1.name == state.modal.selected)) || 0
@@ -388,19 +374,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       %{
         area: area,
-        filter: rect(inner, 0, 1),
-        list: rect(inner, 1, list_height),
+        filter: Takeover.rows(inner, 0, 1),
+        list: Takeover.rows(inner, 1, list_height),
         start: start,
-        detail: rect(inner, 1 + list_height, 2),
-        notice: rect(inner, inner.height - 3, 1),
-        button: rect(inner, inner.height - 2, 1),
-        help: rect(inner, inner.height - 1, 1)
+        detail: Takeover.rows(inner, 1 + list_height, 2),
+        notice: Takeover.rows(inner, inner.height - 3, 1),
+        button: Takeover.rows(inner, inner.height - 2, 1),
+        help: Takeover.rows(inner, inner.height - 1, 1)
       }
-    end
-
-    defp rect(%Rect{} = inner, offset, height) do
-      offset = min(max(offset, 0), inner.height)
-      %Rect{inner | y: inner.y + offset, height: min(height, inner.height - offset)}
     end
 
     defp clean(value), do: String.replace(value, ~r/[\x00-\x1f\x7f]/u, " ")

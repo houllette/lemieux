@@ -91,7 +91,7 @@ defmodule Lemieux.CLI.OAuth do
          {:ok, socket} <- listen(port) do
       try do
         Keyword.get(opts, :announce, &announce/1).(url)
-        opener(opts).(url)
+        Keyword.get(opts, :open, &open/1).(url)
 
         accept(socket, Keyword.get(opts, :timeout, @timeout))
       after
@@ -193,8 +193,6 @@ defmodule Lemieux.CLI.OAuth do
       "Content-Length: #{byte_size(@page)}\r\nConnection: close\r\n\r\n" <> @page
   end
 
-  defp opener(opts), do: Keyword.get(opts, :open, &open/1)
-
   @doc """
   Asks the operating system to open a URL.
 
@@ -218,12 +216,10 @@ defmodule Lemieux.CLI.OAuth do
 
   defp command do
     cond do
-      executable("open") -> {"open", []}
-      executable("xdg-open") -> {"xdg-open", []}
-      executable("rundll32") -> {"rundll32", ["url.dll,FileProtocolHandler"]}
+      System.find_executable("open") -> {"open", []}
+      System.find_executable("xdg-open") -> {"xdg-open", []}
+      System.find_executable("rundll32") -> {"rundll32", ["url.dll,FileProtocolHandler"]}
       true -> nil
     end
   end
-
-  defp executable(name), do: System.find_executable(name)
 end

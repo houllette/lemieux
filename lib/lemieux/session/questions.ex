@@ -136,22 +136,10 @@ defmodule Lemieux.Session.Questions do
 
   @doc "Closes outstanding question work during session cancellation."
   @spec cancel(state :: State.t()) :: State.t()
-  def cancel(state) do
-    state =
-      case state.deferred_question do
-        nil ->
-          state
-
-        %{id: id, timer: timer} ->
-          Approvals.cancel_timer(state, timer)
-
-          close(state, id, "cancelled")
-      end
-
-    # Already accepted answers stay durable, but cancellation must not queue
-    # an automatic continuation. They are read only on an explicit next run.
-    %{state | deferred_question: nil, deferred_resume: nil}
-  end
+  # Accepted answers stay durable. Cancellation drops the automatic continuation
+  # so the next explicit run can read them.
+  def cancel(%{deferred_question: nil} = state), do: %{state | deferred_resume: nil}
+  def cancel(%{deferred_question: %{id: id}} = state), do: close(state, id, "cancelled")
 
   defp close(state, id, status) do
     Approvals.cancel_timer(state, state.deferred_question.timer)

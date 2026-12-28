@@ -170,19 +170,23 @@ defmodule Lemieux.Learning.Experience.Lessons do
     end
   end
 
+  @doc false
+  @spec exposure_attrs(lessons :: [Lesson.t()], context :: map(), consumer :: map()) :: map()
+  def exposure_attrs(lessons, context, consumer) do
+    consumer
+    |> Map.take(~w(id consumer_role consumer_id lineage_id model experiment_id at))
+    |> Map.merge(%{
+      "context_digest" => Contract.digest(context),
+      "direct_case_ids" => [],
+      "derived_artifact_ids" => Enum.map(lessons, & &1.id),
+      "source_case_ids" => Enum.flat_map(lessons, & &1.source_case_ids)
+    })
+  end
+
   defp release([], _context, _consumer, _commit), do: {:ok, [], nil}
 
   defp release([first | _] = lessons, context, consumer, commit) do
-    attrs =
-      consumer
-      |> Map.take(~w(id consumer_role consumer_id lineage_id model experiment_id at))
-      |> Map.merge(%{
-        "context_digest" => Contract.digest(context),
-        "direct_case_ids" => [],
-        "derived_artifact_ids" => Enum.map(lessons, & &1.id),
-        "source_case_ids" =>
-          lessons |> Enum.flat_map(& &1.source_case_ids) |> Enum.uniq() |> Enum.sort()
-      })
+    attrs = exposure_attrs(lessons, context, consumer)
 
     with true <- is_binary(consumer["id"]) and is_binary(consumer["at"]),
          true <- Enum.all?(lessons, &(&1.scope == first.scope)),

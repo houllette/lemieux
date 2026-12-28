@@ -11,8 +11,7 @@ defmodule Lemieux.BackgroundTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_background_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
 
     %{runtime: runtime, tmp_dir: tmp_dir}
   end
@@ -114,14 +113,7 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new("first", "second")
 
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: gate.command,
-               cwd: context.tmp_dir
-             )
+             start_command(context, gate.command)
 
     socket = CommandGate.ready(gate)
     assert {:ok, running} = Background.poll(context.runtime, "session-1", task_id)
@@ -135,7 +127,7 @@ defmodule Lemieux.BackgroundTest do
     assert finished.exit_status == 0
     assert finished.output == "firstsecond"
     assert finished.finished_at
-    assert finished.duration_ms >= 0
+    assert is_integer(finished.duration_ms) and finished.duration_ms >= 0
   end
 
   test "await returns a current snapshot when its wait expires", context do
@@ -143,31 +135,25 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new()
 
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: gate.command,
-               cwd: context.tmp_dir,
-               clock: clock
-             )
+             start_command(context, gate.command, clock: clock)
 
     socket = CommandGate.ready(gate)
     task = task_pid(context, task_id)
 
     waiter = Task.async(fn -> Background.await(context.runtime, "session-1", task_id, 20) end)
-    LemieuxTest.Sync.state(task, fn state -> map_size(state.waiters) == 1 end)
 
-    # One millisecond short of the wait, it is still waiting; at the wait, it
-    # answers with the running command's snapshot rather than an error.
-    Manual.advance(clock, 19, settle: task)
+    LemieuxTest.Sync.state(task, fn state ->
+      map_size(state.waiters) == 1 and state.output_bytes == byte_size("ready")
+    end)
+
+    assert [] = Manual.advance(clock, 19, settle: task)
     assert Task.yield(waiter, 0) == nil
 
-    Manual.advance(clock, 1, settle: task)
+    assert [%{message: {:wait_timeout, _}}] = Manual.advance(clock, 1, settle: task)
     assert {:error, {:timeout, snapshot}} = Task.await(waiter)
 
     assert snapshot.status == :running
+    assert snapshot.output == "ready"
     :ok = CommandGate.release(socket)
 
     assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id)
@@ -181,21 +167,13 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new()
 
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: gate.command,
-               cwd: context.tmp_dir,
-               timeout_ms: 600_000,
-               clock: clock
-             )
+             start_command(context, gate.command, timeout_ms: 600_000, clock: clock)
 
     socket = CommandGate.ready(gate)
     task = task_pid(context, task_id)
 
-    Manual.advance(clock, 599_999, settle: task)
+    Manual.await_timer(clock, &(&1.destination == task and &1.message == :command_timeout))
+    assert [] = Manual.advance(clock, 599_999, settle: task)
     assert {:ok, %{status: :running}} = Background.poll(context.runtime, "session-1", task_id)
 
     Manual.advance(clock, 1, settle: task)
@@ -232,14 +210,7 @@ defmodule Lemieux.BackgroundTest do
 
   test "reports non-zero exits as completed command state", context do
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "echo nope; exit 7",
-               cwd: context.tmp_dir
-             )
+             start_command(context, "echo nope; exit 7")
 
     assert {:ok, snapshot} = Background.await(context.runtime, "session-1", task_id)
 
@@ -253,13 +224,7 @@ defmodule Lemieux.BackgroundTest do
   # how soon it came.
   test "kills commands at their background deadline", context do
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "printf before; sleep 60",
-               cwd: context.tmp_dir,
+             start_command(context, "printf before; sleep 60",
                # Large enough to cover starting the command, which the deadline
                # also pays for. At 50ms this raced process startup and lost
                # about as often as the suite was busy.
@@ -301,16 +266,7 @@ defmodule Lemieux.BackgroundTest do
     full = IO.iodata_to_binary(chunks)
     events = Enum.map(chunks, &{:data, &1}) ++ [{:exit_status, 0}]
 
-    assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: {LemieuxTest.ScriptedEnvironment, events},
-               command: "stream",
-               cwd: context.tmp_dir,
-               max_output_bytes: 201
-             )
+    task_id = scripted_task(context, events, command: "stream", max_output_bytes: 201)
 
     assert {:ok, snapshot} = Background.await(context.runtime, "session-1", task_id, 5_000)
 
@@ -337,14 +293,7 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new()
 
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: gate.command,
-               cwd: context.tmp_dir
-             )
+             start_command(context, gate.command)
 
     socket = CommandGate.ready(gate)
     assert :ok = Background.cancel(context.runtime, "session-1", task_id)
@@ -365,14 +314,7 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new()
 
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: owner,
-               environment: Environment.local(),
-               command: gate.command,
-               cwd: context.tmp_dir
-             )
+             start_command(context, gate.command, owner: owner)
 
     socket = CommandGate.ready(gate)
     task = task_pid(context, task_id)
@@ -412,14 +354,7 @@ defmodule Lemieux.BackgroundTest do
     gate = CommandGate.new("before", "after")
 
     {:ok, id} =
-      Background.start(
-        supervisor: context.runtime,
-        session_id: "subscriber",
-        owner: self(),
-        environment: Environment.local(),
-        command: gate.command,
-        cwd: context.tmp_dir
-      )
+      start_command(context, gate.command, session_id: "subscriber")
 
     socket = CommandGate.ready(gate)
     assert :ok = Background.subscribe(context.runtime, "subscriber", id, self())
@@ -427,28 +362,20 @@ defmodule Lemieux.BackgroundTest do
     assert {:error, :not_found} = Background.subscribe(context.runtime, "other", id, self())
     CommandGate.release(socket)
 
-    assert_receive {:lemieux_background,
-                    %{event_id: event_id, task: %{status: :exited, output: "beforeafter"}}},
-                   5_000
+    assert_receive {:lemieux_background, %{event_id: event_id, task: task}}
+    assert %{id: ^id, status: :exited, output: "beforeafter"} = task
 
     assert {:ok, _} = Background.await(context.runtime, "subscriber", id)
     refute_received {:lemieux_background, _}
     assert :ok = Background.subscribe(context.runtime, "subscriber", id, self())
-    assert_receive {:lemieux_background, %{event_id: ^event_id, task: %{id: ^id}}}
+    assert_receive {:lemieux_background, %{event_id: ^event_id, task: ^task}}
   end
 
   test "unsubscribing and a dead subscriber do not change command completion", context do
     gate = CommandGate.new()
 
     {:ok, id} =
-      Background.start(
-        supervisor: context.runtime,
-        session_id: "subscriber",
-        owner: self(),
-        environment: Environment.local(),
-        command: gate.command,
-        cwd: context.tmp_dir
-      )
+      start_command(context, gate.command, session_id: "subscriber")
 
     socket = CommandGate.ready(gate)
 
@@ -475,33 +402,21 @@ defmodule Lemieux.BackgroundTest do
   # and reported as failed; the task keeps a bounded head and tail instead.
   test "a command whose output passes the foreground cap keeps running to its exit", context do
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: "head -c 9000000 /dev/zero | tr '\\0' x; echo; echo done",
-               cwd: context.tmp_dir,
+             start_command(context, "head -c 9000000 /dev/zero | tr '\\0' x; echo; echo done",
                timeout_ms: 60_000
              )
 
     assert {:ok, finished} = Background.await(context.runtime, "session-1", task_id, 60_000)
     assert finished.status == :exited
     assert finished.exit_status == 0
-    assert finished.output_bytes > 9_000_000
+    assert is_integer(finished.output_bytes) and finished.output_bytes > 9_000_000
     assert finished.output =~ ~r/done\n?\z/
     assert byte_size(finished.output) < 1_100_000
   end
 
   test "the command runs with the variables it was given", context do
     assert {:ok, task_id} =
-             Background.start(
-               supervisor: context.runtime,
-               session_id: "session-1",
-               owner: self(),
-               environment: Environment.local(),
-               command: ~s(printf %s "$LEMIEUX_BACKGROUND_GIVEN"),
-               cwd: context.tmp_dir,
+             start_command(context, ~s(printf %s "$LEMIEUX_BACKGROUND_GIVEN"),
                env: [{"LEMIEUX_BACKGROUND_GIVEN", "yes"}],
                timeout_ms: 10_000
              )
@@ -528,5 +443,18 @@ defmodule Lemieux.BackgroundTest do
     registry = Lemieux.Supervisor.background_registry(context.runtime)
     [{task, _value}] = Registry.lookup(registry, {"session-1", task_id})
     task
+  end
+
+  defp start_command(context, command, opts \\ []) do
+    defaults = [
+      supervisor: context.runtime,
+      session_id: "session-1",
+      owner: self(),
+      environment: Environment.local(),
+      command: command,
+      cwd: context.tmp_dir
+    ]
+
+    Background.start(Keyword.merge(defaults, opts))
   end
 end

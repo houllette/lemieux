@@ -1,11 +1,12 @@
 defmodule Lemieux.SubagentTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.SubagentFixtures, only: [answer_body: 1, definition: 1, definition: 2]
+
   alias Lemieux.Clock.Manual
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store
-  alias Lemieux.Store.JSONL
   alias Lemieux.Subagent
   alias Lemieux.Subagent.Context, as: SubagentContext
   alias Lemieux.Subagent.Definition
@@ -13,31 +14,20 @@ defmodule Lemieux.SubagentTest do
   alias Lemieux.Subagent.Request
   alias Lemieux.Subagent.Task
 
-  setup context do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    store = JSONL.new(context.tmp_dir)
+  @moduletag :tmp_dir
 
+  setup {LemieuxTest.SessionFixtures, :runtime}
+
+  setup context do
     parent_provider =
-      Scripted.new([[{:text_delta, "parent-only history"}, {:done, :stop}]],
+      Scripted.new([Scripted.complete("parent-only history")],
         estimated_cost_usd: 0.01
       )
 
-    {:ok, parent} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: parent_provider,
-        store: store,
-        model: "test:parent",
-        tools: [],
-        cwd: context.tmp_dir,
-        subscriber: self()
-      )
-
-    %{runtime: runtime, store: store, parent: parent, parent_provider: parent_provider}
+    parent = LemieuxTest.SessionFixtures.parent(context, parent_provider)
+    %{parent: parent, parent_provider: parent_provider}
   end
 
-  @tag :tmp_dir
   test "runs a fresh child session and persists complete parent-child lineage", context do
     :ok = Session.prompt(context.parent, "secret parent context")
     assert_receive {:lemieux, _parent_id, {:finished, :stop}}
@@ -71,13 +61,12 @@ defmodule Lemieux.SubagentTest do
 
     [child_request] = Scripted.requests(provider)
 
-    refute Enum.any?(
-             child_request.entries,
-             &(get_in(&1.payload, ["text"]) == "secret parent context")
-           )
+    for entry <- child_request.entries do
+      refute String.contains?(entry.payload["text"] || "", "secret parent context")
+    end
 
     assert child_request.system =~ "depth-one delegated investigator"
-    assert child_request.system =~ "Definition digest:"
+    assert child_request.system =~ "Definition digest: #{Definition.digest(definition)}"
     assert Enum.map(child_request.tools, &Lemieux.Tool.name/1) == ["read"]
     assert child_request.output_schema == nil
 
@@ -115,7 +104,6 @@ defmodule Lemieux.SubagentTest do
     assert durable_snapshot.input["request"]["system"] =~ "depth-one delegated investigator"
   end
 
-  @tag :tmp_dir
   test "max-turn and no-progress stops retain their real failure reason", context do
     File.write!(Path.join(context.tmp_dir, "a.txt"), "same")
 
@@ -161,28 +149,12 @@ defmodule Lemieux.SubagentTest do
            ]
   end
 
-  @tag :tmp_dir
   test "all-settled fan-out preserves input order and successful siblings", context do
-    slow = successful_provider("first", 7, 2, 0.01, true)
-
     # A child that answered in prose did the work; the envelope keeps it and
     # labels it rather than reporting nothing to the parent.
-    prose =
-      Scripted.new([[{:text_delta, "not json"}, {:done, :stop}]], estimated_cost_usd: 0.01)
+    prose = Scripted.new([Scripted.complete("not json")], estimated_cost_usd: 0.01)
 
-    requests = [
-      Request.new(definition("first"), task("Inspect session cancellation")),
-      Request.new(definition("second"), task("Inspect tool cancellation"))
-    ]
-
-    assert {:ok, group_ref} =
-             Subagent.spawn_many(context.parent, requests,
-               max_cost_usd: 0.5,
-               providers: %{"first" => slow, "second" => prose}
-             )
-
-    assert_receive {:provider_waiting, slow_worker}
-    assert {:ok, [_first, second]} = Subagent.children(group_ref)
+    {group_ref, slow_worker, second} = waiting_pair(context, prose)
 
     assert {:ok, %{status: :ok, format: :prose, answer: "not json"}} =
              Subagent.await(second, 5_000)
@@ -197,26 +169,12 @@ defmodule Lemieux.SubagentTest do
     assert Enum.at(result.results, 0).answer == "first"
   end
 
-  @tag :tmp_dir
   test "a sibling that genuinely failed is still reported beside the ones that did not",
        context do
-    slow = successful_provider("first", 7, 2, 0.01, true)
     # No answer at all: the provider errored before the child said anything.
     silent = Scripted.new([Scripted.error(:closed)], estimated_cost_usd: 0.01)
 
-    requests = [
-      Request.new(definition("first"), task("Inspect session cancellation")),
-      Request.new(definition("second"), task("Inspect tool cancellation"))
-    ]
-
-    assert {:ok, group_ref} =
-             Subagent.spawn_many(context.parent, requests,
-               max_cost_usd: 0.5,
-               providers: %{"first" => slow, "second" => silent}
-             )
-
-    assert_receive {:provider_waiting, slow_worker}
-    assert {:ok, [_first, second]} = Subagent.children(group_ref)
+    {group_ref, slow_worker, second} = waiting_pair(context, silent)
     assert {:ok, failed} = Subagent.await(second, 5_000)
     assert failed.status == :failed
     assert failed.answer == ""
@@ -227,7 +185,26 @@ defmodule Lemieux.SubagentTest do
     assert Enum.map(result.results, & &1.status) == [:ok, :failed]
   end
 
-  @tag :tmp_dir
+  defp waiting_pair(context, other) do
+    slow = successful_provider("first", 7, 2, 0.01, true)
+
+    requests = [
+      Request.new(definition("first"), task("Inspect session cancellation")),
+      Request.new(definition("second"), task("Inspect tool cancellation"))
+    ]
+
+    assert {:ok, group_ref} =
+             Subagent.spawn_many(context.parent, requests,
+               max_cost_usd: 0.5,
+               providers: %{"first" => slow, "second" => other}
+             )
+
+    assert_receive {:provider_waiting, slow_worker}
+    assert {:ok, [_first, second]} = Subagent.children(group_ref)
+
+    {group_ref, slow_worker, second}
+  end
+
   test "child timeout stops provider work and keeps an explicit timeout envelope", context do
     clock = Manual.new()
     provider = successful_provider("too late", 1, 1, 0.01, true)
@@ -265,18 +242,9 @@ defmodule Lemieux.SubagentTest do
            end) == 1
   end
 
-  @tag :tmp_dir
   test "authorized steering is durable and group cancellation retains terminal results",
        context do
-    provider = successful_provider("too late", 1, 1, 0.01, true)
-
-    assert {:ok, child_ref} =
-             Subagent.spawn(context.parent, definition("running"), task("Keep reading"),
-               max_cost_usd: 0.5,
-               providers: %{"running" => provider}
-             )
-
-    assert_receive {:provider_waiting, _worker}
+    child_ref = waiting_child(context)
     assert {:ok, %{status: :running}} = Subagent.inspect(child_ref)
     assert :ok = Subagent.steer(child_ref, "Also inspect tool shutdown.")
     assert :ok = Subagent.cancel(child_ref, :user_requested)
@@ -288,8 +256,15 @@ defmodule Lemieux.SubagentTest do
     assert steer.payload["instruction"] == "Also inspect tool shutdown."
   end
 
-  @tag :tmp_dir
   test "parent cancellation reaches a registered foreground group", context do
+    child_ref = waiting_child(context)
+    assert Session.snapshot(context.parent).status == :busy
+    assert :ok = Session.cancel(context.parent, :parent_cancelled)
+    assert {:ok, result} = Subagent.await(child_ref, 5_000)
+    assert result.status == :cancelled
+  end
+
+  defp waiting_child(context) do
     provider = successful_provider("too late", 1, 1, 0.01, true)
 
     assert {:ok, child_ref} =
@@ -299,26 +274,7 @@ defmodule Lemieux.SubagentTest do
              )
 
     assert_receive {:provider_waiting, _worker}
-    assert Session.snapshot(context.parent).status == :busy
-    assert :ok = Session.cancel(context.parent, :parent_cancelled)
-    assert {:ok, result} = Subagent.await(child_ref, 5_000)
-    assert result.status == :cancelled
-  end
-
-  defp definition(id, overrides \\ []) do
-    Definition.new(
-      Keyword.merge(
-        [
-          id: id,
-          description: "Investigates #{id}",
-          system_prompt: "Return concise sourced findings.",
-          model: "test:child",
-          tools: [Lemieux.Tools.Read],
-          max_cost_usd: 0.1
-        ],
-        overrides
-      )
-    )
+    child_ref
   end
 
   defp task(objective) do
@@ -341,24 +297,9 @@ defmodule Lemieux.SubagentTest do
             receive do: (:release -> :ok)
           end
 
-          body = %{
-            "answer" => answer,
-            "findings" => [],
-            "artifacts" => [],
-            "uncertainties" => [],
-            "coverage" => %{"searched" => ["lib"], "skipped" => []}
-          }
-
-          [
-            {:text_delta, JSON.encode!(body)},
-            {:usage,
-             %{
-               "input_tokens" => input,
-               "output_tokens" => output,
-               "cost_usd" => cost
-             }},
-            {:done, :stop}
-          ]
+          Scripted.complete(answer_body(answer),
+            usage: %{"input_tokens" => input, "output_tokens" => output, "cost_usd" => cost}
+          )
         end
       ],
       estimated_cost_usd: 0.01

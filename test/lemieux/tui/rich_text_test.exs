@@ -237,7 +237,6 @@ defmodule Lemieux.TUI.RichTextTest do
         )
 
       assert drawn == [{:green, 4}, {:red, 8}, {:blue, 8}, {:magenta, 4}, {:dark_gray, 16}]
-      assert drawn |> Enum.map(&elem(&1, 1)) |> Enum.sum() == 40
     end
 
     # Flooring every band leaves cells over. They go to the widest one, where

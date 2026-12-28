@@ -29,7 +29,9 @@ defmodule Lemieux.CLI.Learning.ReflectionSharedValuesTest do
     legacy = SharedText.compact(original)
     assert legacy["text_encoding"] == "lossless_shared_text/v1"
     assert {:ok, ^original} = SharedValues.expand(legacy)
-    assert SharedText.compact(original) == legacy
+    # Pin the complete v1 wire record independently of the current reader and writer.
+    assert Contract.digest(legacy) ==
+             "1d81762cadd02d430f5d03d97d04c6d0a777c92f75642bb6797d875c338456e1"
   end
 
   test "reserved dictionaries, empty lines, escapes and repeated values round trip exactly" do

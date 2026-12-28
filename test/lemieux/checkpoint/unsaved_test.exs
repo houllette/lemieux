@@ -5,6 +5,8 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
   # capture, which held the command's version, and call that "restored".
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Store
   alias Lemieux.Conversation.Command.Undo
@@ -19,21 +21,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
     })
   end
 
-  setup %{tmp_dir: tmp_dir} = ctx do
-    work = LemieuxTest.GitFixture.checkout(ctx, "work")
-
-    %{
-      store: Path.join(tmp_dir, "checkpoints"),
-      work: work,
-      ctx: %{cwd: work, session_id: "s1", call_id: "c1"}
-    }
-  end
-
-  defp put(work, name, contents) do
-    path = Path.join(work, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
+  setup {LemieuxTest.CheckpointFixtures, :checkout}
 
   defp read(work, name), do: File.read(Path.join(work, name))
 
@@ -46,7 +34,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   defp edit(store, ctx, name, contents) do
     :ok = Checkpoint.capture(store, ctx, name, tool: "edit")
-    put(ctx.cwd, name, contents)
+    write(ctx.cwd, name, contents)
     :ok = Checkpoint.record_after(store, ctx, name)
   end
 
@@ -69,9 +57,9 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   test "an ignored file a command rewrote before the agent edited it is named, and left",
        %{store: store, work: work, ctx: ctx} do
-    put(work, ".env", "TOKEN=original\n")
+    write(work, ".env", "TOKEN=original\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
-    command(store, ctx, fn -> put(work, ".env", "TOKEN=by-the-command\n") end)
+    command(store, ctx, fn -> write(work, ".env", "TOKEN=by-the-command\n") end)
     edit(store, %{ctx | call_id: "c2"}, ".env", "TOKEN=by-the-command\nEXTRA=1\n")
 
     assert {:ok, report} = Checkpoint.undo(store, "s1")
@@ -86,12 +74,12 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   test "an ignored file the agent edited and a command then rewrote goes back to before both",
        %{store: store, work: work, ctx: ctx} do
-    put(work, ".env", "TOKEN=original\n")
+    write(work, ".env", "TOKEN=original\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
     edit(store, ctx, ".env", "TOKEN=edited\n")
 
     command(store, %{ctx | call_id: "c2"}, fn ->
-      put(work, ".env", "TOKEN=rewritten-by-the-command\n")
+      write(work, ".env", "TOKEN=rewritten-by-the-command\n")
     end)
 
     assert {:ok, %{restored: [".env"], conflicts: [], unrestorable: []}} =
@@ -103,7 +91,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
   test "an ignored file only a command created is named, never deleted",
        %{store: store, work: work, ctx: ctx} do
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
-    command(store, ctx, fn -> put(work, ".env", "TOKEN=1\n") end)
+    command(store, ctx, fn -> write(work, ".env", "TOKEN=1\n") end)
 
     assert {:ok, %{deleted: [], unrestorable: [%{path: ".env", reason: reason}]}} =
              Checkpoint.undo(store, "s1")
@@ -114,10 +102,10 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   test "a file inside an ignored directory an earlier command could have changed is flagged",
        %{store: store, work: work, ctx: ctx} do
-    put(work, "config/local/settings.json", "{\"port\": 4000}\n")
+    write(work, "config/local/settings.json", "{\"port\": 4000}\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
 
-    command(store, ctx, fn -> put(work, "config/local/settings.json", "{\"port\": 4001}\n") end)
+    command(store, ctx, fn -> write(work, "config/local/settings.json", "{\"port\": 4001}\n") end)
     edit(store, %{ctx | call_id: "c2"}, "config/local/settings.json", "{\"port\": 4002}\n")
 
     assert {:ok, report} = Checkpoint.undo(store, "s1")
@@ -135,7 +123,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
 
   test "an edit inside an ignored directory with no command before it is plainly restored",
        %{store: store, work: work, ctx: ctx} do
-    put(work, "config/local/settings.json", "{\"port\": 4000}\n")
+    write(work, "config/local/settings.json", "{\"port\": 4000}\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
     edit(store, ctx, "config/local/settings.json", "{\"port\": 4002}\n")
     # A command after the edit cannot have changed what the edit found.
@@ -153,8 +141,8 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
 
     command(store, ctx, fn ->
-      put(work, "uploads/x.txt", "x\n")
-      put(work, "made/deep/y.txt", "y\n")
+      write(work, "uploads/x.txt", "x\n")
+      write(work, "made/deep/y.txt", "y\n")
     end)
 
     assert {:ok, %{deleted: deleted}} = Checkpoint.undo(store, "s1")
@@ -170,7 +158,7 @@ defmodule Lemieux.Checkpoint.UnsavedTest do
   test "a file name that is not UTF-8 is recorded, reported and shown",
        %{store: store, work: work, ctx: ctx} do
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
-    command(store, ctx, fn -> put(work, ".env", "TOKEN=1\n") end)
+    command(store, ctx, fn -> write(work, ".env", "TOKEN=1\n") end)
 
     [window] = Path.wildcard(Path.join(store, "s1/turns/1/commands/*.json"))
     {:ok, record} = Store.json(window)

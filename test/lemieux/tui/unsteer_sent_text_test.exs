@@ -1,9 +1,8 @@
 defmodule Lemieux.TUI.UnsteerSentTextTest do
   @moduledoc """
-  `/unsteer` and Alt-Z take a steer back by the text the session holds,
-  which is the line trimmed and with any pending note ahead of it — not the
-  text the row shows. Revoking with the row's text never matched, so the
-  steer was reported sent and went out with the next request anyway.
+  `/unsteer` and Alt-Z revoke by ID. The displayed text can differ from
+  the queued prompt after trimming whitespace or prepending a pending note.
+  Matching on that text used to leave the steer queued.
   """
 
   use ExUnit.Case, async: true
@@ -13,12 +12,6 @@ defmodule Lemieux.TUI.UnsteerSentTextTest do
   alias ExRatatui.Event.Paste
   alias Lemieux.Conversation
   alias Lemieux.TUI
-
-  defp working do
-    session = fake_session(snapshot("01SESSION"))
-    state = tui(session: session) |> sized()
-    %{state | conversation: %{state.conversation | busy?: true}}
-  end
 
   defp pending?(state), do: state.tools.pending_steer != nil
 
@@ -51,14 +44,13 @@ defmodule Lemieux.TUI.UnsteerSentTextTest do
     pending = noted |> type("stop") |> press("enter")
     assert_receive {:steered, "[note] $ ls\n\nstop"}
 
+    id = pending.tools.pending_steer.id
     revoked = command(pending, "/unsteer")
 
     refute pending?(revoked)
     assert screen(revoked) =~ "steer revoked before the next model request"
-    assert revoked.tools.pending_steer == nil
 
-    # Nothing is left with the session to deliver: a second revoke finds
-    # nothing waiting rather than a steer already sent.
+    assert {:error, :already_sent} = Lemieux.Session.revoke_steer(revoked.session, {:id, id})
     assert screen(command(revoked, "/unsteer")) =~ "no steer is waiting"
   end
 

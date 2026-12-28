@@ -20,15 +20,7 @@ defmodule Lemieux.CLI.LimitsTest do
     names =
       ~w(LMX_MAX_TURNS LMX_MAX_REQUESTS LMX_MAX_COST_USD LMX_MAX_TOTAL_REQUESTS LMX_MAX_TOTAL_COST_USD)
 
-    saved = Map.new(names, &{&1, System.get_env(&1)})
-    Enum.each(names, &System.delete_env/1)
-
-    on_exit(fn ->
-      Enum.each(saved, fn
-        {name, nil} -> System.delete_env(name)
-        {name, value} -> System.put_env(name, value)
-      end)
-    end)
+    LemieuxTest.GlobalState.clear_env(names)
   end
 
   test "flags override environment and validated personal limits", %{tmp_dir: dir} do
@@ -67,8 +59,7 @@ defmodule Lemieux.CLI.LimitsTest do
     {:ok, initial} = Options.parse(initial_flags)
     {:ok, session} = Runtime.start_session(initial, host)
     assert explained == budget_limits(session)
-    id = Session.id(session)
-    GenServer.stop(session)
+    id = LemieuxTest.SessionFixtures.stop_and_return_id(session)
     resume = flags ++ ["--resume", id]
 
     {:ok, same} = Options.parse(resume)
@@ -91,9 +82,7 @@ defmodule Lemieux.CLI.LimitsTest do
     assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(allowed, "use one request")
     GenServer.stop(allowed)
 
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"max_total_cost_usd":2}))
-    File.chmod!(path, 0o600)
+    path = LemieuxTest.Paths.private_file!(dir, "config.json", ~s({"max_total_cost_usd":2}))
     {:ok, configured} = Options.parse(["--config", path, "--no-delegate", "--resume", id])
     {:ok, prepared} = Runtime.prepare(configured, host)
     assert Map.new(prepared.harness.job_limits) == %{max_requests: 1, max_cost_usd: 2}

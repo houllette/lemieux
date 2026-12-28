@@ -341,7 +341,7 @@ defmodule Lemieux.Learning.Extension.Confirmation do
   defp copy_cases(directory, tasks) do
     tasks
     |> Enum.with_index()
-    |> Enum.reduce_while({:ok, []}, fn {task, index}, {:ok, acc} ->
+    |> Lemieux.Result.traverse(fn {task, index} ->
       cwd = "cases/" <> to_string(index)
       [executable | args] = task.grader.command
       evaluator = Path.join(directory, "evaluator")
@@ -354,15 +354,11 @@ defmodule Lemieux.Learning.Extension.Confirmation do
           |> Map.put("cwd", cwd)
           |> put_in(["grader", "command"], ["evaluator/" <> executable | args])
 
-        {:cont, {:ok, [definition | acc]}}
+        {:ok, definition}
       else
-        _error -> {:halt, {:error, {:invalid_confirmation_case, task.id}}}
+        _error -> {:error, {:invalid_confirmation_case, task.id}}
       end
     end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      error -> error
-    end
   end
 
   defp independent(corpus) do
@@ -488,12 +484,8 @@ defmodule Lemieux.Learning.Extension.Confirmation do
   end
 
   defp policy(policy) when is_map(policy) do
-    required =
-      ~w(repetitions maximum_cost_usd max_cost_per_attempt_usd maximum_mean_latency_ms unknown_cost)
-
     valid =
-      Enum.all?(required, &Map.has_key?(policy, &1)) and
-        positive_integer?(policy["repetitions"]) and
+      positive_integer?(policy["repetitions"]) and
         Enum.all?(
           ~w(maximum_cost_usd max_cost_per_attempt_usd maximum_mean_latency_ms),
           &(is_number(policy[&1]) and policy[&1] > 0)
@@ -544,21 +536,16 @@ defmodule Lemieux.Learning.Extension.Confirmation do
 
   defp executable_hashes(programs) do
     Enum.reduce_while(programs, {:ok, %{}}, fn program, {:ok, hashes} ->
-      path = System.find_executable(program)
-
-      case read_executable(path) do
-        {:ok, bytes} ->
-          {:cont,
-           {:ok, Map.put(hashes, program, %{"path" => path, "sha256" => Contract.sha256(bytes)})}}
-
+      with path when is_binary(path) <- System.find_executable(program),
+           {:ok, bytes} <- File.read(path) do
+        entry = %{"path" => path, "sha256" => Contract.sha256(bytes)}
+        {:cont, {:ok, Map.put(hashes, program, entry)}}
+      else
         _error ->
           {:halt, {:error, {:missing_evaluator_runtime, program}}}
       end
     end)
   end
-
-  defp read_executable(nil), do: {:error, :enoent}
-  defp read_executable(path), do: File.read(path)
 
   defp builds(handle, receipt) do
     with {:ok, control} <-

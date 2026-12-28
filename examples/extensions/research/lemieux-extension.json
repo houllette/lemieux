@@ -6,6 +6,7 @@
     "mix.exs",
     "README.md",
     "lib/research_extension.ex",
+    "lib/research_extension/retrieval.ex",
     "lib/research_extension/discovery.ex",
     "lib/research_extension/system_one.ex",
     "lib/research_extension/pipeline.ex",

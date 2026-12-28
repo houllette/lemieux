@@ -2,9 +2,7 @@ defmodule Lemieux.Extensions.SystemOne.ExtractionTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Extensions.SystemOne.Extraction
-  alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
   @state "α service X-34 timed out after 162 ms"
@@ -40,16 +38,7 @@ defmodule Lemieux.Extensions.SystemOne.ExtractionTest do
   end
 
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        model: "test:model",
-        store: JSONL.new(dir)
-      )
+    {runtime, session} = LemieuxTest.SystemOne.session(dir)
 
     owner = self()
 
@@ -172,7 +161,14 @@ defmodule Lemieux.Extensions.SystemOne.ExtractionTest do
       assert :skip = Extraction.ask(Map.merge(ctx, extra), @state, @fields, opts)
     end
 
-    assert :skip = Extraction.ask(ctx, @state, %{"test" => %{"type" => "file"}}, opts)
+    assert :skip =
+             Extraction.ask(
+               ctx,
+               @state,
+               %{"test" => %{"type" => "file", "instructions" => "Find the service."}},
+               opts
+             )
+
     assert :skip = Extraction.ask(ctx, String.duplicate("s", 20_000), @fields, opts)
     budget = start_supervised!({Lemieux.JobBudget, max_requests: 1})
     assert :skip = Extraction.ask(Map.put(ctx, :job_budget, budget), @state, @fields, opts)

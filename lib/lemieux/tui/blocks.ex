@@ -60,10 +60,12 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias ExRatatui.CodeBlock
     alias ExRatatui.Style
     alias ExRatatui.Text.Span
+    alias Lemieux.Extensions.A2UI.Validation
     alias Lemieux.TUI.A2UI
     alias Lemieux.TUI.Diagrams
     alias Lemieux.TUI.Drawing
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.ToolText
 
     @typedoc "The first word of a fence's info string, lower-cased, or `nil`."
     @type language :: String.t() | nil
@@ -199,9 +201,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     @spec close(newest_first :: [term()], theme :: Theme.t()) :: {non_neg_integer(), [row()]}
     def close([{:model_drawing, drawing} | _rest], %Theme{}) do
       with text when is_binary(text) <- drawing.current,
-           {:ok, closing} <- closing_fence(text),
-           true <- String.first(closing) == String.first(drawing.fence),
-           true <- String.length(closing) >= String.length(drawing.fence) do
+           true <- Validation.closes?(text, drawing.fence) do
         result =
           if drawing.oversized?,
             do: {:error, Drawing.failure(drawing)},
@@ -231,7 +231,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     def close([{:model, text} | rest], %Theme{}) do
       cond do
-        Regex.match?(@fence, text) -> {1, [fence_row(text)]}
+        fence = Regex.run(@fence, text) -> {1, [fence_row(text, fence)]}
         Regex.match?(@table_row, text) -> table(text, rest)
         Regex.match?(@rule, text) -> {1, [{:model_rule, ""}]}
         true -> {1, [paragraph_row(text)]}
@@ -287,22 +287,19 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     end
 
     defp closed(lines, theme) do
-      case close(lines, theme) do
-        {0, []} -> lines
-        {count, rows} -> rows ++ Enum.drop(lines, count)
-      end
+      {count, rows} = close(lines, theme)
+      rows ++ Enum.drop(lines, count)
     end
 
     defp fenced({:model_fence, :open, language, _fence}), do: {:ok, language}
     defp fenced({:model_code, language, _text, _spans}), do: {:ok, language}
     defp fenced(_row), do: :error
 
-    defp fence_row(text) do
-      [_whole, fence, info] = Regex.run(@fence, text)
+    defp fence_row(text, [match, fence, info]) do
       language = language(info)
 
       if language in ["a2ui", "mermaid"] do
-        caption = Regex.replace(@fence, text, "") |> String.trim()
+        caption = text |> String.replace_prefix(match, "") |> String.trim()
         {:model_drawing, Drawing.new(language, fence, caption)}
       else
         {:model_fence, :open, language, fence}
@@ -334,6 +331,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp block(_rows, _closing, _code), do: :error
 
+    # Hosts can supply an open visualization as ordinary fence and code
+    # rows even though the streaming parser now emits :model_drawing.
     defp closed_block(code, opener, closing, language, theme) do
       source = Enum.map_join(code, "\n", fn {:model_code, _language, text, _spans} -> text end)
 
@@ -398,29 +397,23 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp paragraph_row(text) do
       cond do
-        Regex.match?(@heading, text) -> heading_row(text)
-        Regex.match?(@quote, text) -> quote_row(text)
-        Regex.match?(@item, text) -> item_row(text)
-        true -> {:model, text}
+        heading = Regex.run(@heading, text) ->
+          [_whole, hashes, title] = heading
+          {:model_heading, String.length(hashes), title}
+
+        quote = Regex.run(@quote, text) ->
+          [_whole, quoted] = quote
+          {:model_quote, quoted}
+
+        item = Regex.run(@item, text) ->
+          [_whole, indent, marker, body] = item
+          {:model_item, String.length(indent), marker, body}
+
+        true ->
+          {:model, text}
       end
     end
 
-    defp heading_row(text) do
-      [_whole, hashes, title] = Regex.run(@heading, text)
-      {:model_heading, String.length(hashes), title}
-    end
-
-    defp quote_row(text) do
-      [_whole, quoted] = Regex.run(@quote, text)
-      {:model_quote, quoted}
-    end
-
-    defp item_row(text) do
-      [_whole, indent, marker, item] = Regex.run(@item, text)
-      {:model_item, String.length(indent), marker, item}
-    end
-
-    # Cells between the pipes, trimmed, with an escaped pipe kept as one.
     defp cells(text) do
       text
       |> String.trim()
@@ -463,13 +456,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     defp alias_language("tsx"), do: "typescript"
     defp alias_language(name), do: name
 
-    # A row is one line and a span cannot hold a newline or, usefully, a tab:
-    # the renderer counts graphemes to wrap, and a tab is one grapheme that
-    # the terminal draws as up to eight cells.
-    defp code_text(text) do
-      text
-      |> String.replace("\r", "")
-    end
+    # Preserve tabs for copying. Snippets expands them only on screen.
+    defp code_text(text), do: String.replace(text, "\r", "")
 
     defp highlight_lines(source, count, language, theme) do
       case whole_highlight(source, language, theme) do
@@ -491,7 +479,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     defp whole_highlight(source, language, theme) do
       source
       |> CodeBlock.highlight(language, theme.blocks.code_theme)
-      |> Enum.map(&unterminated(&1.spans))
+      |> Enum.map(&ToolText.unterminated(&1.spans))
     end
 
     defp highlight("", _language, _theme), do: []
@@ -502,7 +490,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
 
     defp highlight(text, language, theme) do
       case CodeBlock.highlight(text, language, theme.blocks.code_theme) do
-        [line | _rest] -> unterminated(line.spans)
+        [line | _rest] -> ToolText.unterminated(line.spans)
         [] -> [Span.new(text)]
       end
     end
@@ -517,14 +505,5 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       do: [Span.new(text, style: %Style{fg: theme.blocks.code})]
 
     defp diff_spans(text, theme), do: [Span.new(text, style: %Style{fg: theme.text.muted})]
-
-    # The highlighter leaves each line's newline on its last span, and a span
-    # with a newline in it raises inside the draw loop. Same as
-    # `Lemieux.TUI.ToolText`, for the same reason.
-    defp unterminated(spans) do
-      spans
-      |> Enum.map(&%{&1 | content: String.replace(&1.content, "\n", "")})
-      |> Enum.reject(&(&1.content == ""))
-    end
   end
 end

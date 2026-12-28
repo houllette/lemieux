@@ -27,7 +27,7 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   #     work tree, a copy of the index and the repository's own object store
   #     handed to it. Everything that touches content or objects runs there.
 
-  alias Lemieux.Environment.Sandbox
+  alias Lemieux.Environment.{Local, Sandbox}
 
   @enforce_keys [:root, :prefix, :git_dir, :common_dir, :object_format]
   defstruct [:root, :prefix, :git_dir, :common_dir, :object_format]
@@ -538,7 +538,7 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   # revision`): the startup status of a `git clone --depth 1` with one
   # commit of the person's own on it read "not a repository".
   defp shallow(dir, repository, true),
-    do: copy_regular(Path.join(repository.common_dir, "shallow"), dir, "shallow")
+    do: copy_new(Path.join(repository.common_dir, "shallow"), dir, "shallow")
 
   defp shallow(_dir, _repository, false), do: :ok
 
@@ -556,14 +556,7 @@ defmodule Lemieux.Checkpoint.Git.Repository do
   end
 
   defp copy_info(dir, repository, name),
-    do: copy_regular(Path.join([repository.common_dir, "info", name]), dir, "info/" <> name)
-
-  defp copy_regular(source, dir, name) do
-    case File.lstat(source) do
-      {:ok, %File.Stat{type: :regular}} -> copy_new(source, dir, name)
-      _absent_or_not_a_file -> :ok
-    end
-  end
+    do: copy_new(Path.join([repository.common_dir, "info", name]), dir, "info/" <> name)
 
   defp index(_dir, _repository, :none), do: :ok
 
@@ -663,7 +656,6 @@ defmodule Lemieux.Checkpoint.Git.Repository do
     )
   end
 
-  # What git writes to standard error never joins the answer that is read.
   # A sandboxed command decides some of what git warns about — an index
   # extension git does not know (`ignoring ZZZZ extension`), a ref named
   # `HEAD`, an attribute file it cannot parse — and git writes a warning
@@ -756,16 +748,9 @@ defmodule Lemieux.Checkpoint.Git.Repository do
         _closed -> nil
       end
 
-    close_port(port)
+    Local.close_port(port)
     kill_os_pid(os_pid)
     flush_port(port)
-  end
-
-  defp close_port(port) do
-    Port.close(port)
-    :ok
-  rescue
-    ArgumentError -> :ok
   end
 
   defp kill_os_pid(nil), do: :ok

@@ -13,8 +13,7 @@ defmodule Lemieux.TUI.ImagePasteTest do
     System.put_env("PATH", dir <> ":" <> old)
 
     for name <- ["wl-paste", "xclip"] do
-      path = Path.join(dir, name)
-      File.write!(path, "#!/bin/sh\nexit 1\n")
+      path = LemieuxTest.Paths.file!(dir, name, "#!/bin/sh\nexit 1\n")
       File.chmod!(path, 0o700)
     end
 

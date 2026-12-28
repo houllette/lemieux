@@ -11,7 +11,6 @@ import contextlib
 import datetime
 import fcntl
 import hashlib
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -37,6 +36,11 @@ REPO = "houllette/lemieux"
 ROOT = Path(__file__).resolve().parents[1]
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 TARGETS = release_checksums.TARGETS
+CANDIDATE_FILES = frozenset({
+    *(f"lmx_{target}.tar.gz" for target in TARGETS),
+    *(f"upgrade-report-{target}.json" for target in TARGETS),
+    "LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs", "update.json",
+})
 SIGNED = {"SHA256SUMS.sig", "update.json.sig"}
 HEX_AUTH_PROMPT = re.compile(rb"(?:^|\n)(?:Enter OTP code|Local password):[ \t]*")
 KEY_CHECK = """
@@ -392,7 +396,7 @@ class Release:
             self.mix("lmx.upgrade.check", "--latest", latest["tag_name"][1:] if latest else "none", host=True)
         for workflow in ("ci.yml", "public-readiness.yml"):
             self.await_run(workflow, "push", sha, "main")
-        return tags, latest
+        return tags
 
     def tag_release(self, tags):
         sha = self.state["source_sha"]
@@ -445,10 +449,7 @@ class Release:
 
     def validate_candidate(self, candidate):
         checksums = verify_inventory(candidate)
-        required = {*(f"lmx_{target}.tar.gz" for target in TARGETS),
-                    *(f"upgrade-report-{target}.json" for target in TARGETS),
-                    "LICENSE", "NOTICE", "release-notes.md", "install.py", "install.sh", "upgrade-plan.exs", "update.json"}
-        require(set(checksums) == required, "Incomplete or unexpected candidate inventory")
+        require(set(checksums) == CANDIDATE_FILES, "Incomplete or unexpected candidate inventory")
         source_files = {"LICENSE": "LICENSE", "NOTICE": "NOTICE", "release-notes.md": ".github/release-notes.md",
                         "install.py": "scripts/install.py", "install.sh": "scripts/install.sh",
                         "upgrade-plan.exs": f"dist/lmx/upgrades/{self.version}.exs"}
@@ -630,7 +631,7 @@ class Release:
         raise ReleaseError("Hex package/docs not yet confirmed; rerun to reconcile")
 
     def execute(self):
-        tags, latest = self.prepare()
+        tags = self.prepare()
         run = self.tag_release(tags)
         qualified = (self.state.get("qualified_run_id"), self.state.get("qualified_run_attempt"))
         if qualified != (run["id"], run["run_attempt"]):

@@ -51,8 +51,7 @@ defmodule Lemieux.Eval.Sandbox do
   alias Lemieux.Supervisor, as: Sup
 
   # Long enough for a compile or a test run to finish, short enough that a
-  # session does not appear to have hung. `Lemieux.Tools.Eval` documents why
-  # this is not the model's to choose.
+  # session does not appear to have hung.
   @timeout :timer.minutes(2)
 
   # 256MB on a 64-bit VM, matching the order of what beamcore allows an
@@ -279,9 +278,7 @@ defmodule Lemieux.Eval.Sandbox do
 
   @impl GenServer
   def handle_call({:attached, node}, _from, state) do
-    # Monitored, so that an application which is stopped or restarted while
-    # attached takes the session back to its own node rather than leaving it
-    # calling a node that is gone.
+    # Return to the session peer when the attached node disconnects.
     Node.monitor(node, true)
 
     {:reply, {:ok, node}, %{state | attached: node}}
@@ -350,9 +347,6 @@ defmodule Lemieux.Eval.Sandbox do
       {:error, "the evaluation node failed: #{inspect({kind, reason})}"}
   end
 
-  # Two transports for one call, because the two nodes are reached differently
-  # and only one of them is ours: `:peer` speaks over the pipe it was started
-  # with, and somebody else's node is reached over distribution.
   defp route(%{attached: nil} = state, code, opts),
     do: :peer.call(state.peer, Runner, :eval, [code, opts], state.timeout + :timer.seconds(10))
 

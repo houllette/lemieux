@@ -7,44 +7,28 @@ defmodule Lemieux.CLI.SessionSummaryTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @usage %{"input_tokens" => 20, "output_tokens" => 5, "cost_usd" => 0.001}
 
   defp start(dir, script, opts \\ []) do
-    runtime = :"summary_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    provider = Scripted.new(script, estimated_cost_usd: 0.001)
+    context = SessionFixtures.runtime(dir)
     {:ok, harness} = Harness.assemble(Harness.new(), [SessionSummary])
-
-    {:ok, session} =
-      Lemieux.start_session(
-        Keyword.merge(
-          [
-            supervisor: runtime,
-            provider: provider,
-            store: JSONL.new(dir),
-            model: "test:model",
-            tools: [],
-            subscriber: self(),
-            hooks: harness.hooks
-          ],
-          opts
-        )
-      )
-
-    {session, provider, runtime}
+    opts = Keyword.merge([tools: [], estimated_cost_usd: 0.001, hooks: harness.hooks], opts)
+    {session, provider} = SessionFixtures.start_session(context, script, opts)
+    {session, provider, context}
   end
 
   defp prompt(session, text) do
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, text)
+    id = SessionFixtures.begin_turn(session, text)
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
   end
 
   test "one bounded request after two exchanges persists the gist without altering conversation",
        %{tmp_dir: dir} do
-    {session, provider, runtime} =
+    {session, provider, context} =
       start(dir, [
         Scripted.complete("Which UI?", usage: @usage),
         Scripted.complete("I will polish the picker.", usage: @usage),
@@ -90,16 +74,8 @@ defmodule Lemieux.CLI.SessionSummaryTest do
            |> Enum.filter(&(&1.type in [:user, :assistant]))
            |> length() == 5
 
-    id = Session.id(session)
-    GenServer.stop(session)
-
-    {:ok, resumed} =
-      Lemieux.resume_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(dir),
-        resume: id
-      )
+    id = SessionFixtures.stop(context, session)
+    {resumed, _provider} = SessionFixtures.resume(context, id, script: [], subscriber: nil)
 
     assert {:ok, %{value: %{"status" => "ready"}}} =
              Session.document(resumed, "lmx.session_summary")
@@ -108,7 +84,7 @@ defmodule Lemieux.CLI.SessionSummaryTest do
   end
 
   test "offline failure keeps the first prompt and does not retry", %{tmp_dir: dir} do
-    {session, provider, _runtime} =
+    {session, provider, _context} =
       start(dir, [
         Scripted.complete("First", usage: @usage),
         Scripted.complete("Second", usage: @usage),
@@ -131,7 +107,7 @@ defmodule Lemieux.CLI.SessionSummaryTest do
   end
 
   test "the extra request respects the parent request ceiling", %{tmp_dir: dir} do
-    {session, provider, _runtime} =
+    {session, provider, _context} =
       start(
         dir,
         [Scripted.complete("First", usage: @usage), Scripted.complete("Second", usage: @usage)],

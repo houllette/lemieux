@@ -10,6 +10,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
   alias Lemieux.Tool
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @task "Normalize archive paths safely"
@@ -54,8 +55,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
     assert {:ok, loaded} =
              AssetSearch.apply([item], base, context, dir, Lemieux.Environment.local())
 
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = SessionFixtures.new_runtime()
     %{harness: loaded, assets: [item], runtime: runtime}
   end
 
@@ -119,15 +119,7 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
 
     harness = SkillInvocation.configure(ctx.harness, ctx.assets, @task)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        subscriber: self()
-      )
+    session = start(ctx, provider, harness, [])
 
     id = Session.id(session)
 
@@ -143,21 +135,11 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
     provider = Scripted.new([Scripted.complete("declined")])
     harness = SkillInvocation.configure(ctx.harness, ctx.assets, @task)
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        max_turns: 1,
-        subscriber: self()
-      )
+    session = start(ctx, provider, harness, max_turns: 1)
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, @task)
-    assert_receive {:lemieux, ^id, {:finished, :max_turns}}
-    assert length(Scripted.requests(provider)) == 1
+    id = SessionFixtures.begin_turn(session, @task)
+
+    SessionFixtures.assert_finished(id, :max_turns, provider, requests: 1)
   end
 
   test "a host denial remains a denial and releases the ordinary catalog without retrying", ctx do
@@ -290,21 +272,25 @@ defmodule Lemieux.CLI.Learning.SkillInvocationTest do
       }
     }
 
-  defp run(ctx, provider, harness, prompt) do
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: ctx.runtime,
-        store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
-        provider: provider,
-        model: "test:skill",
-        harness: harness,
-        cwd: ctx.tmp_dir,
-        max_requests: 6,
-        subscriber: self()
-      )
+  defp start(ctx, provider, harness, opts) do
+    defaults = [
+      supervisor: ctx.runtime,
+      store: JSONL.new(Path.join(ctx.tmp_dir, "sessions")),
+      provider: provider,
+      model: "test:skill",
+      harness: harness,
+      subscriber: self()
+    ]
 
-    id = Session.id(session)
-    :ok = Session.prompt(session, prompt)
+    {:ok, session} = Lemieux.start_session(defaults ++ opts)
+    session
+  end
+
+  defp run(ctx, provider, harness, prompt) do
+    session = start(ctx, provider, harness, cwd: ctx.tmp_dir, max_requests: 6)
+
+    id = SessionFixtures.begin_turn(session, prompt)
+
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     Scripted.requests(provider)
   end

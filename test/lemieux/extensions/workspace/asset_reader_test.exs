@@ -1,6 +1,8 @@
 defmodule Lemieux.Extensions.Workspace.AssetReaderTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Environment
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.AssetReader
@@ -79,12 +81,6 @@ defmodule Lemieux.Extensions.Workspace.AssetReaderTest do
     }
   end
 
-  defp write(root, path, contents) do
-    target = Path.join(root, path)
-    File.mkdir_p!(Path.dirname(target))
-    File.write!(target, contents)
-  end
-
   test "rendering, substitutions and listings use the chosen reader namespace", ctx do
     assert {:ok, body} = Skill.render(ctx.skill, "task", reader: ctx.reader)
     assert body =~ "remote body task"
@@ -137,8 +133,7 @@ defmodule Lemieux.Extensions.Workspace.AssetReaderTest do
 
   test "a separately approved external root grants asset access without widening file tools",
        ctx do
-    worktree = Path.join(ctx.remote, "work")
-    File.mkdir_p!(worktree)
+    worktree = LemieuxTest.Paths.directory!(ctx.remote, "work")
 
     assert {:error, :outside_worktree} =
              Environment.read_file(
@@ -183,8 +178,7 @@ defmodule Lemieux.Extensions.Workspace.AssetReaderTest do
     skill = %{ctx.skill | within: scope}
     assert {:ok, body} = Skill.render(skill, "", reader: ctx.reader)
     assert body =~ "remote body"
-    outside = Path.join(Path.dirname(ctx.remote), "outside.md")
-    File.write!(outside, "SECRET")
+    outside = LemieuxTest.Paths.file!(Path.dirname(ctx.remote), "outside.md", "SECRET")
     File.rm!(Path.join(ctx.remote, "kit/SKILL.md"))
     File.ln_s!(outside, Path.join(ctx.remote, "kit/SKILL.md"))
     assert {:error, _reason} = Skill.render(skill, "", reader: ctx.reader)

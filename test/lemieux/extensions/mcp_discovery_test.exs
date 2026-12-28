@@ -15,8 +15,6 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
   test "discovery exposes selected schemas and executes with the real remote identity", %{
     tmp_dir: dir
   } do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     parent = self()
 
     audit = fn call, ctx ->
@@ -39,27 +37,10 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
         Scripted.complete("done")
       ])
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        model: "test:mcp",
-        harness: harness,
-        subscriber: self(),
-        store: JSONL.new(dir),
-        mcp_servers: [
-          %{
-            "name" => "fixture",
-            "transport" => "stdio",
-            "command" => "python3",
-            "args" => [@fixture, "modern"]
-          }
-        ]
-      )
+    session = session_with(harness, provider, dir, runtime())
 
     :ok = Session.prompt(session, "go")
-    id = Session.id(session)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+    LemieuxTest.SessionFixtures.await_stop(session)
     [first, _, _, selected, final] = Scripted.requests(provider)
     assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover"]
     assert Enum.map(selected.tools, &Tool.name/1) == ["mcp_discover", "fixture__echo"]
@@ -166,10 +147,8 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       refute_receive {:suggest, _, _}, 50
     end
 
-    test "automatic suggestions follow fresh goals but cannot undo a manual clear", %{
-      tmp_dir: dir
-    } do
-      provider = Scripted.new(List.duplicate(Scripted.complete("OK"), 4))
+    defp automatic(dir, count) do
+      provider = Scripted.new(List.duplicate(Scripted.complete("OK"), count))
 
       recipe =
         Extensions.coding("test:mcp", provider,
@@ -180,15 +159,22 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       {:ok, harness} = Harness.assemble(%Harness{tools: []}, Keyword.values(recipe))
       session = session_with(harness, provider, dir, runtime())
       [tool] = harness.tools
+      {session, provider, tool}
+    end
+
+    test "automatic suggestions follow fresh goals but cannot undo a manual clear", %{
+      tmp_dir: dir
+    } do
+      {session, provider, tool} = automatic(dir, 4)
 
       for goal <- ["Echo this text", "Explain the parser", "Echo this text"] do
-        assert {:ok, _} = Session.await(session, goal)
+        assert {:ok, %{stop_reason: :stop}} = Session.await(session, goal)
       end
 
       assert {:ok, _} =
                MCPDiscovery.run(tool, %{"action" => "enable", "names" => []}, %{session: session})
 
-      assert {:ok, _} = Session.await(session, "Echo this text")
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "Echo this text")
 
       assert [true, false, true, false] ==
                Enum.map(Scripted.requests(provider), fn request ->
@@ -199,29 +185,24 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
     test "expiry, changed descriptors and a new binding cannot renew an old suggestion", %{
       tmp_dir: dir
     } do
-      provider = Scripted.new(List.duplicate(Scripted.complete("OK"), 3))
-
-      recipe =
-        Extensions.coding("test:mcp", provider,
-          delegate: false,
-          mcp_discovery: [threshold_bytes: 1]
-        )
-
-      {:ok, harness} = Harness.assemble(%Harness{tools: []}, Keyword.values(recipe))
-      session = session_with(harness, provider, dir, runtime())
-      [tool] = harness.tools
+      {session, provider, tool} = automatic(dir, 3)
+      echo = Enum.find(Session.catalog(session), &(Tool.name(&1) == "fixture__echo"))
 
       old = %{
         "suggested_for" => "old",
         "binding" => tool.binding,
         "expires_at" => System.system_time(:millisecond) + 60_000,
-        "selected" => %{"fixture__echo" => "different-digest"}
+        "selected" => %{"fixture__echo" => Tool.descriptor(echo).digest}
       }
 
-      for value <- [old, %{old | "binding" => "old-binding"}, %{old | "expires_at" => 0}] do
+      for value <- [
+            put_in(old, ["selected", "fixture__echo"], "different-digest"),
+            %{old | "binding" => "old-binding"},
+            %{old | "expires_at" => 0}
+          ] do
         {:ok, doc} = Session.document(session, "lemieux.mcp.selection")
         {:ok, _} = Session.put_document(session, "lemieux.mcp.selection", doc.revision, value)
-        assert {:ok, _} = Session.await(session, "Echo this text")
+        assert {:ok, %{stop_reason: :stop}} = Session.await(session, "Echo this text")
         assert {:ok, %{value: ^value}} = Session.document(session, "lemieux.mcp.selection")
       end
 
@@ -242,7 +223,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
         harness = MCPDiscovery.apply(%Harness{tools: []}, selector: fn _, _, _ -> names end)
         provider = Scripted.new([Scripted.complete("done")])
         session = session_with(harness, provider, dir, runtime)
-        assert {:ok, _} = Session.await(session, "go")
+        assert {:ok, %{stop_reason: :stop}} = Session.await(session, "go")
         [first] = Scripted.requests(provider)
         assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover"]
         assert {:ok, %{revision: 0}} = Session.document(session, "lemieux.mcp.selection")
@@ -250,16 +231,19 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
     end
 
     test "auto below the threshold does not consult a selector", %{tmp_dir: dir} do
+      owner = self()
+
       harness =
         MCPDiscovery.apply(%Harness{tools: []},
           mode: :auto,
           threshold_bytes: 100_000,
-          selector: fn _, _, _ -> flunk("small catalog") end
+          selector: fn _, _, _ -> send(owner, :consulted) end
         )
 
       provider = Scripted.new([Scripted.complete("done")])
       session = session_with(harness, provider, dir, runtime())
       assert {:ok, %{stop_reason: :stop}} = Session.await(session, "go")
+      refute_received :consulted
       [first] = Scripted.requests(provider)
       assert "fixture__echo" in Enum.map(first.tools, &Tool.name/1)
 
@@ -278,13 +262,13 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
 
       session = session_with(harness, provider, dir, runtime())
       :ok = Session.prompt(session, "go")
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
+      LemieuxTest.SessionFixtures.await_stop(session)
 
       [first, final] = Scripted.requests(provider)
       names = Enum.map(first.tools, &Tool.name/1)
-      assert "fixture__echo" in names
-      refute "mcp_discover" in names
+
+      assert Enum.sort(names) ==
+               ~w(fixture__badly_routed fixture__echo fixture__privileged fixture__routed)
 
       result = Enum.find(final.entries, &(&1.type == :tool_result))
       assert result.payload["output"] =~ "direct"
@@ -302,7 +286,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
         ])
 
       session = session_with(harness, provider, dir, runtime())
-      assert {:ok, _} = Session.await(session, "go")
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "go")
       assert MCPDiscovery.over_threshold?(Session.catalog(session), 350)
       [first, _, final] = Scripted.requests(provider)
       assert Enum.map(first.tools, &Tool.name/1) == ["fixture__echo"]
@@ -322,7 +306,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
         ])
 
       session = session_with(narrowed(mode: :on), provider, dir, runtime())
-      assert {:ok, _} = Session.await(session, "go")
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "go")
       [_, _, final] = Scripted.requests(provider)
       [search, enable] = Enum.filter(final.entries, &(&1.type == :tool_result))
 
@@ -340,19 +324,6 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
       end
 
       MCPDiscovery.apply(%Harness{tools: [], hooks: [prepare_next_turn: narrow]}, opts)
-    end
-
-    test "above the threshold hides schemas behind discovery", %{tmp_dir: dir} do
-      harness = MCPDiscovery.apply(%Harness{tools: []}, mode: :auto, threshold_bytes: 10)
-      provider = Scripted.new([Scripted.complete("done")])
-
-      session = session_with(harness, provider, dir, runtime())
-      :ok = Session.prompt(session, "go")
-      id = Session.id(session)
-      assert_receive {:lemieux, ^id, {:finished, :stop}}, 5_000
-
-      [first] = Scripted.requests(provider)
-      assert Enum.map(first.tools, &Tool.name/1) == ["mcp_discover"]
     end
 
     test "off adds nothing, and a context window sets the threshold" do
@@ -389,15 +360,7 @@ defmodule Lemieux.Extensions.MCPDiscoveryTest do
     session
   end
 
-  defp runtime do
-    runtime = Module.concat(__MODULE__, "Auto#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    runtime
-  end
+  defp runtime, do: LemieuxTest.SessionFixtures.new_runtime()
 
-  defp call(name, args),
-    do: [
-      {:tool_call, %{id: Lemieux.ID.generate(), name: name, arguments: args}},
-      {:done, :tool_calls}
-    ]
+  defp call(name, args), do: Scripted.tool_call(Lemieux.ID.generate(), name, args)
 end

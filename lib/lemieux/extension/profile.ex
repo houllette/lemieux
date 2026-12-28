@@ -80,8 +80,7 @@ defmodule Lemieux.Extension.Profile do
   }
   @host_tools ~w(extension_workflow)
   @options ~w(system max_turns max_tokens max_cost_usd reasoning_effort temperature)
-  # Dropped before the closed-set comparison and validated on their own: an
-  # absent optional key keeps an existing profile valid byte for byte.
+  # Validate these separately from the exact set of required keys.
   @optional_options ~w(tool_descriptions)
 
   @doc "The closed portable tool vocabulary; hosts may supply other tools separately."
@@ -92,13 +91,15 @@ defmodule Lemieux.Extension.Profile do
   @spec quota(profile :: map(), maximum_requests :: pos_integer()) :: map()
   def quota(profile, maximum_requests)
       when is_integer(maximum_requests) and maximum_requests > 0 do
-    update_in(profile, ["options"], fn options ->
-      Map.merge(options, %{
-        "usage_mode" => "quota",
-        "max_requests" => maximum_requests,
-        "max_cost_usd" => nil
-      })
-    end)
+    update_in(profile, ["options"], &quota_options(&1, maximum_requests))
+  end
+
+  defp quota_options(options, maximum_requests) do
+    Map.merge(options, %{
+      "usage_mode" => "quota",
+      "max_requests" => maximum_requests,
+      "max_cost_usd" => nil
+    })
   end
 
   @doc "Reads and validates a profile without constructing a provider."
@@ -175,12 +176,16 @@ defmodule Lemieux.Extension.Profile do
     |> Harness.append_host_tools(host_tools(state))
     |> Harness.update_harness_context(fn context ->
       extensions = Map.get(context, "extensions", %{})
-      Map.put(context, "extensions", Map.put(extensions, "session_profile", provenance(state)))
+      Map.put(context, "extensions", Map.put(extensions, "session_profile", describe(state)))
     end)
   end
 
   @impl Lemieux.Extension
-  def describe(state), do: provenance(state)
+  def describe(%{profile: profile, name: name}) do
+    kind = if "extension_workflow" in profile["tools"], do: "builder", else: "session_extension"
+    record = %{"profile_sha256" => Contract.digest(profile), "kind" => kind}
+    if is_binary(name), do: Map.put(record, "name", name), else: record
+  end
 
   @doc """
   The model the profile names. Host authority, so `apply/2` leaves it off the
@@ -217,12 +222,6 @@ defmodule Lemieux.Extension.Profile do
 
   defp host_tools(%{profile: profile, provider: provider}) do
     if "extension_workflow" in profile["tools"], do: [Workflow.new(provider)], else: []
-  end
-
-  defp provenance(%{profile: profile, name: name}) do
-    kind = if "extension_workflow" in profile["tools"], do: "builder", else: "session_extension"
-    record = %{"profile_sha256" => Contract.digest(profile), "kind" => kind}
-    if is_binary(name), do: Map.put(record, "name", name), else: record
   end
 
   @doc """
@@ -294,8 +293,6 @@ defmodule Lemieux.Extension.Profile do
   defp usage_mode(%{"usage_mode" => "quota"}), do: "quota"
   defp usage_mode(_options), do: "metered"
 
-  # One clause per (current, target) budget shape; the changes list names
-  # exactly what moved so the confirmation record can say so.
   defp rebudget("quota", "metered", options, opts) do
     {options
      |> Map.drop(["usage_mode", "max_requests"])
@@ -303,11 +300,7 @@ defmodule Lemieux.Extension.Profile do
   end
 
   defp rebudget("metered", "quota", options, opts) do
-    {Map.merge(options, %{
-       "usage_mode" => "quota",
-       "max_requests" => Keyword.get(opts, :max_requests, 24),
-       "max_cost_usd" => nil
-     }), ["metered_to_quota"]}
+    {quota_options(options, Keyword.get(opts, :max_requests, 24)), ["metered_to_quota"]}
   end
 
   defp rebudget("metered", "metered", options, opts),
@@ -327,8 +320,6 @@ defmodule Lemieux.Extension.Profile do
       else: {:error, :profile_effort_not_supported}
   end
 
-  # Names in JSON select trusted, already compiled code. Never resolve module
-  # names or load source from a profile; an unknown name remains an error.
   defp registry(opts), do: validate_registry(Keyword.get(opts, :tool_registry, []))
 
   defp validate_registry(tools) when is_list(tools) do
@@ -352,8 +343,6 @@ defmodule Lemieux.Extension.Profile do
       valid_tool_descriptions?(options, tools) and valid_options?(options)
   end
 
-  # Budget keys are checked by `valid_budget?/1` and descriptions by
-  # `valid_tool_descriptions?/2`; everything left must be a known option.
   defp valid_options?(options) do
     options
     |> Map.drop(~w(usage_mode max_requests max_cost_usd) ++ @optional_options)
@@ -419,5 +408,4 @@ defmodule Lemieux.Extension.Profile do
 
   defp option?({"max_cost_usd", value}), do: is_number(value) and value > 0
   defp option?({"temperature", value}), do: is_number(value) and value >= 0 and value <= 2
-  defp option?(_entry), do: false
 end

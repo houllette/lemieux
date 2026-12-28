@@ -9,11 +9,11 @@ defmodule Lemieux.TUI.StartupTest do
   alias ExRatatui.Widgets.Clear
   alias ExRatatui.Widgets.Paragraph
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI
   alias Lemieux.TUI.Notices
   alias Lemieux.TUITest.HostStatus
   alias Lemieux.TUITest.ReadCard
+  alias LemieuxTest.SessionFixtures
 
   @frame %Frame{width: 80, height: 24}
 
@@ -211,7 +211,15 @@ defmodule Lemieux.TUI.StartupTest do
       assert failed.terminal.cursor_blink.tick == nil
       assert failed.overlay == nil
       assert screen(failed) =~ "could not start session: provider unavailable"
+
+      submit(app, "still here")
+      refused = :sys.get_state(app).user_state
+      assert refused.session == nil
+      assert refused.history.queued == []
+      assert ExRatatui.textarea_get_value(refused.input) == "still here"
+      assert refused.terminal.feedback.text =~ "no session"
       assert Process.alive?(app)
+      GenServer.stop(app)
     end
 
     test "a two-argument starter, the kind lmx passes, starts the first session without overrides" do
@@ -262,16 +270,8 @@ defmodule Lemieux.TUI.StartupTest do
   end
 
   describe "under the real runtime" do
-    setup do
-      tmp = System.tmp_dir!() |> Path.join("lmx-tui-live-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(tmp)
-      on_exit(fn -> File.rm_rf(tmp) end)
-
-      runtime = :"lemieux_tui_live_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-
-      %{runtime: runtime, tmp: tmp}
-    end
+    @describetag :tmp_dir
+    setup {SessionFixtures, :runtime}
 
     test "enables local mouse capture for modified link clicks" do
       handler = {__MODULE__, self(), make_ref()}
@@ -289,7 +289,7 @@ defmodule Lemieux.TUI.StartupTest do
       {:ok, app} =
         TUI.start_link(test_mode: {80, 24}, name: nil, id: "copyable", model: "test:model")
 
-      assert_receive {:local_connect, %{mod: TUI, transport: :local, mouse_capture: true}}
+      assert_receive {:local_connect, ^app, %{mod: TUI, transport: :local, mouse_capture: true}}
 
       GenServer.stop(app)
     end
@@ -339,37 +339,19 @@ defmodule Lemieux.TUI.StartupTest do
       end
 
       script = [
-        [
-          {:tool_call, %{id: "t1", name: "elsewhere", arguments: %{"what" => "it"}}},
-          {:done, :tool_calls}
-        ],
-        [
-          {:text_delta,
-           "# Done\n\n> quietly\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```elixir\n:ok\n```\n"},
-          {:done, :stop}
-        ]
+        Scripted.tool_call("t1", "elsewhere", %{"what" => "it"}),
+        Scripted.complete(
+          "# Done\n\n> quietly\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```elixir\n:ok\n```\n"
+        )
       ]
 
-      start = fn ->
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new(script),
-          store: JSONL.new(context.tmp),
-          model: "test:model",
-          tools: [Elsewhere],
-          subscriber: self()
-        )
-      end
+      start = starter(context, script, tools: [Elsewhere])
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
           {:ok, app} = TUI.start_link(test_mode: {80, 24}, name: nil, start: start)
 
-          for character <- String.graphemes("go") do
-            ExRatatui.Runtime.inject_event(app, key(character))
-          end
-
-          ExRatatui.Runtime.inject_event(app, key("enter"))
+          submit(app, "go")
 
           assert :ok =
                    LemieuxTest.Sync.state(app, fn state ->
@@ -382,25 +364,22 @@ defmodule Lemieux.TUI.StartupTest do
 
           # A few more frames in every palette, since each one is painted.
           for name <- ["light", "mono", "dark"] do
-            for character <- String.graphemes("/theme " <> name) do
-              ExRatatui.Runtime.inject_event(app, key(character))
-            end
+            before = ExRatatui.Runtime.snapshot(app).render_count
+            submit(app, "/theme " <> name)
+            ExRatatui.Runtime.inject_event(app, key("enter"))
 
-            ExRatatui.Runtime.inject_event(app, key("enter"))
-            ExRatatui.Runtime.inject_event(app, key("enter"))
+            assert :ok =
+                     LemieuxTest.Sync.state(app, fn state ->
+                       state.user_state.appearance.theme.name == name and
+                         state.render_count > before
+                     end)
           end
-
-          assert :ok =
-                   LemieuxTest.Sync.state(app, fn state ->
-                     state.user_state.appearance.theme != nil and
-                       state.user_state.appearance.theme.name == "dark"
-                   end)
 
           assert ExRatatui.Runtime.snapshot(app).render_count > 3
           GenServer.stop(app)
         end)
 
-      refute log =~ "render error", log
+      refute log =~ ~r/(?:render|draw) error/, log
     end
 
     test "mounts, takes typed keys, and prompts the session with them", context do
@@ -413,23 +392,11 @@ defmodule Lemieux.TUI.StartupTest do
         end
       ]
 
-      start = fn ->
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new(script),
-          store: JSONL.new(context.tmp),
-          model: "test:model",
-          subscriber: self()
-        )
-      end
+      start = starter(context, script)
 
       {:ok, app} = TUI.start_link(test_mode: {80, 24}, name: nil, start: start)
 
-      for character <- String.graphemes("say hi") do
-        ExRatatui.Runtime.inject_event(app, key(character))
-      end
-
-      ExRatatui.Runtime.inject_event(app, key("enter"))
+      submit(app, "say hi")
 
       # It reached the session, through the app's own `perform/2`.
       assert_receive {:asked, request}
@@ -468,23 +435,11 @@ defmodule Lemieux.TUI.StartupTest do
     end
 
     test "switches models from inside the running TUI", context do
-      start = fn ->
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([]),
-          store: JSONL.new(context.tmp),
-          model: "test:first",
-          subscriber: self()
-        )
-      end
+      start = starter(context, [], model: "test:first")
 
       {:ok, app} = TUI.start_link(test_mode: {80, 24}, name: nil, start: start)
 
-      for character <- String.graphemes("/model second") do
-        ExRatatui.Runtime.inject_event(app, key(character))
-      end
-
-      ExRatatui.Runtime.inject_event(app, key("enter"))
+      submit(app, "/model second")
 
       assert :ok =
                LemieuxTest.Sync.state(app, fn state ->
@@ -501,15 +456,7 @@ defmodule Lemieux.TUI.StartupTest do
     # `wrap` takes a boolean, and `%{trim: false}` had been read off another
     # library's API.
     test "draws without the renderer rejecting a widget", context do
-      start = fn ->
-        Lemieux.start_session(
-          supervisor: context.runtime,
-          provider: Scripted.new([[{:text_delta, "hi"}, {:done, :stop}]]),
-          store: JSONL.new(context.tmp),
-          model: "test:model",
-          subscriber: self()
-        )
-      end
+      start = starter(context, [Scripted.complete("hi")])
 
       logged =
         ExUnit.CaptureLog.capture_log(fn ->
@@ -524,13 +471,30 @@ defmodule Lemieux.TUI.StartupTest do
           GenServer.stop(app)
         end)
 
-      refute logged =~ "draw error"
+      refute logged =~ ~r/(?:render|draw) error/, logged
     end
   end
 
+  defp starter(context, script, opts \\ []) do
+    fn ->
+      {session, _provider} = SessionFixtures.start_session(context, script, opts)
+      {:ok, session}
+    end
+  end
+
+  defp submit(app, text) do
+    Enum.each(String.graphemes(text) ++ ["enter"], &ExRatatui.Runtime.inject_event(app, key(&1)))
+  end
+
   @doc false
+  @spec forward_connect_event(
+          event :: list(),
+          measurements :: map(),
+          metadata :: map(),
+          owner :: pid()
+        ) :: tuple()
   def forward_connect_event(_event, _measurements, metadata, owner) do
-    send(owner, {:local_connect, metadata})
+    send(owner, {:local_connect, self(), metadata})
   end
 
   # A full-screen application covers standard error, so anything a host wrote

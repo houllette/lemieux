@@ -20,8 +20,6 @@ defmodule Mix.Tasks.Lemieux.Writers.Compare do
     unless rest == [] and invalid == [] and is_binary(options[:output]),
       do: Mix.raise("usage: mix lemieux.writers.compare --output NEW_DIRECTORY")
 
-    Mix.Task.run("app.start")
-
     case Fixture.run(Path.expand(options[:output])) do
       {:ok, receipt} -> Mix.shell().info(JSON.encode!(receipt))
       {:error, reason} -> Mix.raise("writer comparison failed: #{inspect(reason)}")

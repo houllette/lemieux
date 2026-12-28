@@ -1,40 +1,23 @@
 defmodule Lemieux.Checkpoint.GitTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
+
   alias Lemieux.Checkpoint.Git
 
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
+    work = LemieuxTest.Paths.directory!(tmp_dir, "work")
     git(work, ["init", "-q"])
     %{work: work}
   end
 
-  defp git(work, args) do
-    {output, 0} =
-      System.cmd(
-        "git",
-        [
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@example.com",
-          "-c",
-          "commit.gpgsign=false" | args
-        ],
-        cd: work,
-        stderr_to_stdout: true
-      )
-
-    output
-  end
-
-  defp put(work, name, contents) do
-    path = Path.join(work, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
+  defp commit_tree(work) do
+    git(work, ["add", "-A"])
+    git(work, ["commit", "-qm", "init"])
+    work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
   end
 
   # Git can use whole-second mtimes without ctime. Pin the cached stat
@@ -44,12 +27,9 @@ defmodule Lemieux.Checkpoint.GitTest do
   defp commit_then_rewrite(work, index_time) do
     git(work, ["config", "core.trustctime", "false"])
     git(work, ["config", "core.checkStat", "minimal"])
-    path = Path.join(work, "config.exs")
-    File.write!(path, "port: 4000\n")
+    path = LemieuxTest.Paths.file!(work, "config.exs", "port: 4000\n")
     File.touch!(path, @file_time)
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
 
     File.write!(path, "port: 4001\n")
     File.touch!(path, @file_time)
@@ -77,13 +57,10 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "restore refuses a path the tree does not have, and writes one it has", %{work: work} do
-    put(work, "a.txt", "a\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
-    put(work, "a.txt", "changed\n")
+    write(work, "a.txt", "a\n")
+    tree = commit_tree(work)
+    write(work, "a.txt", "changed\n")
 
-    # A path the tree does not have cannot come out as the tree has it.
     assert {:ok, %{"missing.txt" => reason}} = Git.restore(work, tree, ["missing.txt"])
     assert reason =~ "git restore failed"
     assert Git.restore(work, tree, ["a.txt"]) == {:ok, %{}}
@@ -91,13 +68,11 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "a path is a name, never a pattern", %{work: work} do
-    put(work, "a[1].txt", "bracketed\n")
-    put(work, "a1.txt", "plain\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
-    put(work, "a[1].txt", "changed\n")
-    put(work, "a1.txt", "the person's edit\n")
+    write(work, "a[1].txt", "bracketed\n")
+    write(work, "a1.txt", "plain\n")
+    tree = commit_tree(work)
+    write(work, "a[1].txt", "changed\n")
+    write(work, "a1.txt", "the person's edit\n")
 
     assert Git.restore(work, tree, ["a[1].txt"]) == {:ok, %{}}
     assert File.read!(Path.join(work, "a[1].txt")) == "bracketed\n"
@@ -105,15 +80,13 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "a file named check-ignore does not turn patterns back on for its batch", %{work: work} do
-    put(work, "check-ignore", "named after a git command\n")
-    put(work, "a[1].txt", "bracketed\n")
-    put(work, "a1.txt", "plain\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
-    put(work, "check-ignore", "changed\n")
-    put(work, "a[1].txt", "changed\n")
-    put(work, "a1.txt", "the person's edit\n")
+    write(work, "check-ignore", "named after a git command\n")
+    write(work, "a[1].txt", "bracketed\n")
+    write(work, "a1.txt", "plain\n")
+    tree = commit_tree(work)
+    write(work, "check-ignore", "changed\n")
+    write(work, "a[1].txt", "changed\n")
+    write(work, "a1.txt", "the person's edit\n")
 
     assert Git.restore(work, tree, ["check-ignore", "a[1].txt"]) == {:ok, %{}}
     assert File.read!(Path.join(work, "a1.txt")) == "the person's edit\n"
@@ -123,11 +96,9 @@ defmodule Lemieux.Checkpoint.GitTest do
   # path "git restore failed", the ones an earlier batch wrote included.
   test "a batch that fails is reported for its paths alone", %{work: work} do
     names = for n <- 1..100, do: "f#{String.pad_leading("#{n}", 3, "0")}.txt"
-    Enum.each(names, &put(work, &1, "v0\n"))
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
-    Enum.each(names, &put(work, &1, "changed\n"))
+    Enum.each(names, &write(work, &1, "v0\n"))
+    tree = commit_tree(work)
+    Enum.each(names, &write(work, &1, "changed\n"))
 
     assert {:ok, unwritten} = Git.restore(work, tree, names ++ ["missing.txt"])
     assert Map.keys(unwritten) == ["missing.txt"]
@@ -137,11 +108,11 @@ defmodule Lemieux.Checkpoint.GitTest do
   test "a snapshot names the directories git does not track, empty ones included", %{
     work: work
   } do
-    put(work, "tracked.txt", "t\n")
+    write(work, "tracked.txt", "t\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     File.mkdir_p!(Path.join(work, "uploads"))
-    put(work, "newdir/sub/b.txt", "b\n")
+    write(work, "newdir/sub/b.txt", "b\n")
 
     assert {:ok, snapshot} = Git.snapshot(work)
     assert Enum.sort(snapshot.dirs) == ["newdir/", "uploads/"]
@@ -154,11 +125,9 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "a symbolic link is hashed as git stores it, not through its target", %{work: work} do
-    put(work, "target.txt", "target\n")
+    write(work, "target.txt", "target\n")
     File.ln_s!("target.txt", Path.join(work, "link"))
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    tree = commit_tree(work)
 
     assert {:ok, stored} = Git.blobs(work, tree, ["link", "target.txt"])
     assert {:ok, now} = Git.worktree_blobs(work, ["link", "target.txt", "absent"])
@@ -169,11 +138,11 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "a snapshot adds untracked links and notes what it leaves out", %{work: work} do
-    put(work, ".gitignore", ".env\n_build/\n")
-    put(work, "small.txt", "small\n")
-    put(work, "big.bin", String.duplicate("b", 50))
-    put(work, ".env", "TOKEN=1\n")
-    put(work, "_build/x", "inside an ignored directory\n")
+    write(work, ".gitignore", ".env\n_build/\n")
+    write(work, "small.txt", "small\n")
+    write(work, "big.bin", String.duplicate("b", 50))
+    write(work, ".env", "TOKEN=1\n")
+    write(work, "_build/x", "inside an ignored directory\n")
     File.ln_s!("small.txt", Path.join(work, "link"))
 
     assert {:ok, snapshot} = Git.snapshot(work, max_untracked_bytes: 20)
@@ -187,7 +156,7 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "untracked files past the limit are noted as left out", %{work: work} do
-    for name <- ~w(a b c), do: put(work, "#{name}.txt", name)
+    for name <- ~w(a b c), do: write(work, "#{name}.txt", name)
 
     assert {:ok, snapshot} = Git.snapshot(work, max_untracked_files: 2)
     assert [%{path: "c.txt", why: :beyond_limit}] = snapshot.unsaved
@@ -196,11 +165,11 @@ defmodule Lemieux.Checkpoint.GitTest do
   # A directory git does not track at all — a dataset — counts after the new
   # files beside tracked ones, whatever their names.
   test "a bulk untracked directory does not push a new file out of the limit", %{work: work} do
-    put(work, "lib/app.ex", "app\n")
+    write(work, "lib/app.ex", "app\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
-    for name <- ~w(a b c), do: put(work, "data/#{name}.csv", name)
-    put(work, "lib/zz_new.ex", "new\n")
+    for name <- ~w(a b c), do: write(work, "data/#{name}.csv", name)
+    write(work, "lib/zz_new.ex", "new\n")
 
     assert {:ok, snapshot} = Git.snapshot(work, max_untracked_files: 2)
     assert {:ok, %{"lib/zz_new.ex" => blob}} = Git.blobs(work, snapshot.tree, ["lib/zz_new.ex"])
@@ -216,7 +185,7 @@ defmodule Lemieux.Checkpoint.GitTest do
     assert {:ok, %{head: %{commit: nil, branch: branch}}} = Git.snapshot(work)
     assert is_binary(branch)
 
-    put(work, "a.txt", "a\n")
+    write(work, "a.txt", "a\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     assert {:ok, first} = Git.snapshot(work)
@@ -233,10 +202,8 @@ defmodule Lemieux.Checkpoint.GitTest do
   end
 
   test "the directories a tree contains", %{work: work} do
-    put(work, "lib/deep/a.ex", "a\n")
-    git(work, ["add", "-A"])
-    git(work, ["commit", "-qm", "init"])
-    tree = work |> git(["rev-parse", "HEAD^{tree}"]) |> String.trim()
+    write(work, "lib/deep/a.ex", "a\n")
+    tree = commit_tree(work)
 
     assert {:ok, directories} = Git.directories(work, tree)
     assert MapSet.equal?(directories, MapSet.new(["lib", "lib/deep"]))

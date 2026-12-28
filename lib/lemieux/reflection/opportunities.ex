@@ -38,12 +38,8 @@ defmodule Lemieux.Reflection.Opportunities do
   @classes ~w(mechanical environmental human_review subjective_judge unknown)
   @types ~w(bug missed_requirement product_requirement style_preference taste unknown)
 
-  # A reasoning model spends its output budget thinking before it writes the JSON
-  # array, and a budget that only fits the reasoning leaves a truncated answer that
-  # parses to zero opportunities — mining that silently finds nothing. Found live:
-  # one model at default effort spent all 4096 of the old default on reasoning and
-  # returned no answer on ten real sessions, which yield real opportunities at 16k.
-  # Generous because the failure is silent.
+  # On ten real sessions one model used the old 4,096-token budget entirely
+  # for reasoning. At 16,000 tokens it could also write the opportunities.
   @default_max_tokens 16_000
 
   @typedoc "One mined opportunity, JSON-shaped."
@@ -201,12 +197,7 @@ defmodule Lemieux.Reflection.Opportunities do
   end
 
   defp append_opportunities(opportunities, provenance, store, model, opts) do
-    Enum.reduce_while(opportunities, {:ok, []}, fn opportunity, {:ok, ids} ->
-      case record_one(opportunity, provenance, store, model, opts) do
-        {:ok, id} -> {:cont, {:ok, ids ++ [id]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    Lemieux.Result.traverse(opportunities, &record_one(&1, provenance, store, model, opts))
   end
 
   defp source_entries(opts) do

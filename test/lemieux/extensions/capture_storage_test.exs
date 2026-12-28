@@ -2,6 +2,7 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
   use ExUnit.Case, async: true
   alias Lemieux.Contract
   alias Lemieux.Extensions.Capture.Storage
+  alias LemieuxTest.Paths
   @moduletag :tmp_dir
 
   test "unpublished capture files cannot poison history, but malformed committed records refuse",
@@ -10,8 +11,7 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     directory = Storage.directory(root, scope)
     File.mkdir_p!(directory)
     name = "capture_" <> String.duplicate("a", 64) <> ".json"
-    partial = Path.join(directory, name <> ".partial-1")
-    File.write!(partial, "{")
+    partial = Paths.file!(directory, name <> ".partial-1", "{")
     assert {:ok, []} = Storage.history(root, scope)
     assert File.read!(partial) == "{"
     File.write!(Path.join(directory, name), "{")
@@ -25,12 +25,34 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     directory = Storage.directory(root, scope)
     File.mkdir_p!(directory)
     name = "input_" <> String.duplicate("b", 64) <> ".json"
-    partial = Path.join(directory, name <> ".partial-2")
-    File.write!(partial, "{")
+    partial = Paths.file!(directory, name <> ".partial-2", "{")
     assert :ok = Storage.prune_inputs(root, scope, 30, 10)
     assert File.read!(partial) == "{"
     File.write!(Path.join(directory, name), "{")
     assert {:error, :invalid_capture_checkpoint} = Storage.prune_inputs(root, scope, 30, 10)
+  end
+
+  test "new captures never replace conflicting bytes, but forgetting renews the cutoff", %{
+    tmp_dir: root
+  } do
+    scope = Storage.scope(root)
+    dir = Storage.directory(root, scope)
+    name = "capture_" <> String.duplicate("c", 64) <> ".json"
+    value = %{"message" => "first"}
+
+    assert :ok = Storage.write(root, scope, name, value)
+    assert :ok = Storage.write(root, scope, name, value)
+
+    assert {:error, :capture_conflict} =
+             Storage.write(root, scope, name, %{"message" => "second"})
+
+    assert File.read!(Path.join(dir, name)) == JSON.encode!(value)
+    assert [] == Path.wildcard(Path.join(dir, "*.partial-*"))
+
+    Paths.file!(dir, "forgotten.json", "obsolete")
+    assert :ok = Storage.forget(root, scope)
+    assert {:ok, false} = Storage.current?(root, scope, ~U[2000-01-01 00:00:00Z])
+    assert Enum.sort(File.ls!(dir)) == [".gitignore", "forgotten.json"]
   end
 
   test "a killed worker releases its capture lockfile via the claim guardian", %{tmp_dir: root} do
@@ -49,16 +71,7 @@ defmodule Lemieux.Extensions.Capture.StorageTest do
     assert_receive {:locked, ^pid}
     assert {:error, {:locked, _holder}} = Storage.with_lock(root, scope, fn -> :unexpected end)
 
-    assert File.exists?(lock_path)
-    holder = lock_path |> File.read!() |> JSON.decode!()
-    guard = holder["process"] |> String.to_charlist() |> :erlang.list_to_pid()
-    assert guard != pid
-    guard_monitor = Process.monitor(guard)
-
-    Process.exit(pid, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
-    assert_receive {:DOWN, ^guard_monitor, :process, ^guard, :normal}
-    refute File.exists?(lock_path)
+    LemieuxTest.Sync.assert_lock_released_on_kill(pid, monitor, lock_path)
     assert :acquired = Storage.with_lock(root, scope, fn -> :acquired end)
   end
 end

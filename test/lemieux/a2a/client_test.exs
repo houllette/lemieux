@@ -1,12 +1,11 @@
 defmodule Lemieux.A2A.ClientTest do
   use ExUnit.Case, async: true
   alias Lemieux.A2A
-  alias Lemieux.A2A.{Card, Error, Handler, JSONRPC, Message, REST, Server, SSE}
+  alias Lemieux.A2A.{Card, Error, Handler, JSONRPC, Message, REST, SSE}
   alias Lemieux.A2A.Task, as: A2ATask
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.AskUser
-  alias LemieuxTest.HTTPAgent
+  alias LemieuxTest.{A2AFixture, HTTPAgent}
 
   @moduletag :tmp_dir
   @tenant "red/blue & green"
@@ -14,9 +13,6 @@ defmodule Lemieux.A2A.ClientTest do
   @hook "https://hooks.example.org/client"
 
   setup %{tmp_dir: dir} do
-    runtime = :"a2a_client_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
     question =
       Scripted.tool_call("ask", "ask_user", %{
         "question" => "Where?",
@@ -32,22 +28,13 @@ defmodule Lemieux.A2A.ClientTest do
     end
 
     pid =
-      start_supervised!(
-        {Server,
-         [
-           supervisor: runtime,
-           server_name: nil,
-           provider: provider,
-           cwd: dir,
-           model: "test:model",
-           store: JSONL.new(dir),
-           tools: [AskUser],
-           interfaces: [{:http_json, "https://example.org/base"}],
-           tenant: @tenant,
-           extensions: [%{"uri" => @ext, "required" => true}],
-           extended_card: fn "alice", card -> {:ok, %{card | name: "Private"}} end,
-           push_target: push
-         ]}
+      A2AFixture.mount(dir, provider,
+        tools: [AskUser],
+        interfaces: [{:http_json, "https://example.org/base"}],
+        tenant: @tenant,
+        extensions: [%{"uri" => @ext, "required" => true}],
+        extended_card: fn "alice", card -> {:ok, %{card | name: "Private"}} end,
+        push_target: push
       )
 
     opts = [server: pid, principal: "alice"]
@@ -127,6 +114,8 @@ defmodule Lemieux.A2A.ClientTest do
       assert {:ok, %Card{}} = A2A.extended_card(url, opts)
       assert_received {:request, _, _, %{"a2a-extensions" => "urn:other," <> @ext}, _}
       assert_received {:confirmed, [@ext]}
+      refute_received {:confirmed, _}
+
       assert {:ok, %{state: :input_required}} = A2A.ask(url, "ask", [stream: self()] ++ opts)
       assert_received {:confirmed, [@ext]}
       refute_received {:confirmed, _}
@@ -172,6 +161,9 @@ defmodule Lemieux.A2A.ClientTest do
 
       assert found["id"] == task.id
       refute Map.has_key?(found, "artifacts")
+
+      assert {:ok, %{"tasks" => []}} = A2A.list(url, %{"contextId" => "unrelated"}, opts)
+
       assert {:ok, saved} = A2A.create_push_config(url, task.id, config, opts)
 
       assert_receive {:push,
@@ -187,7 +179,7 @@ defmodule Lemieux.A2A.ClientTest do
       assert {:ok, %{"configs" => [^saved]}} =
                A2A.list_push_configs(url, task.id, %{"pageSize" => 1}, opts)
 
-      assert {:ok, %{}} = A2A.delete_push_config(url, task.id, config["id"], opts)
+      assert A2A.delete_push_config(url, task.id, config["id"], opts) == {:ok, %{}}
       assert {:ok, %{"configs" => []}} = A2A.list_push_configs(url, task.id, %{}, opts)
 
       assert {:ok, %{state: :canceled}} =
@@ -202,6 +194,17 @@ defmodule Lemieux.A2A.ClientTest do
 
       assert completed.state == :completed
       assert A2ATask.text(completed) == "fine"
+
+      assert {:ok, %{"tasks" => [with_artifacts]}} =
+               A2A.list(
+                 url,
+                 %{"contextId" => completed.context_id, "includeArtifacts" => true},
+                 opts
+               )
+
+      assert with_artifacts["id"] == completed.id
+      assert [%{"parts" => [%{"text" => "fine"}]}] = with_artifacts["artifacts"]
+
       assert_receive {:push, %{"task" => %{"status" => %{"state" => "TASK_STATE_COMPLETED"}}}}
       assert_receive {:a2a, _, {:delta, "fine"}}
       assert {:error, %Error{} = error} = A2A.subscribe(url, task.id, opts)
@@ -227,6 +230,7 @@ defmodule Lemieux.A2A.ClientTest do
 
       assert {:ok, %{"role" => "ROLE_AGENT"}} = A2A.ask(url, "go", opts)
       assert_received {:confirmed, ^expected}
+      refute_received {:confirmed, _}
     end
   end
 
@@ -338,7 +342,10 @@ defmodule Lemieux.A2A.ClientTest do
          }}
       end)
 
-    assert {:error, %Error{reason: nil}} = A2A.task(fake, "x", opts)
+    assert {:error, %Error{kind: :http, status: 400, reason: nil} = error} =
+             A2A.task(fake, "x", opts)
+
+    refute inspect(error) =~ "reflected secret"
   end
 
   test "a second stream identity or a frame after a direct reply is rejected" do

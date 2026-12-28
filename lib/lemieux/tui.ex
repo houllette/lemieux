@@ -512,10 +512,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
             modal: modal()
           }
 
-    # `conversation: nil`, filled in by `new/1`, for the reason
-    # `Lemieux.Conversation` gives about its own `:context` field: a struct
-    # literal in a module body is a compile-time dependency, and this build
-    # fails on those.
+    # Keep defaults that depend on other modules at runtime to avoid
+    # compile-time dependencies (see `Lemieux.Conversation`'s `:context`).
+    # `Lemieux.TUI.Setup.new/1` builds the conversation and idle turn.
     #
     # The groups below (`terminal`, `catalog`, `tools`, `history` and the rest)
     # are state that is written together, and new state belongs in the group
@@ -549,11 +548,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 efforts: [],
                 mcp: []
               },
-              # What `/name`, `/color` and `/theme` override, and what `/theme`
-              # picks from. See `t:appearance/0`. The theme and the registry
-              # are `nil` rather than their defaults because a function call in
-              # a struct default is a compile-time call this build fails on;
-              # `Lemieux.TUI.Screen` supplies them.
+              # See `t:appearance/0`. `Lemieux.TUI.Screen` supplies the
+              # fallback theme and registry.
               appearance: %{name: nil, colour: nil, theme: nil, themes: nil},
               skills: [],
               tool_choices: %{
@@ -589,12 +585,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # `lmx feedback` does.
               feedback_opts: [],
               elixir_mode?: false,
-              # `new/1` fills this in, for the same reason `conversation` is
-              # nil here: the empty value is a function call, and a call in a
-              # struct default is a compile-time call this build fails on.
               turn: nil,
-              # The Go Habs Go animation for startup and `/habs`: `nil` when
-              # the screen is the screen, otherwise the frame drawn over it.
+              # A frame of the optional startup animation or a replay of
+              # the default via `/habs`. Otherwise nil.
               overlay: nil,
               clock: nil,
               # Announced calls, the output streaming into them, and the
@@ -610,13 +603,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 pending_steer: nil,
                 systemone: nil
               },
-              # The `@` picker's state in one field, because its parts are read
-              # and written together. `cwd` comes from the session's own
-              # snapshot, so the path Tab leaves on the line is the one the
-              # session will read back; `environment` defaults in
-              # `Lemieux.TUI.Composer`, because a struct default cannot call a
-              # function; `directory` and `entries` cache one listing, because
-              # `render/2` runs at frame rate and must not touch a filesystem.
+              # Tab resolves paths against the session's working directory.
+              # `Lemieux.TUI.Composer` supplies the default environment and
+              # caches one directory listing so frames need no filesystem reads.
               references: %{
                 cwd: nil,
                 home: nil,
@@ -625,19 +614,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 directory: nil,
                 entries: [],
                 refreshed_at: nil,
-                # Every file under the working directory, listed once in a
-                # task for the fuzzy `@` picker; see `Lemieux.TUI.FileIndex`.
+                # Bounded, refreshable fuzzy index. See `Lemieux.TUI.FileIndex`.
                 index: nil,
                 fuzzy: nil,
                 config_path: nil,
                 before_prompt: nil,
                 skill_load: nil
               },
-              # The things a host can replace in what the screen does on its
-              # own account — the status row, what a running turn is called,
-              # the follow-up hint, how each tool's receipt is drawn, which key
-              # does what, and where the panes go — in one field because each
-              # is `nil` when nothing replaced the shipped answer. See
+              # Host settings. `Lemieux.TUI.Setup` also builds the renderer
+              # registry, startup animation and update state. See
               # `Lemieux.TUI.Status`, `Lemieux.TUI.Processing`,
               # `Lemieux.TUI.Followup`, `Lemieux.TUI.Renderer`,
               # `Lemieux.TUI.Keys` and `Lemieux.TUI.Layout`.
@@ -698,6 +683,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 mcp_announced?: false,
                 plan: nil,
                 plan_revision: 0,
+                plan_collapsed?: false,
                 plan_progress: nil,
                 requests: 0,
                 throughput: {0, 0},
@@ -711,10 +697,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
               },
               # The panel holding the keyboard, if any. See `t:modal/0`.
               modal: nil,
-              # What `render/2` last laid out. Paging needs the page height and
-              # the wrap width before the next frame, so they are remembered
-              # rather than guessed — a key pressed before the first paint moves
-              # by the fallback rather than crashing.
+              # Setup seeds dimensions for paging before the first resize.
+              # Screen.panes/1 recomputes the layout from the current size.
               terminal: nil
 
     @doc """
@@ -729,11 +713,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @impl ExRatatui.App
     def mount(opts), do: opts |> Lifecycle.mount() |> ProgramStatus.mounted()
 
-    # Three panes: transcript, status, input. Where each goes is
-    # `Lemieux.TUI.Layout`'s answer, computed once here and threaded to every
-    # widget drawn this frame; between frames the same computation runs from
-    # the size the last resize reported. `Lemieux.TUI.Status` clamps the
-    # status band's height to the frame before the layout is asked for it.
+    # Between frames, use `Lemieux.TUI.Screen.panes/1` for the current layout.
     @impl ExRatatui.App
     def render(state, frame),
       do: Screen.render(state, frame, fn panes -> Composer.autocomplete(state, panes) end)
@@ -741,17 +721,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc """
     The accent colours `/color` offers, as `/color` spells them.
 
-    Public because the completion menu is the only place they are listed, and
-    a menu that could not be asserted on is a list that silently stops
-    matching what the command accepts.
+    Exposed so tests can check that the completion menu offers exactly
+    the names the parser accepts.
     """
     @spec accents() :: [String.t()]
     def accents, do: Appearance.accents()
 
-    # Which module handles an input event. The order is the precedence: an
-    # update being applied swallows everything but a resize, a pending wheel
-    # burst is painted before anything else moves, and a modal — startup, a
-    # question, the MCP manager — claims keys before the input box sees them.
+    # Activation blocks all but resizes. Settle pending scroll before
+    # routing ordinary input, then give modals first claim on keys.
     @impl ExRatatui.App
     def handle_event(event, %{status: %{update: %{phase: phase}}} = state)
         when phase in [:apply, :restarting] and not is_struct(event, ExRatatui.Event.Resize),
@@ -766,8 +743,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
           event
         )
         |> ProgramStatus.transition(state, event)
-
-    defp route_event(event, state)
 
     defp route_event(%ExRatatui.Event.FocusGained{}, state),
       do: {:noreply, Lifecycle.report_resume(state)}
@@ -788,11 +763,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # immediately after inserting its newline.
     defp route_event(%ExRatatui.Event.Key{kind: "release"}, state), do: {:noreply, state}
 
-    # The Go Habs Go banner covers everything, the provider panel and the
-    # notice box included, and once the session is ready it is only playing
-    # out (`Lemieux.TUI.Lifecycle.start_habs/1`). A key ends it first, so the
-    # key is answered on a screen the person can see rather than under one
-    # they cannot. While loading, keys edit the draft behind it as before.
+    # Dismiss a `/habs` replay before dispatch so the response is visible.
+    # During startup the overlay stays while the person types ahead.
     defp route_event(
            %ExRatatui.Event.Key{} = event,
            %__MODULE__{overlay: %{}, resume: %{startup_status: status}} = state
@@ -846,10 +818,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: Composer.key(event, state)
     end
 
-    # Every key is one question to the key map — which action, or `:forward`
-    # — and one clause of `Lemieux.TUI.Composer`'s. What a key *means* lives
-    # in `Lemieux.TUI.Keys`, so that rebinding is data and this function never
-    # has to know which key it was.
     defp route_event(%ExRatatui.Event.Key{code: code} = event, state) when is_binary(code),
       do: Composer.key(event, state)
 
@@ -908,11 +876,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :write_preimage
     ]
 
-    # Every answer shape `Lemieux.Conversation.Dispatch.run/2` work sends back
-    # as a two-tuple. `{:mcp_result, _, _, _}` is the one four-tuple.
+    # Two-tuple replies handled directly by Effects.answer/2.
     @answers [
       :reflection_result,
-      :compaction_result,
       :retry_result,
       :feedback_anchors,
       :feedback_result,
@@ -931,10 +897,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :said
     ]
 
-    # Which module handles a message. As with events, the order is the
-    # precedence: a pending wheel burst is painted before any message is
-    # handled, and the startup task's reply is recognised by its reference
-    # before a later clause could mistake it for another task's.
+    # Settle pending scroll before ordinary messages. Match the startup
+    # task by reference before handling replies from other tasks.
     @impl ExRatatui.App
     def handle_info(message, state) do
       flushed? = not is_nil(state.terminal.scroll_pending)
@@ -945,8 +909,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Hover.transition(hover_event)
       |> ProgramStatus.transition(state, message)
     end
-
-    defp route_info(message, state)
 
     defp route_info({:scroll_flush, token}, state), do: Pointer.scroll_flush(state, token)
 
@@ -1033,7 +995,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # `Lemieux.TUI.Signals`.
     defp route_info({:terminal_signal, signal}, state), do: Lifecycle.signalled(state, signal)
 
-    # The CLI checks Hex after the screen opens; only its result reaches the UI.
     defp route_info({:version_notice, notice}, state) when is_binary(notice),
       do: {:noreply, Notices.say(state, :info, notice)}
 
@@ -1066,11 +1027,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:lemieux, id, event}, %__MODULE__{id: id} = state),
       do: Events.handle(state, event)
 
-    # The answers to work `Lemieux.Conversation.Dispatch` sent off to a task so
-    # it would not block the loop that draws: a compaction, a reflection, a
-    # feedback write. What each answer means — that an accepted retry is a
-    # turn starting, that an MCP change is followed by a fresh listing — is
-    # that module's to say, whichever host receives the answer.
+    # Effects forwards replies to `Lemieux.Conversation.Dispatch`.
+    # Compaction also needs local error cleanup and queue continuation.
     defp route_info({:compaction_result, {:error, _reason}} = message, state) do
       state
       |> Events.remove_compact_row()

@@ -40,11 +40,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     :renderers,
     :commands
   ]
-  # The tools lmx adds to a new catalog. Equipment, applied only when a
-  # catalog is being equipped: a resume keeps the catalog its transcript
-  # recorded, which already has them if the session did — the rule that
-  # stops a session deliberately started with fewer tools from getting them
-  # back by being resumed (`Lemieux.ConfigurationTest`).
+  # Insert lmx equipment after the last selected anchor. Only a new session
+  # gets extra tools. A resume must preserve a deliberately reduced catalog
+  # (Lemieux.ConfigurationTest).
   @equipment_anchors [
     :hooks,
     :config_hooks,
@@ -76,7 +74,6 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     # what the session is, and a resumed session must not inherit somebody
     # else's credential store from a transcript.
     |> Keyword.put_new_lazy(:mcp_auth, fn -> Runtime.auth(options) end)
-    |> Keyword.put(:tools, tools(opts, recorded, resume))
     |> Harness.new()
     |> with_loaded(loaded)
   end
@@ -109,30 +106,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # attribute would make this module recompile whenever the harness changes.
   defp base_fields, do: Harness.session_fields() ++ @host_fields
 
-  # `:tools` is an explicit host override, new session or resume. Otherwise a
-  # resume starts from the names its transcript recorded, so a scout or a
-  # network tool joins *those*; a transcript that recorded none is equipped
-  # like a new session.
-  defp tools(opts, _recorded, nil), do: Keyword.get(opts, :tools)
-
-  defp tools(opts, recorded, _resume) do
-    case Keyword.fetch(opts, :tools) do
-      {:ok, tools} -> tools
-      :error -> recorded |> Map.get("tools") |> restored_tools()
-    end
-  end
-
-  defp restored_tools(nil), do: nil
-  defp restored_tools(names) when is_list(names), do: Enum.map(names, &tool_module/1)
-
-  defp tool_module(module) when is_atom(module), do: module
-  defp tool_module(name) when is_binary(name), do: String.to_existing_atom(name)
-
-  # The mode's extensions, tagged so `Runtime.standard_tools/2` can take the ones that
-  # shape the catalog. See Lemieux.CLI.Runtime for the order. `loaded`
-  # is what `Runtime.loaded/2` read from disk, already a list of specs; it goes after
-  # the shipped list and before the host's, which is the seam where a person
-  # can wrap what `lmx` did and a host can still wrap what the person did.
+  # Runtime.standard_tools/2 uses these tags to select catalog extensions.
+  # In coding_extensions/4, each loaded record supplies its spec after
+  # learning and before checkpoints. Host extensions can wrap them all.
   @doc "Orders the selected extensions for catalog construction and subsequent composition."
   @spec extensions(options :: Options.t(), opts :: keyword(), context :: map(), loaded :: list()) ::
           {:ok, keyword()} | {:error, term()}
@@ -169,18 +145,19 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     with {:ok, memory} <-
            AgentMemory.spec(options, opts, context, restricted?),
          {:ok, web} <- web_spec(options, context, disabled, profile?),
-         {:ok, systemone} <- systemone_spec(options, disabled),
+         {:ok, systemone} <- SystemOneCompaction.spec(options.config, options.ixway),
          {:ok, inference} <- inference_spec(options, restricted?) do
       recipe = recipe(options, opts, context, web, elixir, profile?)
+      capture = capture(options, context, profile?)
 
       {:ok,
        recipe
        |> with_lmx_equipment(options, context, catalog?(context, elixir, profile?), memory)
        |> Enum.concat(a2ui: if(Keyword.get(opts, :a2ui, false), do: Lemieux.Extensions.A2UI))
-       |> Enum.concat(learning: learning(options, opts, context, profile?, loaded))
+       |> Enum.concat(learning: learning(options, opts, context, capture, disabled, loaded))
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))
        |> Enum.concat(checkpoints: checkpoints(options, context))
-       |> Enum.concat(capture: capture(options, context, profile?))
+       |> Enum.concat(capture: capture)
        |> Enum.concat(project_memory: AgentMemory.capture(memory))
        |> Enum.concat(workflow: Lemieux.Extensions.Workflow)
        |> Enum.concat(watches: Watches.spec(options, opts, restricted?))
@@ -232,10 +209,8 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     end)
   end
 
-  defp learning(options, opts, context, profile?, loaded) do
-    disabled = disabled(options)
+  defp learning(options, opts, context, capture, disabled, loaded) do
     settings = Config.get(options.config, "learning", true)
-    capture = capture(options, context, profile?)
 
     if not is_nil(capture) and not MapSet.member?(disabled, "capture") and
          not MapSet.member?(disabled, "learning") do
@@ -274,17 +249,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   defp inference_spec(_options, true), do: {:ok, nil}
   defp inference_spec(options, false), do: SystemOneInference.spec(options.config, options.ixway)
 
-  defp systemone_spec(options, disabled) do
-    if MapSet.member?(disabled, "systemone_compaction"),
-      do: {:ok, nil},
-      else: SystemOneCompaction.spec(options.config, options.ixway)
-  end
-
-  # What lmx adds to the defaults is for sessions lmx is equipping: not over
-  # an explicit extension profile, whose catalog and prompt are the thing
-  # being run (`--extension-profile`, the builder), and the machine-reading
-  # ones — the environment block, verification after edits — not under
-  # `--config none` either, which runs hermetically.
+  # An explicit profile owns its prompt and catalog. Environment context
+  # and verification after edits also require a personal state directory
+  # (absent with --config none unless LMX_HOME is set).
   defp recipe(options, opts, context, web, elixir, profile?) do
     personal? = not profile? and not is_nil(options.host.state_dir)
 
@@ -365,8 +332,6 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     before ++ entries ++ rest
   end
 
-  # The config file's options over the recipe's (none, for `true`).
-  # `"verify": false` and `"verify": {"enabled": false}` both leave it out.
   # Where checkpoints are recorded, the check is recorded with them, so
   # `/undo` takes back what it changed along with the turn's edits
   # (`Lemieux.Extensions.Verify`, "Inside the undo net"); withholding
@@ -392,8 +357,6 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  # The same shape as verify's: `"continuation": false` and
-  # `{"enabled": false}` leave it out, an object sets its allowances.
   defp continuation(options) do
     case Config.get(options.config, "continuation", true) do
       false ->
@@ -581,9 +544,8 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     end
   end
 
-  # An explicitly empty environment key disables the saved fallback, as it
-  # does for model providers; otherwise an old file key could silently defeat
-  # the operator's attempt to disable a credential for this process.
+  # An explicitly empty environment variable disables the saved Brave key
+  # so an old file cannot silently re-enable it for this process.
   defp web_search_api_key(config, provider, name) do
     case System.get_env(name) || Config.web_search_api_key(config, provider) do
       value when is_binary(value) and value != "" ->
@@ -600,11 +562,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   # narrows only when the flag was typed: the resolved value is a default,
   # and a default does not rewrite a transcript.
   #
-  # Without the flag, an interactive host opened on an Elixir project — a
-  # `mix.exs` in the working directory or above it, up to the repository
-  # root — offers the commands without the profile, so `/elixir` is there to
-  # switch to it, as it always was for the people who used it; everywhere
-  # else those three commands meant nothing and are no longer listed.
+  # Without the flag, offer the commands in an interactive Elixir project
+  # so /elixir can switch profiles. Look for mix.exs in up to 20 directories
+  # from the working directory through the repository root.
   # `"disabled_extensions": ["elixir"]` withholds them in Elixir projects too.
   defp elixir(options, context) do
     cond do
@@ -643,11 +603,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     end
   end
 
-  # On by default for a new session — see `Lemieux.CLI.Options` — and on a
-  # resume only when the flag was typed, because the default belongs to the
-  # command opening a new session rather than to a transcript being continued.
-  # `:subagent_options` is this host's own option — scripted child providers
-  # in tests, a policy map — folded into the tool rather than passed on.
+  # Explicit delegation or a configured scout makes the schema visible immediately.
   defp scout_exposure(options) do
     configured =
       Enum.any?(
@@ -659,6 +615,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
          System.get_env("LMX_DELEGATE") in ~w(1 true yes), do: 0, else: 3
   end
 
+  # A default for new sessions must not enable delegation on a resume.
   defp delegate?(%Options{delegate: delegate?}, %{new?: true}), do: delegate?
   defp delegate?(%Options{given: given}, _context), do: given[:delegate] == true
 end

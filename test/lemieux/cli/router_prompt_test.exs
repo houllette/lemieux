@@ -6,21 +6,7 @@ defmodule Lemieux.CLI.RouterPromptTest do
   # UI opened with it as `--prompt`.
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
-
-  alias Lemieux.CLI
-
-  defp lmx(argv, opts \\ []) do
-    stdout =
-      capture_io(fn ->
-        stderr = capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        send(self(), {:stderr, stderr})
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
+  import LemieuxTest.CLI, only: [lmx: 1, lmx: 2]
 
   test "a quoted prompt gets the run line and the terminal UI line, not the usage" do
     result = lmx(["fix the bug"])

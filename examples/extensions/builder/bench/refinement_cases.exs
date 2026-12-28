@@ -1,20 +1,12 @@
+Code.require_file("campaign.exs", __DIR__)
+
 defmodule LemieuxBuilderBench.RefinementCases do
   @moduledoc false
   @sources ~w(lib/lemieux/extension/profile.ex lib/lemieux/learning/extension/workbench.ex lib/lemieux/learning/extension/model_search.ex lib/lemieux/cli/extension_experience.ex lib/lemieux/learning/builder/scaffold.ex)
 
   @spec prepare(root :: Path.t(), repository :: Path.t()) :: [String.t()]
   def prepare(root, repository) do
-    case File.mkdir(root) do
-      :ok ->
-        ids = create(root, repository)
-        {:ok, _} = Lemieux.Learning.Extension.Tree.seal(root, "inputs.json", %{"case_ids" => ids})
-        ids
-
-      {:error, :eexist} ->
-        {:ok, receipt} = Lemieux.Learning.Extension.Tree.read(Path.join(root, "inputs.json"))
-        {:ok, verified} = Lemieux.Learning.Extension.Tree.verify(root, "inputs.json", receipt["sha256"])
-        verified["case_ids"]
-    end
+    LemieuxBuilderBench.Campaign.prepare(root, fn -> create(root, repository) end)
   end
 
   @spec create(root :: Path.t(), repository :: Path.t()) :: [String.t()]

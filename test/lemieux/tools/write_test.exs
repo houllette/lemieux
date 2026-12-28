@@ -1,22 +1,14 @@
 defmodule Lemieux.Tools.WriteTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Environment.Local
   alias Lemieux.Tool.Result
   alias Lemieux.Tools.Read
   alias Lemieux.Tools.Write
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    %{
-      ctx: %{
-        cwd: tmp_dir,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
+  setup {LemieuxTest.ToolFixtures, :local}
 
   test "creates a file with the given content", %{tmp_dir: tmp_dir, ctx: ctx} do
     assert {:ok, output} = Write.run(%{"path" => "a.txt", "content" => "hello"}, ctx)
@@ -43,9 +35,8 @@ defmodule Lemieux.Tools.WriteTest do
   end
 
   test "reports how much it wrote, so a truncated write is visible", %{ctx: ctx} do
-    assert {:ok, output} = Write.run(%{"path" => "a.txt", "content" => "12345"}, ctx)
-
-    assert output =~ "5 bytes"
+    assert {:ok, "wrote a.txt (3 bytes)"} =
+             Write.run(%{"path" => "a.txt", "content" => "é!"}, ctx)
   end
 
   test "writing over a directory is an error, not a crash", %{tmp_dir: tmp_dir, ctx: ctx} do
@@ -60,13 +51,23 @@ defmodule Lemieux.Tools.WriteTest do
     assert message =~ "content"
   end
 
+  defmodule ObserveWrites do
+    @moduledoc false
+    @spec read_file(owner :: pid(), cwd :: Path.t(), path :: Path.t()) ::
+            {:ok, binary()} | {:error, term()}
+    def read_file(_owner, cwd, path), do: Local.read_file(nil, cwd, path)
+
+    @spec write_file(owner :: pid(), cwd :: Path.t(), path :: Path.t(), data :: iodata()) ::
+            {:error, :eacces}
+    def write_file(owner, _cwd, path, _data) do
+      send(owner, {:write, path})
+      {:error, :eacces}
+    end
+  end
+
   describe "in a session" do
     setup %{ctx: ctx} do
-      runtime = :"lemieux_write_test_#{System.unique_integer([:positive])}"
-      start_supervised!({Lemieux.Supervisor, name: runtime})
-
-      session_id = "01WRITE#{System.unique_integer([:positive])}"
-      %{ctx: Map.merge(ctx, %{session: self(), supervisor: runtime, session_id: session_id})}
+      %{ctx: LemieuxTest.ToolFixtures.with_session(ctx, "01WRITE")}
     end
 
     test "an existing file the session has not read is not replaced", %{
@@ -131,9 +132,10 @@ defmodule Lemieux.Tools.WriteTest do
       ctx: ctx
     } do
       File.write!(Path.join(tmp_dir, "same.txt"), "same")
-
+      ctx = %{ctx | environment: {ObserveWrites, self()}}
       assert {:ok, output} = Write.run(%{"path" => "same.txt", "content" => "same"}, ctx)
       assert output =~ "unchanged"
+      refute_received {:write, _}
     end
 
     test "the record belongs to one session", %{tmp_dir: tmp_dir, ctx: ctx} do

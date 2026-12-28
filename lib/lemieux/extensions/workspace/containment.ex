@@ -1,21 +1,13 @@
 defmodule Lemieux.Extensions.Workspace.Containment do
   @moduledoc false
 
-  # Where a file a repository supplies really is, and whether it may be read.
-  # Every question about whether something belongs to a repository is asked
-  # of real paths: `AGENTS.md -> ../../.ssh/id_rsa` spells a path inside the
-  # checkout and reads one outside it. One check answers it for every path a
-  # repository supplies — instruction, persona and memory files, imports,
-  # skills, commands, subagent definitions and the learned overlay — so a
-  # rule cannot hold for one kind of file and not the next: the credential
-  # locations first, then the repository's real root. See
-  # `Lemieux.Extensions.Workspace.Discovery`'s "What a repository may put in
-  # the prompt".
+  # All repository readers check credential locations before the real root.
+  # That order matters when the home directory is itself a checkout.
+  # See Workspace.Discovery for which files a repository may supply.
 
   # Where credentials live, relative to the home directory: the opt-in
   # sandbox's hidden directories (`Lemieux.Environment.Sandbox`) and the
-  # credential files that sit beside other tools' settings. Nothing read
-  # into a prompt may come from under one of these, whoever asked for it.
+  # credential files beside other tools' settings. `check/2` excludes both.
   @hidden ~w(.ssh .aws .gnupg .netrc .config/gh .docker .kube .lmx .lemieux
              .config/gcloud .azure .git-credentials .npmrc .pypirc
              .claude/.credentials.json .codex/auth.json)
@@ -44,6 +36,16 @@ defmodule Lemieux.Extensions.Workspace.Containment do
 
   @typedoc "Why a path was refused: a credential location, as shown, or outside the root."
   @type refusal :: {:hidden, shown :: String.t()} | :outside
+
+  @doc "Finds the nearest Git root, including worktrees whose .git is a file."
+  @spec repository_root(directory :: Path.t()) :: Path.t() | nil
+  def repository_root(directory) do
+    cond do
+      File.exists?(Path.join(directory, ".git")) -> directory
+      Path.dirname(directory) == directory -> nil
+      true -> repository_root(Path.dirname(directory))
+    end
+  end
 
   @doc "The scope of a repository at `root` for a person whose home is `home`."
   @spec scope(root :: Path.t(), home :: Path.t()) :: t()

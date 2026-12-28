@@ -18,19 +18,6 @@ defmodule Lemieux.Session.Approvals do
   def announcement(:approval), do: :tool_approval
   def announcement(:question), do: :question
 
-  @doc "Converts a resolution into the waiting caller's reply."
-  @spec answer_for(resolution :: {:decision, term()} | {:answer, term()}) :: term()
-  def answer_for({:decision, decision}), do: decision
-  def answer_for({:answer, text}), do: {:ok, text}
-
-  @doc "Maps a decision or answer to its recorded status."
-  @spec resolution_status(resolution :: {:decision, term()} | {:answer, term()}) ::
-          :allowed | :rewritten | :denied | :answered
-  def resolution_status({:decision, :allow}), do: :allowed
-  def resolution_status({:decision, {:rewrite, _arguments}}), do: :rewritten
-  def resolution_status({:decision, {:deny, _reason}}), do: :denied
-  def resolution_status({:answer, _text}), do: :answered
-
   @doc "Builds an approval record with the initial unknown resolver."
   @spec approval_payload(
           call_id :: String.t(),
@@ -93,9 +80,11 @@ defmodule Lemieux.Session.Approvals do
   end
 
   defp do_park(state, from, call_id, kind, payload, opts) do
-    case challenge(state, from, call_id, kind, opts) do
+    owner_id = owner_call_id(state, elem(from, 0))
+
+    case challenge(state, from, owner_id, call_id, kind, opts) do
       {:ok, request, timer} ->
-        clock_call_id = owner_call_id(state, elem(from, 0)) || call_id
+        clock_call_id = owner_id || call_id
 
         waiting = %{
           clock_call_id: clock_call_id,
@@ -122,10 +111,10 @@ defmodule Lemieux.Session.Approvals do
     end
   end
 
-  defp challenge(%{approval: %{mode: :scoped}} = state, {caller, _}, call_id, :approval, opts) do
+  defp challenge(%{approval: %{mode: :scoped}} = state, _from, owner_id, call_id, :approval, opts) do
     scope = opts[:approval_scope]
 
-    if owned_tool?(state, caller) and is_binary(scope) and byte_size(scope) == 64 do
+    if not is_nil(owner_id) and is_binary(scope) and byte_size(scope) == 64 do
       request = Approval.request(state, call_id, scope)
 
       timer =
@@ -142,7 +131,7 @@ defmodule Lemieux.Session.Approvals do
     end
   end
 
-  defp challenge(state, from, call_id, _kind, _opts),
+  defp challenge(state, from, _owner_id, call_id, _kind, _opts),
     do: {:ok, nil, park_timer(state, state.approval_timeout, {:park_timeout, call_id, from})}
 
   defp owner_call_id(state, caller) do
@@ -152,13 +141,6 @@ defmodule Lemieux.Session.Approvals do
       if task.pid == caller, do: call.id
     end)
   end
-
-  defp owned_tool?(state, caller),
-    do:
-      Enum.any?(state.wave.tool_tasks, fn {_ref,
-                                           {task, _call, _stream, _started, _timer, _descriptor}} ->
-        task.pid == caller
-      end)
 
   @doc "Finds the current scoped approval request for a call."
   @spec request_for(state :: map(), call_id :: String.t()) ::
@@ -173,16 +155,10 @@ defmodule Lemieux.Session.Approvals do
 
   @doc "Resolves a waiting call through the legacy approval interface."
   @spec resolve_legacy(state :: map(), call_id :: String.t(), resolution :: term()) :: tuple()
-  def resolve_legacy(state, call_id, resolution) do
-    if match?(%{id: ^call_id}, state.deferred_question) and match?({:answer, _}, resolution) do
-      {:answer, answer} = resolution
-      Questions.answer(state, call_id, answer)
-    else
-      resolve_parked(state, call_id, resolution)
-    end
-  end
+  def resolve_legacy(%{deferred_question: %{id: id}} = state, id, {:answer, answer}),
+    do: Questions.answer(state, id, answer)
 
-  defp resolve_parked(state, call_id, resolution) do
+  def resolve_legacy(state, call_id, resolution) do
     case state.parked[call_id] do
       nil ->
         {:reply, {:error, :unknown_call}, state}
@@ -191,25 +167,26 @@ defmodule Lemieux.Session.Approvals do
         {:reply, {:error, :unscoped_resolution}, state}
 
       waiting ->
-        if legacy_valid?(waiting.kind, resolution),
-          do:
-            resolve(
-              state,
-              call_id,
-              waiting,
-              resolution_status(resolution),
-              resolution,
-              answer_for(resolution)
-            ),
-          else: {:reply, {:error, :invalid_resolution}, state}
+        case legacy_resolution(waiting.kind, resolution) do
+          :invalid -> {:reply, {:error, :invalid_resolution}, state}
+          {status, answer} -> resolve(state, call_id, waiting, status, resolution, answer)
+        end
     end
   end
 
-  defp legacy_valid?(:approval, {:decision, :allow}), do: true
-  defp legacy_valid?(:approval, {:decision, {:deny, reason}}), do: is_binary(reason)
-  defp legacy_valid?(:approval, {:decision, {:rewrite, args}}), do: is_map(args)
-  defp legacy_valid?(:question, {:answer, answer}), do: is_binary(answer) or is_map(answer)
-  defp legacy_valid?(_kind, _invalid), do: false
+  defp legacy_resolution(:approval, {:decision, :allow}), do: {:allowed, :allow}
+
+  defp legacy_resolution(:approval, {:decision, {:deny, reason} = decision})
+       when is_binary(reason),
+       do: {:denied, decision}
+
+  defp legacy_resolution(:approval, {:decision, {:rewrite, args} = decision}) when is_map(args),
+    do: {:rewritten, decision}
+
+  defp legacy_resolution(:question, {:answer, answer}) when is_binary(answer) or is_map(answer),
+    do: {:answered, {:ok, answer}}
+
+  defp legacy_resolution(_kind, _resolution), do: :invalid
 
   @doc "Checks the scoped request and caller before applying a decision."
   @spec resolve_scoped(
@@ -260,14 +237,23 @@ defmodule Lemieux.Session.Approvals do
   defp scoped_answer(decision, _scope), do: decision
 
   defp resolve(state, call_id, waiting, status, resolution, answer) do
-    state =
-      state
-      |> Map.put(:parked, Map.delete(state.parked, call_id))
-      |> Core.append({:approval, record(call_id, waiting, status, resolution), nil})
-      |> Prompts.observe_working()
-      |> release(call_id, waiting, answer)
+    state = close(state, call_id, waiting, status, resolution)
+    {:reply, :ok, release(state, call_id, waiting, answer)}
+  end
 
-    {:reply, :ok, state}
+  @doc "Removes the wait and persists its resolution before any reply to the worker."
+  @spec close(
+          state :: State.t(),
+          call_id :: String.t(),
+          waiting :: map(),
+          status :: atom(),
+          detail :: term()
+        ) :: State.t()
+  def close(state, call_id, waiting, status, detail) do
+    state
+    |> Map.put(:parked, Map.delete(state.parked, call_id))
+    |> Core.append({:approval, record(call_id, waiting, status, detail), nil})
+    |> Prompts.observe_working()
   end
 
   @doc "Builds the transcript record for a pending call's resolution."
@@ -286,23 +272,32 @@ defmodule Lemieux.Session.Approvals do
   @spec expire(state :: map(), call_id :: String.t(), request_id :: String.t()) :: tuple()
   def expire(state, call_id, request_id) do
     case state.parked[call_id] do
-      %{request: %Request{id: ^request_id}} = waiting ->
-        state =
-          state
-          |> Map.put(:parked, Map.delete(state.parked, call_id))
-          |> Core.append({:approval, record(call_id, waiting, :timed_out, %{}), nil})
-          |> Prompts.observe_working()
-          |> release(
-            call_id,
-            waiting,
-            timed_out(%{state | approval_timeout: state.approval.ttl_ms}, :approval)
-          )
-
-        {:noreply, state}
-
-      _stale ->
-        {:noreply, state}
+      %{request: %Request{id: ^request_id}} = waiting -> expire_waiting(state, call_id, waiting)
+      _stale -> {:noreply, state}
     end
+  end
+
+  @doc "Expires an unscoped wait only for its original caller."
+  @spec expire_legacy(state :: State.t(), call_id :: String.t(), from :: GenServer.from()) ::
+          tuple()
+  def expire_legacy(state, call_id, from) do
+    case state.parked[call_id] do
+      %{from: ^from, request: nil} = waiting -> expire_waiting(state, call_id, waiting)
+      _stale -> {:noreply, state}
+    end
+  end
+
+  defp expire_waiting(state, call_id, waiting) do
+    state = close(state, call_id, waiting, :timed_out, %{})
+
+    answer =
+      if waiting.request do
+        timed_out(%{state | approval_timeout: state.approval.ttl_ms}, :approval)
+      else
+        waiting.timeout_reply || timed_out(state, waiting.kind)
+      end
+
+    {:noreply, release(state, call_id, waiting, answer)}
   end
 
   @doc "Builds the timeout reply expected by an approval or question caller."

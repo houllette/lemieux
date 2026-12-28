@@ -95,7 +95,6 @@ OTHER_SEED = hashlib.sha256(b"someone else's key").digest()
 def signature_file(path, seed=TEST_SEED):
     signature = path.with_name(path.name + ".sig")
     signature.write_text(base64.b64encode(sign(seed, path.read_bytes())).decode() + "\n")
-    return signature
 
 
 def build_archive(root, target, version="0.1.0", extra=None):
@@ -133,7 +132,7 @@ def served(release, requested):
     """Replaces installer.download with copies out of `release`, recording each asset requested."""
     def download(url, destination, limit=installer.LIMIT, missing=None):
         name = url.rsplit("/", 1)[-1]
-        requested.append(name)
+        requested.append(url)
         source = release / name
         if not source.is_file():
             raise ValueError(missing or f"downloading {name} failed: HTTP 404")
@@ -231,6 +230,10 @@ class PinnedKeyTest(unittest.TestCase):
 
 @unittest.skipIf(TARGET is None, "Unix installer only")
 class NetworkInstallTest(unittest.TestCase):
+    ORIGIN = "https://github.com/houllette/lemieux/releases"
+    LATEST = ORIGIN + "/latest/download"
+    ARCHIVE = ORIGIN + f"/download/v0.1.0/lmx_{TARGET}.tar.gz"
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.root = Path(self.directory.name)
@@ -250,7 +253,8 @@ class NetworkInstallTest(unittest.TestCase):
         with served(release, requested):
             launcher = installer.network_install("latest", self.prefix, False)
         self.assertEqual(launcher, self.prefix.resolve() / "bin/lmx")
-        self.assertEqual(requested, ["SHA256SUMS", "SHA256SUMS.sig", "update.json", f"lmx_{TARGET}.tar.gz"])
+        self.assertEqual(requested, [self.LATEST + "/SHA256SUMS", self.LATEST + "/SHA256SUMS.sig",
+                                     self.LATEST + "/update.json", self.ARCHIVE])
         self.assertTrue((self.prefix / "share/lmx/current/bin/lmx").is_file())
 
     def test_a_tampered_sha256sums_is_rejected_before_the_archive_is_fetched(self):
@@ -259,7 +263,7 @@ class NetworkInstallTest(unittest.TestCase):
         sums.write_text(sums.read_text().replace(sums.read_text()[:64], "0" * 64, 1))
         with served(release, requested), self.assertRaisesRegex(ValueError, "does not match SHA256SUMS.sig"):
             installer.network_install("latest", self.prefix, False)
-        self.assertEqual(requested, ["SHA256SUMS", "SHA256SUMS.sig"])
+        self.assertEqual(requested, [self.LATEST + "/SHA256SUMS", self.LATEST + "/SHA256SUMS.sig"])
         self.assertFalse(self.prefix.exists())
 
     def test_a_signature_by_another_key_is_rejected(self):
@@ -281,14 +285,14 @@ class NetworkInstallTest(unittest.TestCase):
         (release / "update.json").write_text(json.dumps({"schema_version": 1, "version": "0.1.0", "targets": {}}))
         with served(release, requested), self.assertRaisesRegex(ValueError, "update.json does not match the signed"):
             installer.network_install("latest", self.prefix, False)
-        self.assertNotIn(f"lmx_{TARGET}.tar.gz", requested)
+        self.assertFalse(any(url.endswith(f"/lmx_{TARGET}.tar.gz") for url in requested))
 
     def test_install_sh_bootstrap_files_are_reused_only_when_they_list_this_installer(self):
         release, requested = fake_release(self.root, TARGET), []
         bootstrap = (release / "SHA256SUMS", release / "SHA256SUMS.sig")
         with served(release, requested):
             installer.network_install("latest", self.prefix, False, bootstrap)
-        self.assertEqual(requested, ["update.json", f"lmx_{TARGET}.tar.gz"])
+        self.assertEqual(requested, [self.LATEST + "/update.json", self.ARCHIVE])
         unlisted = self.root / "unlisted"
         unlisted.mkdir()
         release = fake_release(unlisted, TARGET, listed_installer=False)
@@ -406,8 +410,14 @@ class BootstrapTest(unittest.TestCase):
         for shell in self.shells():
             with self.subTest(shell=shell), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                result, requests = self.bootstrap(root, shell)
+                python = root / "selected python"
+                python.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> "$LMX_FAKE_ARGS.interpreter"\n'
+                                  'exec python3 "$@"\n')
+                python.chmod(0o755)
+                result, requests = self.bootstrap(root, shell, python=str(python))
                 self.assertEqual(result.returncode, 0, result.stderr)
+                invocations = (root / "args.json.interpreter").read_text().splitlines()
+                self.assertTrue(invocations[-1].endswith("/install.py"), invocations)
                 self.assertEqual(requests, ["install.py", "SHA256SUMS", "SHA256SUMS.sig"])
                 args = json.loads((root / "args.json").read_text())
                 self.assertEqual(args[0], "--checksums")
@@ -596,20 +606,12 @@ class DownloadTest(unittest.TestCase):
             response.msg = "Found" if status == 302 else "OK"
             return response
 
-        class StubHTTPHandler(installer.urllib.request.HTTPHandler):
-            def http_open(self, req):
-                return serve(req)
-
-        class StubHTTPSHandler(installer.urllib.request.HTTPSHandler):
-            def https_open(self, req):
-                return serve(req)
-
-        # Subclassing HTTPHandler/HTTPSHandler replaces the real network handlers
-        # while exercising the real OpenerDirector + HTTPErrorProcessor + _HTTPSRedirectHandler chain.
-        opener = installer.urllib.request.build_opener(
-            StubHTTPHandler, StubHTTPSHandler, installer._HTTPSRedirectHandler
-        )
-        with tempfile.TemporaryDirectory() as directory, patch.object(installer, "_OPENER", opener):
+        # Keep the installed opener and replace only the transports.
+        self.assertTrue(any(isinstance(handler, installer._HTTPSRedirectHandler)
+                            for handler in installer._OPENER.handlers))
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(installer.urllib.request.HTTPHandler, "http_open", side_effect=serve), \
+                patch.object(installer.urllib.request.HTTPSHandler, "https_open", side_effect=serve):
             root = Path(directory)
 
             https_out = root / "https-asset"

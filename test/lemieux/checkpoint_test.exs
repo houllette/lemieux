@@ -1,6 +1,9 @@
 defmodule Lemieux.CheckpointTest do
   use ExUnit.Case, async: true
+
+  import LemieuxTest.CheckpointFixtures, only: [command_edit: 4]
   import LemieuxTest.GitFixture, only: [git: 2]
+  import LemieuxTest.Paths, only: [write: 3]
 
   alias Lemieux.Checkpoint
   alias Lemieux.Checkpoint.Git
@@ -15,27 +18,7 @@ defmodule Lemieux.CheckpointTest do
     LemieuxTest.GitFixture.seed(%{"tracked.txt" => "v0\n", ".gitignore" => "ignored/\n"})
   end
 
-  setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
-
-    %{
-      store: Path.join(tmp_dir, "checkpoints"),
-      work: work,
-      ctx: %{
-        cwd: work,
-        session_id: "s1",
-        call_id: "c1",
-        environment: Lemieux.Environment.local()
-      }
-    }
-  end
-
-  defp put(work, name, contents) do
-    path = Path.join(work, name)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-  end
+  setup {LemieuxTest.CheckpointFixtures, :workspace}
 
   defp contents(work, name), do: File.read!(Path.join(work, name))
 
@@ -43,7 +26,7 @@ defmodule Lemieux.CheckpointTest do
   defp agent_writes(store, ctx, name, contents, call_id \\ "c1") do
     ctx = %{ctx | call_id: call_id}
     :ok = Checkpoint.capture(store, ctx, name, tool: "write")
-    put(ctx.cwd, name, contents)
+    write(ctx.cwd, name, contents)
     :ok = Checkpoint.record_after(store, ctx, name)
   end
 
@@ -52,7 +35,7 @@ defmodule Lemieux.CheckpointTest do
     work: work,
     ctx: ctx
   } do
-    put(work, "a.txt", "original\n")
+    write(work, "a.txt", "original\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
 
     agent_writes(store, ctx, "a.txt", "changed\n")
@@ -74,10 +57,10 @@ defmodule Lemieux.CheckpointTest do
     work: work,
     ctx: ctx
   } do
-    put(work, "a.txt", "original\n")
+    write(work, "a.txt", "original\n")
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     agent_writes(store, ctx, "a.txt", "agent\n")
-    put(work, "a.txt", "the person's own edit\n")
+    write(work, "a.txt", "the person's own edit\n")
 
     assert {:ok, report} = Checkpoint.undo(store, "s1")
     assert [%{path: "a.txt", reason: reason}] = report.conflicts
@@ -86,10 +69,10 @@ defmodule Lemieux.CheckpointTest do
   end
 
   test "force restores over a conflict", %{store: store, work: work, ctx: ctx} do
-    put(work, "a.txt", "original\n")
+    write(work, "a.txt", "original\n")
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     agent_writes(store, ctx, "a.txt", "agent\n")
-    put(work, "a.txt", "later\n")
+    write(work, "a.txt", "later\n")
 
     assert {:ok, %{restored: ["a.txt"]}} = Checkpoint.undo(store, "s1", force: true)
     assert contents(work, "a.txt") == "original\n"
@@ -100,7 +83,7 @@ defmodule Lemieux.CheckpointTest do
     work: work,
     ctx: ctx
   } do
-    put(work, "a.txt", "v0\n")
+    write(work, "a.txt", "v0\n")
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     agent_writes(store, ctx, "a.txt", "v1\n", "c1")
     agent_writes(store, ctx, "a.txt", "v2\n", "c2")
@@ -110,7 +93,7 @@ defmodule Lemieux.CheckpointTest do
   end
 
   test "turns undo newest first, and rewind undoes several", %{store: store, work: work, ctx: ctx} do
-    put(work, "a.txt", "v0\n")
+    write(work, "a.txt", "v0\n")
 
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
     agent_writes(store, ctx, "a.txt", "v1\n", "c1")
@@ -140,10 +123,10 @@ defmodule Lemieux.CheckpointTest do
     work: work,
     ctx: ctx
   } do
-    put(work, "big.bin", String.duplicate("x", 100))
+    write(work, "big.bin", String.duplicate("x", 100))
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.capture(store, ctx, "big.bin", max_file_bytes: 10)
-    put(work, "big.bin", "small")
+    write(work, "big.bin", "small")
     :ok = Checkpoint.record_after(store, ctx, "big.bin")
 
     assert {:ok, %{unrestorable: [%{path: "big.bin", reason: reason}]}} =
@@ -163,7 +146,7 @@ defmodule Lemieux.CheckpointTest do
   } do
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.capture(store, ctx, "big.bin")
-    put(work, "big.bin", :binary.copy("x", 10_000_001))
+    write(work, "big.bin", :binary.copy("x", 10_000_001))
     :ok = Checkpoint.record_after(store, ctx, "big.bin")
 
     assert {:ok, %{deleted: ["big.bin"], conflicts: []}} = Checkpoint.undo(store, "s1")
@@ -175,10 +158,10 @@ defmodule Lemieux.CheckpointTest do
     work: work,
     ctx: ctx
   } do
-    put(work, "a.txt", "v0\n")
+    write(work, "a.txt", "v0\n")
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.capture(store, ctx, Path.join(work, "a.txt"))
-    put(work, "a.txt", "v1\n")
+    write(work, "a.txt", "v1\n")
     :ok = Checkpoint.record_after(store, ctx, "a.txt")
 
     assert {:ok, %{restored: ["a.txt"]}} = Checkpoint.undo(store, "s1")
@@ -194,7 +177,7 @@ defmodule Lemieux.CheckpointTest do
   end
 
   test "checkpoints are private files", %{store: store, work: work, ctx: ctx} do
-    put(work, "secret.env", "TOKEN=1\n")
+    write(work, "secret.env", "TOKEN=1\n")
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
     :ok = Checkpoint.capture(store, ctx, "secret.env")
 
@@ -205,7 +188,7 @@ defmodule Lemieux.CheckpointTest do
   end
 
   test "forget deletes a session's checkpoints", %{store: store, work: work, ctx: ctx} do
-    put(work, "a.txt", "x")
+    write(work, "a.txt", "x")
     :ok = Checkpoint.capture(store, ctx, "a.txt")
     assert File.dir?(Path.join(store, "s1"))
     assert :ok = Checkpoint.forget(store, "s1")
@@ -215,7 +198,7 @@ defmodule Lemieux.CheckpointTest do
   describe "git snapshots" do
     setup ctx do
       work = LemieuxTest.GitFixture.checkout(ctx, "work")
-      put(work, "staged.txt", "staged\n")
+      write(work, "staged.txt", "staged\n")
       git(work, ["add", "staged.txt"])
       :ok
     end
@@ -232,12 +215,10 @@ defmodule Lemieux.CheckpointTest do
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       assert :ok = Checkpoint.snapshot(store, ctx, :before)
 
-      # What a `bash` command might do: change a tracked file, create one,
-      # delete one, and write inside an ignored directory.
-      put(work, "tracked.txt", "by a command\n")
-      put(work, "made.txt", "made\n")
+      write(work, "tracked.txt", "by a command\n")
+      write(work, "made.txt", "made\n")
       File.rm!(Path.join(work, "staged.txt"))
-      put(work, "ignored/cache.bin", "cache")
+      write(work, "ignored/cache.bin", "cache")
       assert :ok = Checkpoint.snapshot(store, ctx, :after)
 
       assert File.read!(Path.join(work, ".git/index")) == index
@@ -259,11 +240,8 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
-      put(work, "tracked.txt", "by the person\n")
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
+      write(work, "tracked.txt", "by the person\n")
 
       assert {:ok, %{conflicts: [%{path: "tracked.txt"}], restored: []}} =
                Checkpoint.undo(store, "s1")
@@ -276,10 +254,7 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
       agent_writes(store, ctx, "tracked.txt", "then by edit\n", "c2")
 
       assert {:ok, %{restored: ["tracked.txt"], deleted: [], conflicts: []}} =
@@ -298,7 +273,7 @@ defmodule Lemieux.CheckpointTest do
       agent_writes(store, ctx, "tracked.txt", "by edit\n", "c1")
       ctx2 = %{ctx | call_id: "c2"}
       :ok = Checkpoint.snapshot(store, ctx2, :before)
-      put(work, "tracked.txt", "then by a command\n")
+      write(work, "tracked.txt", "then by a command\n")
       :ok = Checkpoint.snapshot(store, ctx2, :after)
 
       assert {:ok, %{restored: ["tracked.txt"], conflicts: []}} = Checkpoint.undo(store, "s1")
@@ -315,8 +290,8 @@ defmodule Lemieux.CheckpointTest do
     } do
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "lib/gen.ex", "generated\n")
-      put(work, "lib/gen_test.ex", "generated test\n")
+      write(work, "lib/gen.ex", "generated\n")
+      write(work, "lib/gen_test.ex", "generated test\n")
       :ok = Checkpoint.snapshot(store, ctx, :after)
       agent_writes(store, ctx, "lib/gen.ex", "generated, then edited\n", "c2")
 
@@ -332,16 +307,16 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      put(work, "other.txt", "v0\n")
+      write(work, "other.txt", "v0\n")
       git(work, ["add", "other.txt"])
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
 
       :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "by the first command\n")
+      write(work, "tracked.txt", "by the first command\n")
       :ok = Checkpoint.snapshot(store, ctx, :after)
 
       # While the model thinks, the person saves their own file.
-      put(work, "other.txt", "the person's edit\n")
+      write(work, "other.txt", "the person's edit\n")
 
       ctx2 = %{ctx | call_id: "c2"}
       :ok = Checkpoint.snapshot(store, ctx2, :before)
@@ -395,7 +370,7 @@ defmodule Lemieux.CheckpointTest do
       task =
         spawn(fn ->
           :ok = Checkpoint.snapshot(store, ctx, :before, watch: self())
-          put(work, "tracked.txt", "by a cancelled command\n")
+          write(work, "tracked.txt", "by a cancelled command\n")
           send(parent, :changed)
           Process.sleep(:infinity)
         end)
@@ -415,8 +390,8 @@ defmodule Lemieux.CheckpointTest do
     } do
       {:ok, 1} = Checkpoint.begin_turn(store, "s1")
       {:ok, before} = Git.snapshot(work)
-      put(work, "tracked.txt", "by a command\n")
-      put(work, "made.txt", "made\n")
+      write(work, "tracked.txt", "by a command\n")
+      write(work, "made.txt", "made\n")
       {:ok, later} = Git.snapshot(work)
 
       :ok =
@@ -443,7 +418,7 @@ defmodule Lemieux.CheckpointTest do
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       :ok = Checkpoint.snapshot(store, ctx, :before)
       git(work, ["checkout", "-q", "-b", "agent-wip"])
-      put(work, "tracked.txt", "agent\n")
+      write(work, "tracked.txt", "agent\n")
       git(work, ["commit", "-qam", "wip"])
       :ok = Checkpoint.snapshot(store, ctx, :after)
 
@@ -461,15 +436,15 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      put(work, ".gitignore", "ignored/\n.env\n")
+      write(work, ".gitignore", "ignored/\n.env\n")
       git(work, ["add", ".gitignore"])
-      put(work, ".env", "TOKEN=1\n")
-      put(work, "huge.dat", String.duplicate("z", 2_000))
+      write(work, ".env", "TOKEN=1\n")
+      write(work, "huge.dat", String.duplicate("z", 2_000))
 
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       opts = [max_untracked_bytes: 1_000]
       :ok = Checkpoint.snapshot(store, ctx, :before, opts)
-      put(work, ".env", "TOKEN=2\nEXTRA=1\n")
+      write(work, ".env", "TOKEN=2\nEXTRA=1\n")
       File.rm!(Path.join(work, "huge.dat"))
       :ok = Checkpoint.snapshot(store, ctx, :after, opts)
 
@@ -480,6 +455,8 @@ defmodule Lemieux.CheckpointTest do
 
       assert reasons["huge.dat"] =~
                "deleted while a command ran; an untracked file over 1,000 bytes"
+
+      refute File.exists?(Path.join(work, "huge.dat"))
 
       assert contents(work, ".env") == "TOKEN=2\nEXTRA=1\n"
     end
@@ -497,7 +474,7 @@ defmodule Lemieux.CheckpointTest do
     end
 
     test "an ignored directory a command deleted is named", %{store: store, work: work, ctx: ctx} do
-      put(work, "ignored/cache.bin", "cache")
+      write(work, "ignored/cache.bin", "cache")
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       :ok = Checkpoint.snapshot(store, ctx, :before)
       File.rm_rf!(Path.join(work, "ignored"))
@@ -514,7 +491,7 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      put(work, "ignored/scratch/notes.txt", "keep me\n")
+      write(work, "ignored/scratch/notes.txt", "keep me\n")
       ctx = %{ctx | cwd: Path.join(work, "ignored/scratch")}
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
 
@@ -533,14 +510,14 @@ defmodule Lemieux.CheckpointTest do
       ctx: ctx
     } do
       sub = Path.join(work, "sub")
-      put(work, "sub/inner.txt", "inner\n")
+      write(work, "sub/inner.txt", "inner\n")
       git(work, ["add", "sub/inner.txt"])
       ctx = %{ctx | cwd: sub}
 
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "from inside sub\n")
-      put(work, "sub/inner.txt", "changed\n")
+      write(work, "tracked.txt", "from inside sub\n")
+      write(work, "sub/inner.txt", "changed\n")
       :ok = Checkpoint.snapshot(store, ctx, :after)
 
       assert {:ok, report} = Checkpoint.undo(store, "s1")
@@ -557,8 +534,8 @@ defmodule Lemieux.CheckpointTest do
     } do
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "by a command\n")
-      put(work, "made.txt", "made\n")
+      write(work, "tracked.txt", "by a command\n")
+      write(work, "made.txt", "made\n")
       :ok = Checkpoint.snapshot(store, ctx, :after)
 
       assert {:ok, %{restored: ["tracked.txt"], deleted: ["made.txt"]}} =
@@ -581,12 +558,9 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before)
-      put(work, "tracked.txt", "by a command\n")
-      :ok = Checkpoint.snapshot(store, ctx, :after)
+      command_edit(store, ctx, "tracked.txt", "by a command\n")
       assert {:ok, _report} = Checkpoint.undo(store, "s1")
-      put(work, "tracked.txt", "the person's newer edit\n")
+      write(work, "tracked.txt", "the person's newer edit\n")
 
       assert {:ok, %{restored: [], conflicts: [%{path: "tracked.txt", reason: reason}]}} =
                Checkpoint.redo(store, "s1")
@@ -600,11 +574,11 @@ defmodule Lemieux.CheckpointTest do
       work: work,
       ctx: ctx
     } do
-      put(work, "data.csv", String.duplicate("z", 2_000))
+      write(work, "data.csv", String.duplicate("z", 2_000))
       {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
       opts = [max_untracked_bytes: 1_000]
       :ok = Checkpoint.snapshot(store, ctx, :before, opts)
-      put(work, "data.csv", "small now\n")
+      write(work, "data.csv", "small now\n")
       :ok = Checkpoint.snapshot(store, ctx, :after, opts)
 
       assert {:ok, %{restored: [], unrestorable: [%{path: "data.csv", reason: reason}]}} =
@@ -615,22 +589,6 @@ defmodule Lemieux.CheckpointTest do
                  "1,000 bytes, which undo does not save"
 
       assert contents(work, "data.csv") == "small now\n"
-    end
-
-    test "large untracked files are left out of the snapshot", %{
-      store: store,
-      work: work,
-      ctx: ctx
-    } do
-      put(work, "huge.dat", String.duplicate("z", 2_000))
-      {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
-      :ok = Checkpoint.snapshot(store, ctx, :before, max_untracked_bytes: 1_000)
-      File.rm!(Path.join(work, "huge.dat"))
-      :ok = Checkpoint.snapshot(store, ctx, :after, max_untracked_bytes: 1_000)
-
-      assert {:ok, report} = Checkpoint.undo(store, "s1")
-      refute "huge.dat" in report.restored
-      refute File.exists?(Path.join(work, "huge.dat"))
     end
   end
 
@@ -680,7 +638,7 @@ defmodule Lemieux.CheckpointTest do
   end
 
   test "an unrecorded effect is reported with its turn", %{store: store, work: work, ctx: ctx} do
-    put(work, "a.txt", "v0\n")
+    write(work, "a.txt", "v0\n")
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
     agent_writes(store, ctx, "a.txt", "v1\n")
 
@@ -698,14 +656,14 @@ defmodule Lemieux.CheckpointTest do
     ctx: ctx
   } do
     git(work, ["init", "-q"])
-    put(work, "lock.txt", "locked v0\n")
+    write(work, "lock.txt", "locked v0\n")
     git(work, ["add", "-A"])
     git(work, ["commit", "-qm", "init"])
     {:ok, _turn} = Checkpoint.begin_turn(store, "s1")
 
     assert :checked =
              Checkpoint.around(store, Map.delete(ctx, :call_id), fn ->
-               put(work, "lock.txt", "locked v1\n")
+               write(work, "lock.txt", "locked v1\n")
                :checked
              end)
 
@@ -722,7 +680,7 @@ defmodule Lemieux.CheckpointTest do
     File.chmod!(store, 0o555)
     on_exit(fn -> File.chmod(store, 0o755) end)
 
-    put(work, "a.txt", "v0\n")
+    write(work, "a.txt", "v0\n")
     assert {:error, _reason} = Checkpoint.capture(store, ctx, "a.txt")
 
     expanded = Path.expand(store)
@@ -770,11 +728,9 @@ defmodule Lemieux.CheckpointTest do
     tmp_dir: tmp_dir
   } do
     workspace = Path.join(tmp_dir, "workspace")
-    app = Path.join(workspace, "app")
-    sibling = Path.join(workspace, "sibling")
-    File.mkdir_p!(app)
-    File.mkdir_p!(sibling)
-    put(sibling, "shared.txt", "v0\n")
+    app = LemieuxTest.Paths.directory!(workspace, "app")
+    sibling = LemieuxTest.Paths.directory!(workspace, "sibling")
+    write(sibling, "shared.txt", "v0\n")
 
     allowed = Local.new(parent_access: {app, fn -> true end})
     denied = Local.new(parent_access: {app, fn -> false end})
@@ -785,7 +741,7 @@ defmodule Lemieux.CheckpointTest do
 
     {:ok, 1} = Checkpoint.begin_turn(store, "s1")
     assert :ok = Checkpoint.capture(store, ctx, Path.join(sibling, "shared.txt"), tool: "write")
-    put(sibling, "shared.txt", "v1\n")
+    write(sibling, "shared.txt", "v1\n")
     assert :ok = Checkpoint.record_after(store, ctx, "../sibling/shared.txt")
 
     assert {:ok, report} = Checkpoint.undo(store, "s1", environment: allowed)

@@ -1,6 +1,6 @@
 defmodule Lemieux.Tools.EvalTest do
   @moduledoc """
-  Every test here starts a real second BEAM node, which is the point: the
+  The tests run evaluations on a real second BEAM node. The
   claims this tool makes are claims about node boundaries, and a mock of a
   node would only be able to confirm what it was written to confirm.
 
@@ -18,18 +18,8 @@ defmodule Lemieux.Tools.EvalTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_elixir_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    context = %{
-      cwd: tmp_dir,
-      session_id: "01SESSION#{System.unique_integer([:positive])}",
-      call_id: "call-1",
-      session: self(),
-      supervisor: runtime
-    }
-
-    %{context: context, tmp_dir: tmp_dir}
+    context = %{cwd: tmp_dir, call_id: "call-1"}
+    %{context: LemieuxTest.ToolFixtures.with_session(context, "01SESSION")}
   end
 
   defp eval(context, code), do: Eval.run(%{"code" => code}, context)
@@ -55,11 +45,6 @@ defmodule Lemieux.Tools.EvalTest do
   end
 
   describe "evaluating" do
-    test "returns the value of the last expression", %{context: context} do
-      assert {:ok, output} = eval(context, "1 + 1")
-      assert output =~ "2"
-    end
-
     test "returns what was written to standard output as well as the value",
          %{context: context} do
       assert {:ok, output} = eval(context, ~s|IO.puts("hello"); :done|)
@@ -125,14 +110,12 @@ defmodule Lemieux.Tools.EvalTest do
     test "empty code is refused without starting anything", %{context: context} do
       assert {:error, message} = Eval.run(%{"code" => ""}, context)
       assert message =~ "needs code"
+      registry = Lemieux.Supervisor.registry(context.supervisor)
+      assert Registry.lookup(registry, {:elixir_sandbox, context.session_id}) == []
     end
   end
 
   describe "the node boundary" do
-    # These are the tests that justify the design. Each one would pass
-    # trivially — and mean nothing — if evaluation happened in this VM, so
-    # each asserts on something that is *different* over there.
-
     test "it is a different VM from the one holding the session", %{context: context} do
       assert {:ok, output} = eval(context, "{node(), System.pid()}")
 
@@ -141,7 +124,6 @@ defmodule Lemieux.Tools.EvalTest do
 
     test "it cannot see this VM's processes", %{context: context} do
       Process.register(self(), :a_name_only_the_test_vm_has)
-      on_exit(fn -> :ok end)
 
       assert {:ok, output} = eval(context, "Process.whereis(:a_name_only_the_test_vm_has)")
       assert output =~ "nil"
@@ -208,23 +190,23 @@ defmodule Lemieux.Tools.EvalTest do
       # the stop is not what decides the second one (500ms did, once).
       context = impatient(context, 2_000)
 
-      assert {:error, _stopped} = eval(context, "receive do: (:stop -> :ok)")
-      assert {:ok, output} = eval(context, "1 + 1")
-
-      assert output =~ "2"
+      assert {:error, message} = eval(context, "receive do: (:stop -> :ok)")
+      assert message =~ "longer than"
+      assert {:ok, "2"} = eval(context, "1 + 1")
     end
 
     test "a runaway allocation kills the evaluation, not the node",
          %{context: context} do
       context = impatient(context, :timer.seconds(20))
+      assert {:ok, pid} = eval(context, "System.pid()")
 
       assert {:error, message} = eval(context, "Enum.to_list(1..500_000_000)")
 
       # Either the heap cap or the timeout gets there first; both are the node
       # surviving something that would otherwise have taken a VM down.
       assert message =~ "died" or message =~ "longer than"
-      assert {:ok, still_working} = eval(context, "1 + 1")
-      assert still_working =~ "2"
+      assert {:ok, ^pid} = eval(context, "System.pid()")
+      assert {:ok, "2"} = eval(context, "1 + 1")
     end
 
     test "very long output is cut, and says so", %{context: context} do
@@ -235,14 +217,12 @@ defmodule Lemieux.Tools.EvalTest do
     end
 
     test "recovers cleanly when the local peer exits unexpectedly", %{context: context} do
-      assert {:ok, output} = eval(context, "1 + 1")
-      assert output =~ "2"
+      assert {:ok, "2"} = eval(context, "1 + 1")
 
       assert {:error, message} = eval(context, "System.halt(0)")
       assert message =~ "evaluation node"
 
-      assert {:ok, recovered} = eval(context, "2 + 2")
-      assert recovered =~ "4"
+      assert {:ok, "4"} = eval(context, "2 + 2")
     end
 
     test "tight IO loops keep capture process memory bounded to max_output" do

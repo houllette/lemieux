@@ -14,8 +14,9 @@ defmodule Lemieux.Benchmark.Runner do
   def run(%Manifest{} = manifest, runtimes, opts)
       when is_list(runtimes) and runtimes != [] and is_list(opts) do
     with :ok <- validate_runtimes(runtimes),
-         {:ok, repetitions} <- repetitions(opts),
-         {:ok, max_concurrency} <- max_concurrency(opts),
+         {:ok, repetitions} <- positive_count(opts, :repetitions, :invalid_repetitions),
+         {:ok, max_concurrency} <-
+           positive_count(opts, :max_concurrency, :invalid_max_concurrency),
          :ok <- validate_progress(opts),
          :ok <- validate_retry(opts),
          :ok <- validate_budget(opts) do
@@ -54,24 +55,20 @@ defmodule Lemieux.Benchmark.Runner do
         end)
       end)
 
-    cap = Keyword.get(opts, :cost_cap_usd)
+    budget = %{
+      cap: Keyword.get(opts, :cost_cap_usd),
+      reservation: Keyword.get(opts, :max_cost_per_attempt_usd)
+    }
 
-    reservation = Keyword.get(opts, :max_cost_per_attempt_usd)
-    budget = %{cap: cap, reservation: reservation}
-    state = %{results: [], actual: 0.0, reserved: 0.0, unknown: 0}
-
+    state = %{results: [], actual: 0.0, reserved: 0.0, unknown: 0, reason: nil}
     outcome = run_specs(specs, max_concurrency, opts, budget, state)
-
-    cap_reached? = outcome.remaining > 0 and is_number(cap) and outcome.actual >= cap
-    reservation_blocked? = outcome.remaining > 0 and outcome.reason == "cost_reservation"
-    aborted = cap_reached? or reservation_blocked?
 
     execution = %{
       "max_concurrency" => max_concurrency,
       "scheduled" => length(outcome.results),
       "planned" => length(specs),
-      "aborted" => aborted,
-      "reason" => if(aborted, do: outcome.reason || "cost_cap", else: nil),
+      "aborted" => not is_nil(outcome.reason),
+      "reason" => outcome.reason,
       "actual_cost_usd" => outcome.actual,
       "unknown_cost_runs" => outcome.unknown,
       "reserved_cost_usd" => outcome.reserved,
@@ -81,8 +78,7 @@ defmodule Lemieux.Benchmark.Runner do
     {outcome.results, execution}
   end
 
-  defp run_specs([], _concurrency, _opts, _budget, state),
-    do: Map.merge(state, %{remaining: 0, reason: nil})
+  defp run_specs([], _concurrency, _opts, _budget, state), do: state
 
   defp run_specs(specs, concurrency, opts, %{cap: nil} = budget, state) do
     # Without a cost cap, async_stream can refill each free slot immediately.
@@ -90,9 +86,7 @@ defmodule Lemieux.Benchmark.Runner do
     # Capped runs below still reserve a whole batch before starting it.
     results = run_batch(specs, concurrency, opts)
 
-    state
-    |> append_results(results, budget.reservation)
-    |> Map.merge(%{remaining: 0, reason: nil})
+    append_results(state, results, budget.reservation)
   end
 
   defp run_specs(specs, concurrency, opts, budget, state) do
@@ -101,11 +95,10 @@ defmodule Lemieux.Benchmark.Runner do
 
     cond do
       batch_size == 0 ->
-        reason = if is_number(budget.reservation), do: "cost_reservation", else: "cost_cap"
-        Map.merge(state, %{remaining: length(specs), reason: reason})
+        %{state | reason: "cost_reservation"}
 
-      is_number(budget.cap) and state.actual >= budget.cap ->
-        Map.merge(state, %{remaining: length(specs), reason: "cost_cap"})
+      state.actual >= budget.cap ->
+        %{state | reason: "cost_cap"}
 
       true ->
         {batch, rest} = Enum.split(specs, batch_size)
@@ -120,10 +113,11 @@ defmodule Lemieux.Benchmark.Runner do
     reserved = if is_number(reservation), do: reservation * length(results), else: 0.0
 
     %{
-      results: state.results ++ results,
-      actual: state.actual + actual,
-      reserved: state.reserved + reserved,
-      unknown: state.unknown + unknown
+      state
+      | results: state.results ++ results,
+        actual: state.actual + actual,
+        reserved: state.reserved + reserved,
+        unknown: state.unknown + unknown
     }
   end
 
@@ -232,8 +226,6 @@ defmodule Lemieux.Benchmark.Runner do
   # it; the result stands and no retry is spent.
   defp decided?(retry, result) do
     retry |> Keyword.fetch!(:when) |> then(& &1.(result)) == true
-  rescue
-    _error -> false
   catch
     _kind, _reason -> false
   end
@@ -356,17 +348,10 @@ defmodule Lemieux.Benchmark.Runner do
     length(names) == MapSet.size(MapSet.new(names))
   end
 
-  defp repetitions(opts) do
-    case Keyword.get(opts, :repetitions, 1) do
-      repetitions when is_integer(repetitions) and repetitions > 0 -> {:ok, repetitions}
-      _invalid -> {:error, :invalid_repetitions}
-    end
-  end
-
-  defp max_concurrency(opts) do
-    case Keyword.get(opts, :max_concurrency, 1) do
-      concurrency when is_integer(concurrency) and concurrency > 0 -> {:ok, concurrency}
-      _invalid -> {:error, :invalid_max_concurrency}
+  defp positive_count(opts, key, error) do
+    case Keyword.get(opts, key, 1) do
+      count when is_integer(count) and count > 0 -> {:ok, count}
+      _invalid -> {:error, error}
     end
   end
 
@@ -412,8 +397,6 @@ defmodule Lemieux.Benchmark.Runner do
       callback when is_function(callback, 1) ->
         try do
           callback.(event)
-        rescue
-          _error -> :ok
         catch
           _kind, _reason -> :ok
         end

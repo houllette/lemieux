@@ -127,8 +127,8 @@ defmodule Lemieux.CLI.Learning.Replay do
     with {:ok, cwd, guardian} <-
            Resource.acquire(
              fn _ -> copy(fixture.task.cwd, destination) end,
-             &remove/1,
-             abort: fn -> remove(destination) end
+             &Leases.remove/1,
+             abort: fn -> Leases.remove(destination) end
            ) do
       try do
         {:ok, grade(fixture, cwd, environment)}
@@ -140,13 +140,6 @@ defmodule Lemieux.CLI.Learning.Replay do
 
   defp copy(source, destination) do
     with {:ok, _} <- File.cp_r(source, destination), do: {:ok, destination}
-  end
-
-  defp remove(path) do
-    case File.rm_rf(path) do
-      {:ok, _} -> :ok
-      {:error, reason, _} -> {:error, reason}
-    end
   end
 
   @doc "Evaluates the replay workspace against the fixture's checks."

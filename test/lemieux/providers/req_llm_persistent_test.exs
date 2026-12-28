@@ -79,8 +79,8 @@ defmodule Lemieux.Providers.ReqLLMPersistentTest do
     owner = self()
     items = output_items()
 
-    {url, listener, server} =
-      HTTPFixture.server(
+    url =
+      HTTPFixture.url(
         fn path, _headers, json, _socket ->
           body = JSON.decode!(json)
           send(owner, {:wire, path, body})
@@ -94,11 +94,6 @@ defmodule Lemieux.Providers.ReqLLMPersistentTest do
         end,
         requests: 3
       )
-
-    on_exit(fn ->
-      Process.exit(server, :kill)
-      :gen_tcp.close(listener)
-    end)
 
     provider =
       Adapter.new(
@@ -209,10 +204,6 @@ defmodule Lemieux.Providers.ReqLLMPersistentTest do
 
     response = %{id: "r1", status: "completed", model: "gpt-6.3-astra", output: items}
 
-    Enum.map_join(
-      events ++ [%{type: "response.completed", response: response}],
-      "",
-      &("data: " <> JSON.encode!(&1) <> "\n\n")
-    )
+    HTTPFixture.openai_sse(events ++ [%{type: "response.completed", response: response}], nil)
   end
 end

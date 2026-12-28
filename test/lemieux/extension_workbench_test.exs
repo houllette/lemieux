@@ -98,8 +98,7 @@ defmodule Lemieux.ExtensionWorkbenchTest do
   end
 
   setup context do
-    workspace = Path.join(context.tmp_dir, "workspace")
-    File.mkdir_p!(workspace)
+    workspace = LemieuxTest.Paths.directory!(context.tmp_dir, "workspace")
     File.write!(Path.join(workspace, "source.txt"), "original")
 
     task = %{

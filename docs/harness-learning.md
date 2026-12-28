@@ -404,6 +404,10 @@ in these modules. The only local activation is a reviewed overlay file that
 | `Candidate`, `Evaluation`, `Frontier`, `State` | 1 | `sha256` | Immutable search archive and restart projection |
 | `Lemieux.Experiment.Plan` | 1 | `sha256` | Ordinary preregistered one-factor confirmation plan |
 
+When creating a discovery plan, omit `created_at` to use the current time
+or provide an ISO 8601 timestamp with a zero UTC offset. Invalid values
+return `{:error, :invalid_created_at}`.
+
 Every wire object is a string-keyed JSON object. `Lemieux.Contract`
 uses Elixir's compact standard-library JSON encoding and lowercase SHA-256.
 The digest covers the entire object except its own digest field and any

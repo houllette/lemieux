@@ -11,15 +11,10 @@ defmodule Lemieux.CLI.TUIPromptTest do
   alias Lemieux.CLI.Help
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.TUI
+  alias Lemieux.TUI.TestSupport
 
   defp run(argv) do
-    stderr =
-      capture_io(:stderr, fn ->
-        send(self(), {:status, CLI.run(argv, tui_runner: &TUI.main/2)})
-      end)
-
-    assert_received {:status, status}
-    {status, stderr}
+    with_io(:stderr, fn -> CLI.run(argv, tui_runner: &TUI.main/2) end)
   end
 
   defp opening(options),
@@ -71,13 +66,7 @@ defmodule Lemieux.CLI.TUIPromptTest do
     app = opening(options)
     assert app[:prompt] == "fix the bug"
 
-    {:ok, screen} = Lemieux.TUI.start_link(app ++ [test_mode: {80, 24}, name: nil])
-
-    try do
-      assert :sys.get_state(screen).user_state.history.queued == ["fix the bug"]
-    after
-      GenServer.stop(screen)
-    end
+    assert TestSupport.initial_screen(app).history.queued == ["fix the bug"]
   end
 
   test "lmx help options names it" do

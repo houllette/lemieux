@@ -82,7 +82,9 @@ defmodule Lemieux.CLI.Learning.CodexAuth do
 
   defp default_path, do: Path.join(@default_dir, "oauth-#{System.pid()}.json")
 
-  defp default_source do
+  @doc false
+  @spec default_source() :: Path.t()
+  def default_source do
     home = System.get_env("CODEX_HOME") || Path.join(System.user_home!(), ".codex")
     Path.join(home, "auth.json")
   end

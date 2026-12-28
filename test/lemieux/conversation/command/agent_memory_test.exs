@@ -2,25 +2,25 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureIO
-  alias Lemieux.{CLI, Conversation, Entry, Harness, Store}
+  import LemieuxTest.ProjectMemoryFixtures, only: [slash: 2]
+
+  alias Lemieux.{CLI, Conversation, Entry, Harness}
   alias Lemieux.CLI.AgentMemory, as: Workspace
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
   alias Lemieux.Conversation.Command.AgentMemory, as: Command
-  alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.AgentMemory
   alias Lemieux.Extensions.AgentMemory.Storage
   alias Lemieux.Providers.Scripted
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
   test "a person can list, inspect and withdraw the exact project revision without inference", %{
     tmp_dir: dir
   } do
-    cwd = Path.join(dir, "project")
-    File.mkdir_p!(Path.join(cwd, ".git"))
-    config = Path.join(dir, "config.json")
-    File.write!(config, ~s({"version":1,"agent_memory":"off"}))
+    cwd = Paths.git_root!(dir, "project")
+    config = Paths.file!(dir, "config.json", ~s({"version":1,"agent_memory":"off"}))
     command = fn args -> ["agent-memory" | args] ++ ["--config", config, "-C", cwd] end
     {:ok, settings} = Config.load(config)
     state = Options.state_dir(settings)
@@ -76,8 +76,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
   test "the slash command respects the live session ceiling and sends no provider request", %{
     tmp_dir: dir
   } do
-    runtime = :"agent_memory_operator_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    %{runtime: runtime, store: store} = LemieuxTest.SessionFixtures.runtime(dir)
     provider = Scripted.new([])
 
     {:ok, harness} =
@@ -88,49 +87,28 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
         supervisor: runtime,
         model: "test:scripted",
         provider: provider,
-        store: Store.JSONL.new(dir),
+        store: store,
         harness: harness
       )
 
     on_exit(fn -> if Process.alive?(session), do: GenServer.stop(session) end)
 
-    host =
-      Dispatch.new(
-        session: session,
-        commands: [Command],
-        say: fn _, text -> text end,
-        run: fn _, work ->
-          {:said, text} = work.()
-          text
-        end,
-        write: fn acc, _ -> acc end,
-        fold: fn acc, _ -> acc end,
-        react: fn acc, _ -> acc end
-      )
-
     conversation = Conversation.new(commands: [Command])
 
-    [effect] = Command.parse("list session", conversation)
-    assert Dispatch.perform(nil, host, effect) == "No saved session memories."
-    [effect] = Command.parse("list project", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "does not have access"
+    assert slash(session, "list session") == "No saved session memories."
+    assert slash(session, "list project") =~ "does not have access"
     assert [{:say, _usage}] = Command.parse("forget project export.format", conversation)
-    [effect] = Command.parse("set session export.format use  JSON Lines", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "export.format"
-    [effect] = Command.parse("search session JSON Lines", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "export.format"
-    [effect] = Command.parse("show session export.format", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "use  JSON Lines"
-    [effect] = Command.parse("status session", conversation)
-    assert Dispatch.perform(nil, host, effect) =~ "active"
+    assert slash(session, "set session export.format use  JSON Lines") =~ "export.format"
+    assert slash(session, "search session JSON Lines") =~ "export.format"
+    assert slash(session, "show session export.format") =~ "use  JSON Lines"
+    assert slash(session, "status session") =~ "active"
     assert Scripted.requests(provider) == []
   end
 
   test "JSON operator commands create and conditionally correct an explicit decision", %{
     tmp_dir: dir
   } do
-    config = Path.join(dir, "private.json")
-    File.write!(config, ~s({"version":1}))
+    config = Paths.file!(dir, "private.json", ~s({"version":1}))
 
     run = fn args ->
       capture_io(fn ->
@@ -147,7 +125,7 @@ defmodule Lemieux.Conversation.Command.AgentMemoryTest do
 
     assert next != id
     assert %{"excerpt" => "Use amber.", "expires_at" => expires} = run.(["show", "format"])
-    assert expires > System.os_time(:second)
+    assert is_integer(expires) and expires > System.os_time(:second)
     assert [%{"key" => "format", "excerpt" => "Use amber."}] = run.(["search", "amber"])
     assert [] = run.(["search", "quartz"])
     assert %{"forgotten" => "format"} = run.(["forget", "format", next])

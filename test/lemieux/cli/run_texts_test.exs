@@ -5,15 +5,15 @@ defmodule Lemieux.CLI.RunTextsTest do
   # in a sentence.
   use ExUnit.Case, async: true
 
-  import ExUnit.CaptureIO
+  import LemieuxTest.CLI, only: [assert_error: 3, lmx: 3, scripted: 1]
 
-  alias Lemieux.CLI
   alias Lemieux.CLI.Run
   alias Lemieux.CLI.State
   alias Lemieux.Conversation
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -27,35 +27,10 @@ defmodule Lemieux.CLI.RunTextsTest do
     }
   end
 
-  defp lmx(argv, context, extra) do
-    opts =
-      Keyword.merge(
-        [
-          store: context.store,
-          supervisor: context.supervisor,
-          cwd: context.tmp_dir,
-          stdin_terminal?: true
-        ],
-        extra
-      )
-
-    stdout =
-      capture_io(fn ->
-        capture_io(:stderr, fn -> send(self(), {:status, CLI.run(argv, opts)}) end)
-        |> then(&send(self(), {:stderr, &1}))
-      end)
-
-    assert_received {:status, status}
-    assert_received {:stderr, stderr}
-    %{status: status, stdout: stdout, stderr: stderr}
-  end
-
   # Standard error is the VM's, which async tests in other modules write to
   # at the same time; these are the lines an `lmx run` could have written.
   defp lmx_lines(stderr),
     do: stderr |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "lmx: "))
-
-  defp scripted(script), do: [provider: Scripted.new(script)]
 
   defp outside(_context) do
     dir = Path.join(System.tmp_dir!(), "lmx-run-texts-#{System.unique_integer([:positive])}")
@@ -135,8 +110,7 @@ defmodule Lemieux.CLI.RunTextsTest do
     # credentials found" alone; the notice that explained why it was looking
     # for a key at all was never printed.
     setup %{tmp_dir: tmp_dir} do
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version": 1}\n))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version": 1}\n))
       :ok = State.remember_model(tmp_dir, "ollama:llama3.2", chosen?: true)
       %{config: config}
     end
@@ -180,8 +154,7 @@ defmodule Lemieux.CLI.RunTextsTest do
       result =
         lmx(["run", "--config", "none", "hi"], context, env: %{}, program: "mix lmx")
 
-      assert result.status == {:error, 3}
-      assert result.stderr =~ "(mix lmx help models lists them)"
+      assert_error(result, 3, "(mix lmx help models lists them)")
     end
   end
 
@@ -189,22 +162,19 @@ defmodule Lemieux.CLI.RunTextsTest do
     setup [:outside]
 
     setup %{tmp_dir: tmp_dir} do
-      config = Path.join(tmp_dir, "config.json")
-      File.write!(config, ~s({"version": 1}\n))
+      config = Paths.file!(tmp_dir, "config.json", ~s({"version": 1}\n))
 
-      repo = Path.join(tmp_dir, "repo")
-      File.mkdir_p!(repo)
+      repo = Paths.directory!(tmp_dir, "repo")
+
       {_output, 0} = System.cmd("git", ["init", "-q"], cd: repo, stderr_to_stdout: true)
 
       %{config: config, repo: repo}
     end
 
     defp two_commands do
-      call = fn id, command -> %{id: id, name: "bash", arguments: %{"command" => command}} end
-
       scripted([
-        [{:tool_call, call.("c1", "echo one")}, {:done, :tool_calls}],
-        [{:tool_call, call.("c2", "echo two")}, {:done, :tool_calls}],
+        Scripted.tool_call("c1", "bash", %{"command" => "echo one"}),
+        Scripted.tool_call("c2", "bash", %{"command" => "echo two"}),
         Scripted.complete("done")
       ])
     end

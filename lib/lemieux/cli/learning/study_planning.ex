@@ -52,8 +52,7 @@ defmodule Lemieux.CLI.Learning.StudyPlanning do
       "seed_episodes" => seed_count,
       "target_episodes" => episodes,
       "maximum_registered_requests" => maximum_requests,
-      "proposed_shared_limits" =>
-        Map.new(limits, fn {key, value} -> {Atom.to_string(key), value} end),
+      "proposed_shared_limits" => Contract.json(Map.new(limits)),
       "ceiling_can_stop_sample" =>
         is_integer(limits[:max_requests]) and limits[:max_requests] < maximum_requests,
       "interpretation" => "planning_only_no_execution_or_efficacy_evidence"

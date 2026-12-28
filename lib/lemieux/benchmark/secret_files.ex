@@ -78,6 +78,19 @@ defmodule Lemieux.Benchmark.SecretFiles do
     dir |> walk("", []) |> Enum.filter(&secret?/1) |> Enum.sort()
   end
 
+  @doc "Rejects a fixture containing restricted filenames unless `:allow_secret_files` is true."
+  @spec check(dir :: Path.t(), opts :: keyword()) :: :ok | {:error, {:secret_files, [Path.t()]}}
+  def check(dir, opts), do: check_files(dir, Keyword.get(opts, :allow_secret_files, false))
+
+  defp check_files(_dir, true), do: :ok
+
+  defp check_files(dir, false) do
+    case find(dir) do
+      [] -> :ok
+      paths -> {:error, {:secret_files, paths}}
+    end
+  end
+
   @doc """
   Copies the tree at `source` to `destination`, leaving out secret-shaped
   files, and returns the relative paths it left out, sorted.

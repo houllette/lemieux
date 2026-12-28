@@ -69,7 +69,6 @@ defmodule VerifierExtension do
           "system" => @system,
           "max_turns" => 24,
           "max_tokens" => 4096,
-          "max_cost_usd" => 1.0,
           "reasoning_effort" => "default",
           "temperature" => 0.2,
           "tool_descriptions" => %{}

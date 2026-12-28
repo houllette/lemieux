@@ -93,7 +93,8 @@ jobs:
       - name: Check promotion source
         if: inputs.promotion_candidate == true
         run: test "$GITHUB_REF" = refs/heads/main
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      - &setup-beam
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-file: .tool-versions
           version-type: strict
@@ -144,21 +145,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
+      - *setup-beam
       # `mix ci` runs the suite, whose MCP and process fixtures are Python.
-      - uses: actions/setup-python@v7
+      - &setup-python
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: mix deps.get
-      # CI runs these on every push; a tag cut from a commit CI never passed
-      # still cannot publish a dead link or a private name. A manual run only
-      # reports them, so the platform builds can be qualified meanwhile.
+      # Mandatory for promotion candidates and fresh tag builds. An ordinary
+      # manual rehearsal reports issues without blocking archive qualification.
       - name: Check links and public wording
         continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') && inputs.promotion_candidate != true }}
         run: |
@@ -186,10 +185,9 @@ jobs:
           path: lemieux-eval.json
           if-no-files-found: error
 
-  # The exact archives of the latest stable release, which each platform's
-  # upgrade path and qualification start from, and the release-signing key
-  # its own tag pins. Fetched once, here, because the Linux build runs in a
-  # container without the GitHub CLI.
+  # Fetch the selected predecessor's archives and the key pinned at its tag
+  # once for all platforms. Historical rehearsals can name an older release.
+  # The Linux build container has no GitHub CLI.
   previous:
     name: Previous stable release
     needs: preflight
@@ -253,9 +251,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential perl autoconf m4 ca-certificates curl git unzip binutils procps
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+      - *checkout
       # The container runs as root over a checkout the runner user owns.
       - name: Trust the checkout
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -308,7 +304,8 @@ jobs:
         id: decision
         working-directory: dist/lmx
         run: mix lmx.upgrade.check --latest "${PREVIOUS_VERSION:-none}" --target linux --github-output "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
+      - &download-previous
+        uses: actions/download-artifact@v8
         if: needs.preflight.outputs.previous != ''
         with:
           name: previous-release
@@ -368,21 +365,14 @@ jobs:
     needs: [preflight, previous, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    defaults:
+    defaults: &release-shell
       run:
         shell: bash
         working-directory: dist/lmx
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
+      - *checkout
+      - *setup-beam
+      - *setup-python
       - uses: actions/download-artifact@v8
         with:
           name: native-linux
@@ -394,11 +384,7 @@ jobs:
           python ../../test/release_extension_smoke.py smoke-release/bin/lmx
           python ../../test/release_session_smoke.py smoke-release/bin/lmx
           python ../../test/release_stdin_smoke.py smoke-release/bin/lmx
-      - uses: actions/download-artifact@v8
-        if: needs.preflight.outputs.previous != ''
-        with:
-          name: previous-release
-          path: dist/lmx/previous-download
+      - *download-previous
       - name: Qualify actual previous and candidate archives
         if: needs.preflight.outputs.previous != ''
         env:
@@ -487,15 +473,10 @@ jobs:
     needs: [preflight, previous]
     if: needs.preflight.outputs.promote != 'true'
     runs-on: ${{ matrix.os }}
-    # The x86-64 macOS runner builds a release several times slower than the
-    # arm64 one, and the upgrade smoke builds five; 60 minutes left no margin
-    # (the first release run, 2026-10-05).
+    # The Intel macOS runner needs more time than the Apple silicon runner.
     timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-        working-directory: dist/lmx
-    strategy:
+    defaults: *release-shell
+    strategy: &native-platforms
       fail-fast: false
       matrix:
         include:
@@ -511,24 +492,11 @@ jobs:
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}
       PREVIOUS_VERSION: ${{ needs.preflight.outputs.previous }}
-      # Python on Windows reads files and command output in the ANSI code page
-      # unless told otherwise, and the smoke scripts read UTF-8: the notices,
-      # transcripts, release metadata. cp1252 failed on THIRD_PARTY_NOTICES in
-      # the first release run (2026-10-05).
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      # The smoke steps call `python`, which macOS images do not provide
-      # (they ship only Homebrew's `python3`); this puts it on every OS.
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
+      - *checkout
+      - *setup-beam
+      - *setup-python
       - run: mix deps.get
       # On Windows, test_helper.exs excludes the tests tagged :unix (shell,
       # signals, file modes, symbolic links).
@@ -539,11 +507,7 @@ jobs:
       - name: Check platform upgrade decision
         id: decision
         run: mix lmx.upgrade.check --latest "${PREVIOUS_VERSION:-none}" --target "$TARGET" --github-output "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
-        if: needs.preflight.outputs.previous != ''
-        with:
-          name: previous-release
-          path: dist/lmx/previous-download
+      - *download-previous
       - name: Verify and unpack the exact previous stable archive
         if: needs.preflight.outputs.previous != ''
         run: |
@@ -584,38 +548,20 @@ jobs:
     needs: build
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: dist/lmx
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Apple silicon. State the archive's minimum macOS version in the
-          # release notes; the job summary records it.
-          - {name: macOS arm64 (unsigned), os: macos-15, target: macos_silicon, artifact: lmx_macos_silicon.tar.gz}
-          # GitHub-hosted x86-64 macOS, on the same macOS release as the arm64 build.
-          - {name: macOS x86-64 (unsigned), os: macos-15-intel, target: macos, artifact: lmx_macos.tar.gz}
-          # Experimental: lmx's bash tool needs Git for Windows' bash, and
-          # WSL2 users should run the Linux archive instead.
-          - {name: Windows x86-64 (experimental), os: windows-2025, target: windows, artifact: lmx_windows.tar.gz}
-    env:
+    defaults: *release-shell
+    strategy: *native-platforms
+    # Windows defaults to the ANSI code page. Installed smoke checks read
+    # UTF-8 notices and transcripts, which failed under cp1252.
+    env: &archive-env
       TARGET: ${{ matrix.target }}
       ARTIFACT: ${{ matrix.artifact }}
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@v8
+      - *checkout
+      - *setup-beam
+      - *setup-python
+      - &download-native
+        uses: actions/download-artifact@v8
         with:
           name: native-${{ matrix.target }}
           path: dist/lmx
@@ -670,41 +616,14 @@ jobs:
     if: needs.preflight.outputs.previous != ''
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: dist/lmx
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Apple silicon. State the archive's minimum macOS version in the
-          # release notes; the job summary records it.
-          - {name: macOS arm64 (unsigned), os: macos-15, target: macos_silicon, artifact: lmx_macos_silicon.tar.gz}
-          # GitHub-hosted x86-64 macOS, on the same macOS release as the arm64 build.
-          - {name: macOS x86-64 (unsigned), os: macos-15-intel, target: macos, artifact: lmx_macos.tar.gz}
-          # Experimental: lmx's bash tool needs Git for Windows' bash, and
-          # WSL2 users should run the Linux archive instead.
-          - {name: Windows x86-64 (experimental), os: windows-2025, target: windows, artifact: lmx_windows.tar.gz}
-    env:
-      TARGET: ${{ matrix.target }}
-      ARTIFACT: ${{ matrix.artifact }}
-      PYTHONUTF8: "1"
+    defaults: *release-shell
+    strategy: *native-platforms
+    env: *archive-env
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      - uses: actions/download-artifact@v8
-        with:
-          name: native-${{ matrix.target }}
-          path: dist/lmx
+      - *checkout
+      - *setup-beam
+      - *setup-python
+      - *download-native
       - uses: actions/download-artifact@v8
         with:
           name: previous-release
@@ -714,7 +633,6 @@ jobs:
           name: upgrade-mode-${{ matrix.target }}
           path: dist/lmx
       - name: Qualify actual previous and candidate archives
-        if: needs.preflight.outputs.previous != ''
         run: |
           UPGRADE_MODE=$(cat "upgrade-mode-$TARGET.txt")
           test "$UPGRADE_MODE" = hot || test "$UPGRADE_MODE" = restart
@@ -737,21 +655,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, macos-15-intel]
-    defaults:
-      run:
-        shell: bash
-        working-directory: dist/lmx
+    defaults: *release-shell
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          version-file: .tool-versions
-          version-type: strict
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
+      - *checkout
+      - *setup-beam
+      - *setup-python
       - run: mix deps.get
       - name: Exercise live upgrade and restart fallback
         run: python ../../test/release_upgrade_smoke.py
@@ -777,12 +685,8 @@ jobs:
             RESULTS=${RESULTS/skipped/success}
           fi
           test "$RESULTS" = "$expected"
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
+      - *checkout
+      - *setup-python
       - uses: actions/download-artifact@v8
         if: needs.preflight.outputs.promote == 'true'
         with:
@@ -919,8 +823,6 @@ jobs:
             cat "$RUNNER_TEMP/view.err" >&2
             exit 1
           fi
-      # The local driver reconciles this exact run and compares the draft
-      # before it signs. The private key stays on the maintainer's machine.
       - name: Next steps for the maintainer
         run: |
           cat <<EOF | tee -a "$GITHUB_STEP_SUMMARY"

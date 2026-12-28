@@ -72,7 +72,7 @@ defmodule Lemieux.Tool.Receipt do
   @spec record(context :: Tool.context(), receipt :: map()) :: :ok | {:error, :not_json}
   def record(%{session: session, call_id: call_id} = context, receipt)
       when is_pid(session) and is_binary(call_id) and is_map(receipt) do
-    if json?(receipt) do
+    if Tool.json_shape?(receipt) do
       send(session, {:tool_receipt, context[:tool_execution_ref], call_id, receipt})
       :ok
     else
@@ -100,8 +100,9 @@ defmodule Lemieux.Tool.Receipt do
         ) :: Lemieux.Tools.result()
   def lost(call, descriptor, reported, loss, happened)
       when loss in [:crashed, :timeout, :cancelled, :session_ended] and is_binary(happened) do
-    unknown? = unknown?(descriptor, reported, loss)
-    output = if unknown?, do: happened <> consequence(descriptor, reported, loss), else: happened
+    external? = is_map(reported) or external?(descriptor)
+    unknown? = external? or loss == :session_ended
+    output = if unknown?, do: happened <> consequence(external?, reported), else: happened
 
     %{
       call_id: call.id,
@@ -123,26 +124,17 @@ defmodule Lemieux.Tool.Receipt do
   def reported(result, nil), do: result
   def reported(result, receipt) when is_map(receipt), do: with_receipt(result, receipt, false)
 
-  defp unknown?(_descriptor, _reported, :session_ended), do: true
-  defp unknown?(_descriptor, reported, _loss) when is_map(reported), do: true
-  defp unknown?(nil, _reported, _loss), do: false
-  defp unknown?(descriptor, _reported, _loss), do: Descriptor.receipt?(descriptor)
+  defp external?(nil), do: false
+  defp external?(descriptor), do: Descriptor.receipt?(descriptor)
 
   # What the model should make of an unknown outcome, in the order it needs
   # it: whether the effect may have happened, and what it has to go on.
-  defp consequence(descriptor, reported, loss) do
-    external? = is_map(reported) or (descriptor != nil and Descriptor.receipt?(descriptor))
-
+  defp consequence(external?, reported) do
     effect =
-      cond do
-        external? ->
-          " Its effects are external and may have happened; check before repeating the call."
-
-        loss == :session_ended ->
-          " It may or may not have run; check before repeating it."
-
-        true ->
-          ""
+      if external? do
+        " Its effects are external and may have happened; check before repeating the call."
+      else
+        " It may or may not have run; check before repeating it."
       end
 
     case reported do
@@ -168,14 +160,4 @@ defmodule Lemieux.Tool.Receipt do
   defp put_present(map, _key, nil), do: map
   defp put_present(map, _key, false), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)
-
-  defp json?(value) when is_binary(value) or is_number(value) or is_boolean(value), do: true
-  defp json?(nil), do: true
-  defp json?(value) when is_list(value), do: Enum.all?(value, &json?/1)
-
-  defp json?(value) when is_map(value) do
-    Enum.all?(value, fn {key, nested} -> is_binary(key) and json?(nested) end)
-  end
-
-  defp json?(_value), do: false
 end

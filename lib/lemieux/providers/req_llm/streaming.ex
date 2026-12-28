@@ -21,7 +21,6 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   alias ReqLLM.Message.ContentPart
   alias ReqLLM.StreamResponse
 
-  # Every name a request's generated-token limit goes by.
   @output_limits [:max_tokens, :max_completion_tokens, :max_output_tokens]
 
   # `req_llm` prices the usage it reports from the same tariff and leaves the
@@ -81,9 +80,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     end
   end
 
-  # Only a model the person's own daemon serves: the adapter moduledoc says why every
-  # other model is left to its server. A limit already set wins, and so does
-  # one the catalog publishes, which `req_llm` would send itself.
+  # Leave published Ollama limits to ReqLLM. The adapter documents the local fallback.
   defp put_local_max_tokens(options, %{provider: :ollama} = model, cap) when is_integer(cap) do
     if Wire.local_daemon?(options) and not output_limited?(options) and
          not published_limit?(model),
@@ -193,7 +190,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     try do
       do_stream_at(request, target, options, emit, state, model, served, reference)
     after
-      drain_receipt(reference)
+      Route.drain_receipt(reference)
     end
   end
 
@@ -207,20 +204,17 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     # reference, and must never receive these messages as its own.
     facts = make_ref()
 
-    {outcome, metadata, stream_ref} =
+    {outcome, metadata} =
       case stream_response(request, target, options, ctx) do
         {:ok, response} ->
-          {result, metadata} =
-            ResponseMetadata.capture(
-              response,
-              state.response_metadata,
-              &process(&1, emit, route, facts, reference)
-            )
-
-          {result, metadata, reference}
+          ResponseMetadata.capture(
+            response,
+            state.response_metadata,
+            &process(&1, emit, route, facts, reference)
+          )
 
         {:error, reason} ->
-          {{:error, Route.request_error(route, reason)}, %{}, nil}
+          {{:error, Route.request_error(route, reason)}, %{}}
       end
 
     # Drained either way, so nothing is left in a caller's mailbox. A route owns
@@ -246,7 +240,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
       if result.usage, do: emit.({:usage, json(result.usage)})
       report_served_window(served, emit)
       emit.({:done, result.finish_reason || :stop})
-      if stream_ref, do: Route.after_stream(route, request, stream_ref)
+      Route.after_stream(route, request, reference)
       :ok
     else
       {:error, error} ->
@@ -254,14 +248,6 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
          error
          |> stream_error(stream, target)
          |> ProviderError.recognize_overflow(Wire.wire_provider(target))}
-    end
-  end
-
-  defp drain_receipt(reference) do
-    receive do
-      {^reference, :receipt, _receipt} -> drain_receipt(reference)
-    after
-      0 -> :ok
     end
   end
 
@@ -293,15 +279,10 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
 
   # ReqLLM reports an OpenAI-compatible server's error event — sent inside a
   # `200` stream, mid-answer — as the bare sentence, which classified as
-  # `:other` and was never retried. `process/4` saw the event itself, so the
+  # `:other` and was never retried. `process/5` saw the event itself, so the
   # sentence is known to be the provider breaking off, not an untyped mystery.
   defp stream_error(detail, %{error: detail} = stream, target) when is_binary(detail),
-    do: %Interrupted{
-      provider: Wire.wire_provider(target),
-      finish_reason: :error,
-      detail: detail,
-      code: Map.get(stream, :code)
-    }
+    do: reported_interruption(:error, stream, target)
 
   defp stream_error(error, _stream, _target), do: error
 
@@ -314,7 +295,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   # the terminal marker a finished answer carries, and the sentence and code of
   # an error it reported inside a successful response. The code is what tells
   # a policy refusal (`cyber_policy`) or an overflow from the provider breaking
-  # off (#32). Gathered from the process's own mailbox, where `process/4` left
+  # off (#32). Gathered from the process's own mailbox, where `process/5` left
   # them.
   defp stream_facts(facts, acc \\ %{terminal?: false, error: nil, code: nil}) do
     receive do
@@ -351,20 +332,10 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   end
 
   defp interruption(%{finish_reason: :error}, stream, target),
-    do: %Interrupted{
-      provider: Wire.wire_provider(target),
-      finish_reason: :error,
-      detail: stream.error,
-      code: Map.get(stream, :code)
-    }
+    do: reported_interruption(:error, stream, target)
 
   defp interruption(result, %{error: detail} = stream, target) when is_binary(detail),
-    do: %Interrupted{
-      provider: Wire.wire_provider(target),
-      finish_reason: Map.get(result, :finish_reason),
-      detail: detail,
-      code: Map.get(stream, :code)
-    }
+    do: reported_interruption(Map.get(result, :finish_reason), stream, target)
 
   # ReqLLM calls a stream that ended without its terminal event `:incomplete`.
   # For Claude that indicates a cut stream. Elsewhere it is left to
@@ -378,6 +349,15 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   end
 
   defp interruption(_result, _stream, _target), do: nil
+
+  defp reported_interruption(finish_reason, stream, target) do
+    %Interrupted{
+      provider: Wire.wire_provider(target),
+      finish_reason: finish_reason,
+      detail: stream.error,
+      code: Map.get(stream, :code)
+    }
+  end
 
   defp keep_partial(result, emit) do
     case partial_payload(result) do
@@ -456,7 +436,7 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   @spec check_answered(result :: map(), model :: String.t()) ::
           :ok | {:error, {:unanswered, String.t(), term()}}
   def check_answered(result, model) do
-    if answered?(result), do: :ok, else: {:error, unanswered(result, model)}
+    if answered?(result), do: :ok, else: {:error, {:unanswered, model, result.finish_reason}}
   end
 
   defp answered?(%{message: %Message{} = message} = result) do
@@ -475,10 +455,6 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
   defp content_part?(%{text: text}) when is_binary(text), do: text != ""
   defp content_part?(_part), do: false
 
-  defp unanswered(result, model) do
-    {:unanswered, model, result.finish_reason}
-  end
-
   defp put_tools(options, []), do: options
   defp put_tools(options, tools), do: Keyword.put(options, :tools, Enum.map(tools, &tool/1))
 
@@ -487,10 +463,9 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
       name: Tool.name(tool),
       description: Tool.description(tool),
       parameter_schema: Tool.schema(tool),
-      # req_llm can execute tools itself; lemieux does not let it. Execution goes
-      # through `Lemieux.Tools.run/4`, which is where hooks, the transcript entry and
-      # the crash handling live. The callback exists because the struct requires one,
-      # and reaching it means something bypassed the loop.
+      # ReqLLM requires a callback. Invoking it would bypass the loop and
+      # the hooks in Lemieux.Tools.run/5. Session.ToolWave records results
+      # in the transcript and handles tool crashes.
       callback: fn _args ->
         raise "lemieux executes its own tools; req_llm should never call this"
       end
@@ -503,12 +478,8 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
     |> Enum.map(fn call ->
       arguments = call.function[:arguments] || call.function["arguments"]
 
-      %{
-        id: call.id,
-        name: call.function[:name] || call.function["name"],
-        arguments: normalized_arguments(arguments)
-      }
-      |> put_argument_error(arguments)
+      %{id: call.id, name: call.function[:name] || call.function["name"]}
+      |> put_arguments(arguments)
       |> put_lost_arguments(call)
     end)
   end
@@ -571,17 +542,10 @@ defmodule Lemieux.Providers.ReqLLM.Streaming do
 
   def decode_arguments(other), do: {:error, {:expected_object, other}}
 
-  defp normalized_arguments(arguments) do
+  defp put_arguments(call, arguments) do
     case decode_arguments(arguments) do
-      {:ok, decoded} -> decoded
-      {:error, _reason} -> %{}
-    end
-  end
-
-  defp put_argument_error(call, arguments) do
-    case decode_arguments(arguments) do
-      {:ok, _decoded} -> call
-      {:error, reason} -> Map.put(call, :argument_error, reason)
+      {:ok, decoded} -> Map.put(call, :arguments, decoded)
+      {:error, reason} -> Map.merge(call, %{arguments: %{}, argument_error: reason})
     end
   end
 

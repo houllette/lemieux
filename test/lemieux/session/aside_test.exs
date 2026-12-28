@@ -14,32 +14,21 @@ defmodule Lemieux.Session.AsideTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Session.Aside
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"aside_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
   defp session(context, script, opts \\ []) do
-    provider = Scripted.new(script)
+    defaults = [
+      system: "Original task instructions",
+      tools: [Lemieux.Tools.Write],
+      cwd: context.tmp_dir
+    ]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          system: "Original task instructions",
-          tools: [Lemieux.Tools.Write],
-          subscriber: self(),
-          cwd: context.tmp_dir
-        ] ++ opts
-      )
+    {session, provider} =
+      SessionFixtures.start_session(context, script, defaults ++ opts)
 
     {session, provider, Session.id(session)}
   end
@@ -156,8 +145,7 @@ defmodule Lemieux.Session.AsideTest do
     assert_receive :aside_started
     assert {:error, :busy} = Session.aside(session, judge())
     assert {:error, :busy} = Session.prompt(session, "now")
-    assert :ok = Session.cancel(session)
-    assert_receive {:lemieux, ^id, {:finished, :cancelled}}
+    SessionFixtures.cancel_turn(session, id)
 
     :ok = Session.prompt(session, "continue")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -193,8 +181,6 @@ defmodule Lemieux.Session.AsideTest do
 
           receive do
             :release -> Scripted.complete("verdict")
-          after
-            5_000 -> Scripted.complete("verdict")
           end
         end,
         Scripted.complete("next")
@@ -204,8 +190,7 @@ defmodule Lemieux.Session.AsideTest do
     assert_receive {:aside_started, turn}
     assert :ok = Session.steer(session, "also this")
     send(turn, :release)
-    assert_receive {:lemieux, ^id, {:finished, :stop}}
-    assert length(Scripted.requests(provider)) == 1
+    SessionFixtures.assert_finished(id, :stop, provider, requests: 1)
 
     :ok = Session.prompt(session, "go")
     assert_receive {:lemieux, ^id, {:finished, :stop}}

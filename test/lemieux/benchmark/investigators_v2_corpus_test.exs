@@ -77,13 +77,6 @@ defmodule Lemieux.Benchmark.InvestigatorsV2CorpusTest do
       assert task.cwd == Path.join([@corpus, "repos", task.id])
       assert File.dir?(task.cwd), "#{task.id}: fixture directory #{task.cwd} is missing"
       assert File.regular?(Path.join([@corpus, "answers", "#{task.id}.txt"])), task.id
-
-      files = fixture_files(task.cwd)
-      assert length(files) == metadata["fixture_files"], "#{task.id}: fixture_files is stale"
-      assert metadata["minimum_files"] <= length(files), task.id
-
-      bytes = files |> Enum.map(&elem(&1, 1)) |> Enum.sum()
-      assert bytes == metadata["fixture_bytes"], "#{task.id}: fixture_bytes is stale"
     end
   end
 
@@ -94,12 +87,20 @@ defmodule Lemieux.Benchmark.InvestigatorsV2CorpusTest do
       files = fixture_files(task.cwd)
       bytes = files |> Enum.map(&elem(&1, 1)) |> Enum.sum()
 
+      assert length(files) == task.metadata["fixture_files"], "#{task.id}: fixture_files is stale"
+      assert task.metadata["minimum_files"] <= length(files), task.id
+      assert bytes == task.metadata["fixture_bytes"], "#{task.id}: fixture_bytes is stale"
+
       assert bytes >= @min_bytes, "#{task.id}: #{bytes} bytes, expected at least #{@min_bytes}"
 
       assert length(files) >= @min_files,
              "#{task.id}: #{length(files)} files, expected at least #{@min_files}"
 
-      dirs = files |> Enum.map(fn {path, _size} -> Path.dirname(path) end) |> Enum.uniq()
+      dirs =
+        files
+        |> Enum.map(fn {path, _size} -> Path.dirname(path) end)
+        |> Enum.uniq()
+        |> List.delete(".")
 
       assert length(dirs) >= @min_dirs,
              "#{task.id}: #{length(dirs)} directories, expected #{@min_dirs}"

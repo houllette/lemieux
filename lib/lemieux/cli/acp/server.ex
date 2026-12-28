@@ -272,12 +272,10 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   defp request("session/prompt", params, id, state) do
-    with {:ok, session_id, _session} <- Sessions.fetch(state, params),
+    with {:ok, session_id, session} <- Sessions.fetch(state, params),
          {:ok, text} <- Sessions.prompt_text(params["prompt"]),
          {:ok, result, state} <-
            Sessions.call(state, session_id, &Session.prompt(&1, text), &drop_dead/2) do
-      session = state.sessions[session_id]
-
       case result do
         :ok ->
           update(state, session_id, running(state.version))
@@ -304,7 +302,6 @@ defmodule Lemieux.CLI.ACP.Server do
       reply(state, id, %{})
     else
       {:dead, state} -> failure(state, id, -32_603, "Session is no longer running")
-      {:ok, {:error, reason}, state} -> operation_error(state, id, reason)
       {:error, reason} -> operation_error(state, id, reason)
     end
   end
@@ -334,12 +331,13 @@ defmodule Lemieux.CLI.ACP.Server do
       reply(state, id, %{})
     else
       {:dead, state} -> failure(state, id, -32_603, "Session is no longer running")
-      {:ok, _error, state} -> failure(state, id, -32_602, "Invalid steering request")
       _error -> failure(state, id, -32_602, "Invalid steering request")
     end
   end
 
   defp request("_lemieux/fork", params, id, state) do
+    message = "Fork requires an idle session and a safe transcript boundary"
+
     with {:ok, session_id, session} <- Sessions.fetch(state, params),
          true <- map_size(state.sessions) < Sessions.max_sessions(),
          {:ok, %{status: :idle, cwd: cwd}, state} <-
@@ -368,20 +366,10 @@ defmodule Lemieux.CLI.ACP.Server do
         failure(state, id, -32_603, "Session is no longer running")
 
       {:error, state, _reason} ->
-        failure(
-          state,
-          id,
-          -32_602,
-          "Fork requires an idle session and a safe transcript boundary"
-        )
+        failure(state, id, -32_602, message)
 
       _error ->
-        failure(
-          state,
-          id,
-          -32_602,
-          "Fork requires an idle session and a safe transcript boundary"
-        )
+        failure(state, id, -32_602, message)
     end
   end
 
@@ -399,14 +387,6 @@ defmodule Lemieux.CLI.ACP.Server do
     else
       {:dead, state} ->
         failure(state, id, -32_603, "Session is no longer running")
-
-      {:ok, _error, state} ->
-        failure(
-          state,
-          id,
-          -32_602,
-          "Configure accepts one supported model or reasoningEffort setting on an idle session"
-        )
 
       _error ->
         failure(
@@ -439,9 +419,6 @@ defmodule Lemieux.CLI.ACP.Server do
 
       {:error, {:unknown_session, _id} = reason} ->
         operation_error(state, id, reason)
-
-      {:ok, _error, state} ->
-        failure(state, id, -32_602, "Unsupported or busy session configuration")
 
       _error ->
         failure(state, id, -32_602, "Unsupported or busy session configuration")
@@ -489,17 +466,7 @@ defmodule Lemieux.CLI.ACP.Server do
   end
 
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
-    pending =
-      Map.reject(state.pending, fn {_id, pending} ->
-        if Map.get(pending, :monitor) == ref do
-          release(pending, {:error, :ecanceled})
-          true
-        else
-          false
-        end
-      end)
-
-    state = %{state | pending: pending}
+    state = cancel_pending(state, &(Map.get(&1, :monitor) == ref))
 
     case Enum.find(state.sessions, fn {_id, session} -> session.pid == pid end) do
       {id, _session} -> {:noreply, drop_dead(state, id)}
@@ -655,12 +622,8 @@ defmodule Lemieux.CLI.ACP.Server do
   defp accepted(state, _id, _entry), do: state
 
   defp drop_dead(state, id) do
-    if Map.has_key?(state.sessions, id) do
-      state = finish(state, id, :error)
-      %{state | sessions: Map.delete(state.sessions, id)}
-    else
-      state
-    end
+    state = finish(state, id, :error)
+    %{state | sessions: Map.delete(state.sessions, id)}
   end
 
   defp finish(state, id, reason) do
@@ -676,18 +639,10 @@ defmodule Lemieux.CLI.ACP.Server do
           "stopReason" => if(reason == :error, do: "error", else: Wire.stop_reason(reason))
         })
 
-    pending =
-      Map.reject(state.pending, fn {_key, pending} ->
-        if pending.session_id == id do
-          release(pending, {:error, :ecanceled})
-          true
-        else
-          false
-        end
-      end)
+    state = cancel_pending(state, &(&1.session_id == id))
 
     state =
-      Sessions.put(%{state | pending: pending}, id, %{
+      Sessions.put(state, id, %{
         session
         | prompt: nil,
           prompt_error: nil,
@@ -801,6 +756,17 @@ defmodule Lemieux.CLI.ACP.Server do
             state
         end
     end
+  end
+
+  defp cancel_pending(state, matches?) do
+    remaining =
+      Map.reject(state.pending, fn {_id, pending} ->
+        cancel? = matches?.(pending)
+        if cancel?, do: release(pending, {:error, :ecanceled})
+        cancel?
+      end)
+
+    %{state | pending: remaining}
   end
 
   defp release(%{kind: :filesystem} = pending, result) do

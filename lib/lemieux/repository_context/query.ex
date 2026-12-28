@@ -42,8 +42,6 @@ defmodule Lemieux.RepositoryContext.Query do
 
   defp fetch(%{backend: {module, data}, id: id}, request) do
     module.query(data, Map.put(request, :repository, id))
-  rescue
-    _error -> {:error, :unavailable}
   catch
     _kind, _reason -> {:error, :unavailable}
   end
@@ -57,9 +55,11 @@ defmodule Lemieux.RepositoryContext.Query do
 
       state = Enum.reduce(Map.get(batch, :limitations, []), state, &note(&2, &1))
 
-      batch.items
-      |> Stream.take(max(0, limits.max_candidates - state.seen) + 1)
-      |> Enum.reduce_while(state, &consume_item(&1, batch, repo, request, limits, context, &2))
+      Enum.reduce_while(
+        batch.items,
+        state,
+        &consume_item(&1, batch, repo, request, limits, context, &2)
+      )
     else
       note(state, "index unavailable (malformed evidence)")
     end
@@ -194,9 +194,7 @@ defmodule Lemieux.RepositoryContext.Query do
     if request.query == "" or repo.paths == [] do
       state
     else
-      repo.paths
-      |> Enum.take(limits.max_candidates + 1)
-      |> Enum.reduce_while(state, &fallback_path(&1, repo, request, limits, context, &2))
+      Enum.reduce_while(repo.paths, state, &fallback_path(&1, repo, request, limits, context, &2))
     end
   end
 
@@ -299,8 +297,8 @@ defmodule Lemieux.RepositoryContext.Query do
 
     base = @warning <> "\n[results limited by host budgets]\n"
 
-    # Adapter notes are data too. Budget the mandatory header and each note
-    # before results; quotes/backslashes can double their encoded size.
+    # JSON escaping can expand both adapter notes and source excerpts.
+    # Budget the encoded header and notes before admitting results.
     {header, shown} =
       Enum.reduce(notes, {base, 0}, fn note, {text, shown} ->
         next = text <> clip(note, 90) <> "\n"
@@ -311,8 +309,7 @@ defmodule Lemieux.RepositoryContext.Query do
       end)
 
     truncated = truncated or shown < MapSet.size(state.notes)
-    # Account for JSON escaping too: a source full of quotes/control characters
-    # must not exceed the token allowance only once the provider encodes it.
+
     {items, text} =
       Enum.reduce(selected, {[], header}, fn item, {kept, text} ->
         next = text <> format(item)
@@ -379,13 +376,7 @@ defmodule Lemieux.RepositoryContext.Query do
     symbol = String.downcase(item["symbol"])
     query = String.downcase(query)
 
-    match =
-      cond do
-        query == "" -> 0
-        symbol == query -> 100
-        String.contains?(symbol, query) -> 50
-        true -> 0
-      end
+    match = if query != "" and symbol == query, do: 1, else: 0
 
     # Query relevance is an ordering, not a weight that enough unrelated
     # edges can overwhelm. Identical names in separate repositories are

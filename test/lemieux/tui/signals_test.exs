@@ -27,29 +27,17 @@ defmodule Lemieux.TUI.SignalsTest do
     end
   end
 
+  # SIGHUP must still end the VM when its terminal closes. Only inspect the
+  # handlers this screen added, since a host can have its own signal traps.
   test "a screen traps SIGTERM alone, and releases exactly what it trapped" do
     before = handlers()
     traps = Signals.trap(self())
 
-    assert [sigterm: id] = traps
-    assert [{_module, {:sigterm, ^id}}] = handlers() -- before
-
-    assert Signals.release(traps) == :ok
-    wait_for_handlers(before)
-  end
-
-  # A closed terminal hangs up the VM, and a trapped SIGHUP is one the VM no
-  # longer ends on: with the screen's input poll spinning on the dead
-  # terminal, nothing was left to stop it.
-  test "SIGHUP is never trapped, so a closed terminal still ends the VM" do
-    before = handlers()
-    traps = Signals.trap(self())
-
     try do
-      refute Keyword.has_key?(traps, :sighup)
-      refute Enum.any?(handlers(), &match?({_module, {:sighup, _id}}, &1))
+      assert [sigterm: id] = traps
+      assert [{_module, {:sigterm, ^id}}] = handlers() -- before
     after
-      Signals.release(traps)
+      assert Signals.release(traps) == :ok
       wait_for_handlers(before)
     end
   end

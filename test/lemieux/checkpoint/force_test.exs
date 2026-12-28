@@ -12,8 +12,7 @@ defmodule Lemieux.Checkpoint.ForceTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: tmp_dir} do
-    work = Path.join(tmp_dir, "work")
-    File.mkdir_p!(work)
+    work = LemieuxTest.Paths.directory!(tmp_dir, "work")
     File.write!(Path.join(work, "a.txt"), "a0\n")
     File.write!(Path.join(work, "b.txt"), "b0\n")
     %{store: Path.join(tmp_dir, "checkpoints"), work: work}

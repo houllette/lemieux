@@ -3,7 +3,6 @@
 The worksheet is a review aid: regex completion and designated-source matches
 are not a semantic entailment judge. Keep raw answers/transcripts under tmp/.
 """
-import hashlib
 import json
 import random
 import re

@@ -38,7 +38,6 @@ defmodule Lemieux.TUI.TerminalStartTest do
       assert message =~ "needs an interactive terminal"
       assert message =~ "Device not configured (os error 6)"
       assert message =~ "lmx run PROMPT"
-      assert Process.alive?(self())
     end
 
     test "leaves exits untrapped and no exit message behind" do
@@ -61,6 +60,15 @@ defmodule Lemieux.TUI.TerminalStartTest do
 
       assert Process.alive?(pid)
       assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+    end
+  end
+
+  describe "start_screen/3" do
+    test "the way out names the command a source checkout has" do
+      assert {:error, message} = TUI.start_screen(NoTerminal, [], "mix lmx")
+
+      assert message =~ "`mix lmx run PROMPT`"
+      refute message =~ "`lmx run PROMPT`"
     end
   end
 

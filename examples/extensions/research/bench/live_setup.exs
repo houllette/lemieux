@@ -25,7 +25,10 @@ defmodule ResearchBench.LiveSetup do
 
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.SystemOne
+  alias Lemieux.Extensions.Web.Brave
   alias Lemieux.Ixway
+  alias Lemieux.Tools.WebFetch
+  alias Lemieux.Tools.WebSearch
 
   @default_model "ixway:gpt-6-luna"
 
@@ -84,6 +87,71 @@ defmodule ResearchBench.LiveSetup do
       {:ok, provider} -> provider
       {:unavailable, reason} -> raise "the guided arm needs a System One provider, but #{reason}"
     end
+  end
+
+  @doc "The Brave setting for retrieval-only diagnostics, which handle missing keys themselves."
+  @spec brave_key(config :: Config.t() | nil) :: String.t() | nil
+  def brave_key(config \\ config()) do
+    System.get_env("BRAVE_SEARCH_API_KEY") || Config.web_search_api_key(config, "brave")
+  end
+
+  @doc "Require a search key before selecting the model for a live comparison."
+  @spec brave_key!(config :: Config.t() | nil, message :: String.t()) :: String.t()
+  def brave_key!(config, message) do
+    case brave_key(config) do
+      key when is_binary(key) and key != "" -> key
+      _ -> raise message
+    end
+  end
+
+  @doc "One synthesis request with the model and effort selected for this suite."
+  @spec session(selection :: map(), directory :: String.t()) :: keyword()
+  def session(selection, directory) do
+    [
+      provider: selection.provider,
+      model: selection.model,
+      sessions_dir: Path.join(System.tmp_dir!(), directory),
+      session_options: [max_turns: 1, max_requests: 1, reasoning_effort: selection.effort]
+    ]
+  end
+
+  @doc "Give a single iterative attempt its own search, page and model request budgets."
+  @spec iterative(
+          session :: keyword(),
+          brave :: Brave.t(),
+          fetch :: WebFetch.t(),
+          system :: String.t(),
+          denial :: String.t()
+        ) :: keyword()
+  def iterative(session, brave, fetch, system, denial) do
+    counts = :atomics.new(2, [])
+
+    bounded = fn call, _context ->
+      case call.name do
+        "web_search" ->
+          if :atomics.add_get(counts, 1, 1) <= 3,
+            do: :allow,
+            else: {:deny, "Research search limit reached (3)"}
+
+        "web_fetch" ->
+          if :atomics.add_get(counts, 2, 1) <= 8,
+            do: :allow,
+            else: {:deny, "Research page limit reached (8)"}
+
+        _ ->
+          {:deny, denial}
+      end
+    end
+
+    Keyword.update!(session, :session_options, fn options ->
+      Keyword.merge(options,
+        max_turns: 6,
+        max_requests: 6,
+        system: system,
+        hooks: [before_tool_call: bounded],
+        tools: [WebSearch.new(backend: {Brave, brave}, max_results: 6), fetch]
+      )
+    end)
   end
 
   defp ixway(model, config, provider_options) do

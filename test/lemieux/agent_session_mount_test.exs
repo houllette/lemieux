@@ -40,8 +40,7 @@ defmodule Lemieux.AgentSessionMountTest do
       1..8
       |> Task.async_stream(
         fn index ->
-          cwd = Path.join(root, "w#{index}")
-          File.mkdir_p!(cwd)
+          cwd = LemieuxTest.Paths.directory!(root, "w#{index}")
 
           answer = "done #{index}"
 

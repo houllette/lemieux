@@ -10,43 +10,40 @@ defmodule Lemieux.CLIJobsTest do
   @moduletag :tmp_dir
 
   setup %{tmp_dir: dir} do
-    runtime = :"cli_jobs_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+    runtime = LemieuxTest.SessionFixtures.new_runtime()
     socket_dir = Path.join(System.tmp_dir!(), "lmx-jobs-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf!(socket_dir) end)
     %{runtime: runtime, dir: dir, socket_dir: socket_dir}
   end
 
-  test "the CLI worker and separate clients submit, inspect and attach offline", context do
-    provider = Scripted.new([Scripted.complete("background result")])
+  defp quiet_worker(context, provider, flags, host_opts) do
     owner = self()
+    args = ["jobs", "serve", "--jobs-dir", context.socket_dir, "--config", "none"] ++ flags
+
+    opts =
+      [
+        supervisor: context.runtime,
+        provider: provider,
+        on_serve: fn server, manager -> send(owner, {:serving, server, manager}) end
+      ] ++ host_opts
 
     worker =
       Task.async(fn ->
-        capture_io(:stderr, fn ->
-          assert :ok =
-                   CLI.run(
-                     [
-                       "jobs",
-                       "serve",
-                       "--jobs-dir",
-                       context.socket_dir,
-                       "--config",
-                       "none",
-                       "--bare",
-                       "--permission-mode",
-                       "off"
-                     ],
-                     supervisor: context.runtime,
-                     cwd: context.dir,
-                     provider: provider,
-                     tools: [],
-                     on_serve: fn server, manager -> send(owner, {:serving, server, manager}) end
-                   )
-        end)
+        capture_io(:stderr, fn -> assert :ok = CLI.run(args, opts) end)
       end)
 
-    assert_receive {:serving, _server, manager}
+    assert_receive {:serving, server, manager}
+    {worker, server, manager}
+  end
+
+  test "the CLI worker and separate clients submit, inspect and attach offline", context do
+    provider = Scripted.new([Scripted.complete("background result")])
+
+    {worker, _server, manager} =
+      quiet_worker(context, provider, ~w(--bare --permission-mode off),
+        cwd: context.dir,
+        tools: []
+      )
 
     output =
       capture_io(fn ->
@@ -150,30 +147,9 @@ defmodule Lemieux.CLIJobsTest do
         end
       ])
 
-    worker =
-      Task.async(fn ->
-        capture_io(:stderr, fn ->
-          assert :ok =
-                   CLI.run(
-                     [
-                       "jobs",
-                       "serve",
-                       "--jobs-dir",
-                       context.socket_dir,
-                       "--config",
-                       "none",
-                       "--bare"
-                     ],
-                     supervisor: context.runtime,
-                     cwd: context.dir,
-                     provider: provider,
-                     tools: [],
-                     on_serve: fn server, manager -> send(owner, {:serving, server, manager}) end
-                   )
-        end)
-      end)
+    {worker, server, manager} =
+      quiet_worker(context, provider, ["--bare"], cwd: context.dir, tools: [])
 
-    assert_receive {:serving, server, manager}
     path = Path.join(context.socket_dir, "worker.sock")
 
     {:ok, job} =
@@ -251,22 +227,7 @@ defmodule Lemieux.CLIJobsTest do
 
   test "invalid local JSON commands are refused without dispatch", context do
     provider = Scripted.new([])
-    owner = self()
-
-    worker =
-      Task.async(fn ->
-        capture_io(:stderr, fn ->
-          assert :ok =
-                   CLI.run(
-                     ["jobs", "serve", "--jobs-dir", context.socket_dir, "--config", "none"],
-                     supervisor: context.runtime,
-                     provider: provider,
-                     on_serve: fn server, _manager -> send(owner, {:serving, server}) end
-                   )
-        end)
-      end)
-
-    assert_receive {:serving, server}
+    {worker, server, _manager} = quiet_worker(context, provider, [], [])
     path = Path.join(context.socket_dir, "worker.sock")
 
     assert {:error, "not_found"} = Server.request(path, %{"op" => "attach", "id" => "missing"})

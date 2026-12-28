@@ -33,6 +33,19 @@ defmodule Lemieux.TUI.Activity do
   a stale `case` describes the previous wait to somebody waiting on this one.
   """
 
+  @typedoc "The kinds of activity a turn can report."
+  @type phase_kind ::
+          :waiting
+          | :thinking
+          | :answering
+          | :composing
+          | :tool
+          | :approval
+          | :delegating
+          | :retrying
+          | :verification
+          | :connecting
+
   @typedoc """
   What the wait is, and how long it has been one.
 
@@ -40,17 +53,7 @@ defmodule Lemieux.TUI.Activity do
   `Lemieux.TUI`'s `t:phase/0`, which is where they are produced.
   """
   @type phase :: %{
-          kind:
-            :waiting
-            | :thinking
-            | :answering
-            | :composing
-            | :tool
-            | :approval
-            | :delegating
-            | :retrying
-            | :verification
-            | :connecting,
+          kind: phase_kind(),
           detail: term(),
           for: non_neg_integer(),
           elapsed_ms: non_neg_integer()
@@ -158,8 +161,7 @@ defmodule Lemieux.TUI.Activity do
     "#{kind}, retrying in #{div(remaining + 999, 1_000)}s (#{attempt}/#{max})#{kept} · /cancel stops retries"
   end
 
-  # A prompt waits a bounded moment for MCP servers still connecting, so the
-  # tools they bring can be in its first request.
+  # A prompt can wait for MCP tools to join its first request.
   defp wording(%{kind: :connecting, detail: %{servers: servers}}, for, _activity),
     do: "waiting for MCP #{servers_named(servers)} (#{for})"
 
@@ -193,7 +195,6 @@ defmodule Lemieux.TUI.Activity do
   defp delegation(%{count: count, bytes: bytes}),
     do: "reading #{investigations(count)} (#{bytes(bytes)}) · "
 
-  defp servers_named([name]), do: name
   defp servers_named(names) when is_list(names), do: Enum.join(names, ", ")
   defp servers_named(_names), do: "servers"
 

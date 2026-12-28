@@ -12,11 +12,9 @@ defmodule Lemieux.TUI.Window do
   ## The offset is measured from the bottom
 
   `0` means pinned to the newest row, and a larger offset means further back.
-  A top-anchored offset would have to be corrected on every append — every new
-  line pushes the content down, so staying still means counting up — and the
-  correction is exactly the bug that makes a log viewer drift while it
-  streams. Measuring from the bottom makes "follow the newest" the number `0`
-  and "hold still while text arrives" a number that does not change.
+  Following new rows keeps the offset at zero. Holding an older passage
+  steady requires adding the number of incoming rows to its offset, as
+  `hold/2` does.
 
   ## Wrapping is exact, and it is still cheap
 
@@ -117,28 +115,21 @@ defmodule Lemieux.TUI.Window do
              height >= 0 and is_integer(offset) and offset >= 0 and is_function(renderer, 2) do
     wanted = height + offset
 
-    {collected, available, exhausted?} = collect(newest_first_lines, width, wanted, renderer)
-
-    offset = if exhausted?, do: min(offset, max(available - height, 0)), else: offset
+    {collected, available} = collect(newest_first_lines, width, wanted, renderer)
+    offset = min(offset, max(available - height, 0))
     start = max(available - height - offset, 0)
-    rows = Enum.slice(collected, start, height)
 
-    # `collected` is gathered from the newest line backwards, so its last
-    # element is always the newest row — which is what makes the depth of its
-    # index `j` exactly `available - 1 - j`, whether or not the walk stopped
-    # early.
-    %{rows: rows, offset: offset, bottom: available - start - length(rows)}
+    # The clamped offset counts the newer rows below the displayed slice.
+    %{rows: Enum.slice(collected, start, height), offset: offset, bottom: offset}
   end
 
   defp collect(newest_first_lines, width, wanted, renderer) do
-    Enum.reduce_while(newest_first_lines, {[], 0, true}, fn line, {acc, count, _exhausted?} ->
+    Enum.reduce_while(newest_first_lines, {[], 0}, fn line, {acc, count} ->
       rows = renderer.(line, width)
       count = count + length(rows)
       collected = rows ++ acc
 
-      if count >= wanted,
-        do: {:halt, {collected, count, false}},
-        else: {:cont, {collected, count, true}}
+      if count >= wanted, do: {:halt, {collected, count}}, else: {:cont, {collected, count}}
     end)
   end
 

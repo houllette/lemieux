@@ -98,9 +98,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
     @behaviour __MODULE__
 
-    # One row to type in and a border round it. Was `Lemieux.TUI`'s own
-    # constant before the panes could be moved; it lives here now because the
-    # layout is what spends it.
+    # One row to type in and two borders.
     @input_height 3
     @max_input_rows 5
 

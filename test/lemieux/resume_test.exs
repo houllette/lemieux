@@ -10,43 +10,21 @@ defmodule Lemieux.ResumeTest do
 
   @moduletag :tmp_dir
 
-  setup %{tmp_dir: tmp_dir} do
-    runtime = :"lemieux_resume_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
+  setup {LemieuxTest.SessionFixtures, :runtime}
 
-    %{runtime: runtime, store: JSONL.new(tmp_dir)}
-  end
+  import LemieuxTest.SessionFixtures, only: [start_session: 3]
 
-  defp start_session(context, script, opts) do
-    provider = Scripted.new(script)
-
-    {:ok, session} =
-      Lemieux.start_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self()
-        ] ++ opts
-      )
-
-    {session, provider}
-  end
-
-  defp resume(context, id, script, opts \\ []) do
+  defp resume(context, id, script) do
     provider = Scripted.new(script)
 
     result =
       Lemieux.resume_session(
-        [
-          supervisor: context.runtime,
-          provider: provider,
-          store: context.store,
-          model: "test:model",
-          subscriber: self(),
-          resume: id
-        ] ++ opts
+        supervisor: context.runtime,
+        provider: provider,
+        store: context.store,
+        model: "test:model",
+        subscriber: self(),
+        resume: id
       )
 
     {result, provider}
@@ -56,23 +34,11 @@ defmodule Lemieux.ResumeTest do
   # one process per id, which is the point.
   defp converse_and_stop(context, script, prompt, opts \\ []) do
     {session, _provider} = start_session(context, script, opts)
-    id = Session.id(session)
+    id = LemieuxTest.SessionFixtures.begin_turn(session, prompt)
 
-    :ok = Session.prompt(session, prompt)
     assert_receive {:lemieux, ^id, {:finished, _}}
 
-    :ok =
-      DynamicSupervisor.terminate_child(
-        Lemieux.Supervisor.session_supervisor(context.runtime),
-        session
-      )
-
-    # The registry drops its entry when it sees the process die, which is one
-    # message later than terminate_child returning. Resuming under the same id
-    # would collide until it does.
-    LemieuxTest.Sync.unregistered(Lemieux.Supervisor.registry(context.runtime), id)
-
-    id
+    ^id = LemieuxTest.SessionFixtures.stop(context, session)
   end
 
   describe "resume_session/1" do
@@ -196,15 +162,7 @@ defmodule Lemieux.ResumeTest do
                :user
              ]
 
-      # And the original still ends where it ended.
-      assert Enum.map(original, & &1.type) == [
-               :session,
-               :user,
-               :harness_snapshot,
-               :request,
-               :assistant,
-               :run_evidence
-             ]
+      assert {:ok, ^original} = Store.read(context.store, id)
     end
   end
 

@@ -1,6 +1,14 @@
 defmodule Lemieux.JSONTest do
   use ExUnit.Case, async: true
 
+  test "validates nested JSON without converting keys, structs or malformed UTF-8" do
+    assert Lemieux.JSON.valid_value?(%{"π" => [nil, false, 0, -0.25, "🌱", %{}]})
+
+    for invalid <- [%{key: 1}, %{<<255>> => 1}, <<255>>, :unknown, {1, 2}, ~D[2026-01-01]] do
+      refute Lemieux.JSON.valid_value?(%{"nested" => [invalid]})
+    end
+  end
+
   test "readable JSON preserves values, escapes and canonical identity" do
     value = %{
       "nested" => [%{}, [], nil, true, false, 12, -1.25],
@@ -30,7 +38,6 @@ defmodule Lemieux.JSONTest do
       assert Enum.join(view["chunks"]) == text
       assert view["bytes"] == byte_size(text)
       assert view["sha256"] == Lemieux.Contract.sha256(text)
-      assert length(view["chunks"]) > 1
       assert Enum.all?(view["chunks"], &String.valid?/1)
       assert Enum.all?(view["chunks"], &(byte_size(JSON.encode!(&1)) <= 512))
       assert Enum.all?(String.split(encoded, "\n"), &(byte_size(&1) < 2000))

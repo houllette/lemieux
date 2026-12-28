@@ -17,6 +17,7 @@ defmodule Lemieux.A2A.Card do
     "HTTP+JSON" => :http_json,
     "GRPC" => :grpc
   }
+  @binding_names Map.new(@bindings, fn {wire, key} -> {key, wire} end)
   @details ~w(provider iconUrl documentationUrl signatures)
   @capabilities %{
     "streaming" => :streaming,
@@ -24,6 +25,7 @@ defmodule Lemieux.A2A.Card do
     "extendedAgentCard" => :extended_agent_card,
     "extensions" => :extensions
   }
+  @capability_names Map.new(@capabilities, fn {wire, key} -> {key, wire} end)
 
   @typedoc """
   How to reach an agent: the binding, and the address under it.
@@ -106,7 +108,8 @@ defmodule Lemieux.A2A.Card do
       "defaultInputModes" => card.input_modes,
       "defaultOutputModes" => card.output_modes,
       "version" => card.version,
-      "capabilities" => Map.new(card.capabilities, fn {key, value} -> {camel(key), value} end),
+      "capabilities" =>
+        Map.new(card.capabilities, fn {key, value} -> {capability_name(key), value} end),
       "skills" => Enum.map(skills(card.skills), &Skill.to_json/1),
       "supportedInterfaces" => Enum.map(card.interfaces, &encode_interface/1),
       "securitySchemes" => card.security_schemes,
@@ -141,16 +144,16 @@ defmodule Lemieux.A2A.Card do
     with {:ok, json} <- ProtoJSON.output(:card, json),
          {:ok, _} <- ProtoJSON.card(json, :validate),
          true <- valid_fields?(json),
-         {:ok, interfaces} <- interfaces(Map.get(json, "supportedInterfaces", [])),
-         {:ok, capabilities} <- capabilities(Map.get(json, "capabilities", %{})) do
+         {:ok, interfaces} <- Lemieux.Result.traverse(json["supportedInterfaces"], &interface/1),
+         {:ok, capabilities} <- capabilities(json["capabilities"]) do
       {:ok,
        %__MODULE__{
          id: json["id"],
          name: name,
          details: Map.take(json, @details),
          description: json["description"],
-         version: Map.get(json, "version", "1.0"),
-         skills: json |> Map.get("skills", []) |> Enum.map(&Skill.from_json/1),
+         version: json["version"],
+         skills: Enum.map(json["skills"], &Skill.from_json/1),
          interfaces: interfaces,
          capabilities: capabilities,
          metadata: Map.get(json, "metadata", %{}),
@@ -167,23 +170,6 @@ defmodule Lemieux.A2A.Card do
 
   def from_json(_json), do: {:error, "the peer sent something that is not an agent card"}
 
-  defp interfaces(interfaces) when is_list(interfaces) do
-    interfaces
-    |> Enum.reduce_while({:ok, []}, fn interface, {:ok, parsed} ->
-      case interface(interface) do
-        {:ok, value} -> {:cont, {:ok, [value | parsed]}}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-    |> case do
-      {:ok, parsed} -> {:ok, Enum.reverse(parsed)}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp interfaces(_interfaces),
-    do: {:error, "the peer sent an agent card with invalid interfaces"}
-
   defp interface(
          %{
            "protocolBinding" => transport,
@@ -191,8 +177,7 @@ defmodule Lemieux.A2A.Card do
            "url" => address
          } = interface
        )
-       when is_binary(transport) and transport != "" and is_binary(version) and is_binary(address) and
-              address != "" do
+       when transport != "" and address != "" do
     fields = Map.take(interface, ["tenant", "protocolVersion", "protocolBinding"])
 
     with true <- Message.optional?(interface, "tenant", &nonempty?/1),
@@ -213,13 +198,8 @@ defmodule Lemieux.A2A.Card do
   defp interface(_interface),
     do: {:error, "the peer sent an agent-card interface without a transport and URL"}
 
-  defp capabilities(capabilities) when is_map(capabilities) do
-    if Message.fields?(capabilities, [
-         {"streaming", &is_boolean/1},
-         {"pushNotifications", &is_boolean/1},
-         {"extendedAgentCard", &is_boolean/1},
-         {"extensions", &extensions?/1}
-       ]) do
+  defp capabilities(capabilities) do
+    if Message.optional?(capabilities, "extensions", &extensions?/1) do
       {:ok,
        for(
          {key, name} <- @capabilities,
@@ -232,61 +212,38 @@ defmodule Lemieux.A2A.Card do
     end
   end
 
-  defp capabilities(_capabilities),
-    do: {:error, "the peer sent invalid agent-card capabilities"}
-
+  # ProtoJSON has checked types and required fields. Keep the card's
+  # nonempty values and the extra metadata field here.
   defp valid_fields?(json) do
-    required = [
-      {"description", &is_binary/1},
-      {"version", &nonempty?/1},
-      {"capabilities", &is_map/1},
-      {"skills", &skills?/1},
-      {"supportedInterfaces", &nonempty_list?/1},
-      {"defaultInputModes", &modes?/1},
-      {"defaultOutputModes", &modes?/1}
-    ]
-
-    Enum.all?(required, fn {key, predicate} ->
-      Map.has_key?(json, key) and predicate.(json[key])
-    end) and
+    nonempty?(json["version"]) and json["supportedInterfaces"] != [] and
+      modes?(json["defaultInputModes"]) and modes?(json["defaultOutputModes"]) and
+      json["skills"] != [] and Enum.all?(json["skills"], &skill?/1) and
       Message.fields?(json, [
         {"metadata", &is_map/1},
         {"provider", &provider?/1},
-        {"iconUrl", &is_binary/1},
-        {"documentationUrl", &is_binary/1},
-        {"signatures", &signatures?/1},
-        {"securitySchemes", &is_map/1},
-        {"securityRequirements", &maps?/1}
+        {"signatures", &signatures?/1}
       ])
   end
 
-  defp skills?(skills) when is_list(skills) and skills != [], do: Enum.all?(skills, &skill?/1)
-  defp skills?(_skills), do: false
+  defp skill?(skill) do
+    nonempty?(skill["id"]) and nonempty?(skill["name"]) and modes?(skill["tags"]) and
+      Message.fields?(skill, [
+        {"examples", &Message.strings?/1},
+        {"inputModes", &Message.strings?/1},
+        {"outputModes", &Message.strings?/1}
+      ])
+  end
 
-  defp skill?(%{"id" => id, "name" => name, "description" => desc, "tags" => tags} = skill),
-    do:
-      nonempty?(id) and nonempty?(name) and is_binary(desc) and modes?(tags) and
-        Message.fields?(skill, [
-          {"examples", &Message.strings?/1},
-          {"inputModes", &Message.strings?/1},
-          {"outputModes", &Message.strings?/1},
-          {"securityRequirements", &maps?/1}
-        ])
-
-  defp skill?(_skill), do: false
   defp nonempty?(s), do: is_binary(s) and s != ""
   defp modes?(list), do: list != [] and Message.strings?(list)
 
   defp provider?(%{"organization" => org, "url" => url}), do: nonempty?(org) and nonempty?(url)
-  defp provider?(_), do: false
 
-  defp signatures?(values),
-    do:
-      maps?(values) and
-        Enum.all?(values, fn value ->
-          nonempty?(value["protected"]) and nonempty?(value["signature"]) and
-            Message.optional?(value, "header", &is_map/1)
-        end)
+  defp signatures?(values) do
+    Enum.all?(values, fn value ->
+      nonempty?(value["protected"]) and nonempty?(value["signature"])
+    end)
+  end
 
   @doc false
   @spec extensions?(declarations :: term()) :: boolean()
@@ -303,17 +260,11 @@ defmodule Lemieux.A2A.Card do
 
   defp maps?(values) when is_list(values), do: Enum.all?(values, &is_map/1)
   defp maps?(_values), do: false
-  defp nonempty_list?(value), do: is_list(value) and value != []
 
-  defp binding_name(:http_json), do: "HTTP+JSON"
-  defp binding_name(:grpc), do: "GRPC"
-  defp binding_name(:jsonrpc), do: "JSONRPC"
-  defp binding_name(:distribution), do: "urn:lemieux:a2a:distribution"
-  defp binding_name(binding), do: to_string(binding)
+  defp binding_name(key), do: Map.get_lazy(@binding_names, key, fn -> to_string(key) end)
 
-  defp camel(:extended_agent_card), do: "extendedAgentCard"
-  defp camel(:push_notifications), do: "pushNotifications"
-  defp camel(key), do: Atom.to_string(key)
+  defp capability_name(key),
+    do: Map.get_lazy(@capability_names, key, fn -> Atom.to_string(key) end)
 
   @doc """
   Whether this agent offers `binding`, and at what address.

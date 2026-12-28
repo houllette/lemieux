@@ -1,5 +1,4 @@
-import copy
-def reconcile(value):
+def solve(value):
     current = {}
     for event in value:
         key, version = event["id"], event["version"]
@@ -8,5 +7,3 @@ def reconcile(value):
         if key not in current or version >= current[key]["version"]:
             current[key] = event
     return [{"id": key, "value": current[key].get("value")} for key in sorted(current) if not current[key].get("deleted", False)]
-
-solve = reconcile

@@ -97,8 +97,7 @@ defmodule Lemieux.Extensions.SourceMemory.EpisodeCaptureTest do
     for entry <- [c.first, c.second, c.done], do: deliver(worker, entry)
     assert_receive {:committed, ^worker}
     assert {:ok, [a, b]} = Episodes.search(c.writer, %{task: "job"})
-    Process.exit(worker, :kill)
-    assert_receive {:DOWN, ^monitor, :process, ^worker, :killed}
+    LemieuxTest.Sync.kill_and_wait(worker, monitor)
     stop_supervised!(Local)
     reopened = grant({Local, start_supervised!({Local, c.opts})})
     replacement = start_supervised!({Capture, opts(c, reopened, grouping(c))})
@@ -149,8 +148,7 @@ defmodule Lemieux.Extensions.SourceMemory.EpisodeCaptureTest do
     end
 
     assert {:ok, 2} = Capture.recover(session, "writer")
-    pending = Path.join(c.path, ".episodes.pending")
-    File.write!(pending, "interrupted")
+    pending = LemieuxTest.Paths.file!(c.path, ".episodes.pending", "interrupted")
     assert {:error, :eexist} = Capture.recover(history, "writer")
     assert {:pending, -1} = Capture.position(history, "writer")
     assert :pending = local.()

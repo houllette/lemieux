@@ -61,12 +61,11 @@ defmodule Lemieux.CLI.Models do
 
   ## Hermetic runs
 
-  None of this happens under `--config none`: no personal settings, no
-  remembered model and no guessing from ambient credentials or a local
-  daemon, so a script or a test gets the documented default and the same
-  answer on every machine. A default config file that could not be created
-  is not that (`Lemieux.CLI.Config.personal?/1`): steps 2 to 5 still apply,
-  and only step 1, whose memory has nowhere to live, is skipped.
+  Use `--config none` with `LMX_HOME` unset to skip the personal config,
+  remembered model and automatic choices from ambient keys or local daemons.
+  An explicit `LMX_HOME` still enables state and model discovery. When the
+  default config file could not be created (`Lemieux.CLI.Config.personal?/1`),
+  steps 2 to 5 still apply even without a state directory.
   """
 
   alias Lemieux.CLI.Config
@@ -294,11 +293,11 @@ defmodule Lemieux.CLI.Models do
       "#{remedy}, or choose a model with --model or /model"
   end
 
-  # A startup notice, through the warnings the host already shows
-  # (`Lemieux.CLI.Config.warn/2`).
   defp warn(options, notice), do: %{options | config: Config.warn(options.config, notice)}
 
-  defp ollama_opts(options, opts) do
+  @doc false
+  @spec ollama_opts(options :: Options.t(), opts :: keyword()) :: keyword()
+  def ollama_opts(options, opts) do
     opts
     |> Keyword.get(:ollama, [])
     |> Keyword.put_new_lazy(:recent, fn -> State.recent_models(options.host.state_dir) end)
@@ -319,24 +318,40 @@ defmodule Lemieux.CLI.Models do
   local daemon or Vertex with request-time OAuth. `:unknown` denotes a name
   `req_llm` does not know.
 
-  A key comes from `:req_llm`'s configuration or the environment, else from
-  the config file's `"providers"`. A variable that is set but empty is
-  `:missing` even with a key saved: `Lemieux.Providers.ReqLLM` reads it as
-  access switched off and will not fall back to the saved key, so counting
-  that key here started sessions whose every request was refused.
+  The `:req_llm` application setting takes priority. For vLLM, a saved key
+  takes precedence over the environment. Other providers check the environment
+  first. An explicitly empty variable disables the saved fallback in
+  `Lemieux.Providers.ReqLLM`, so treating that fallback as available here
+  started sessions whose every request was refused.
   """
   @spec credential(provider :: String.t() | nil, config :: Config.t() | nil, opts :: keyword()) ::
           credential()
   def credential(provider, config, opts \\ [])
-  def credential(nil, _config, _opts), do: :unknown
-  def credential("mtplx", _config, _opts), do: :not_required
 
   def credential("openai_codex", _config, opts) do
     if codex_available?(opts), do: :present, else: :missing
   end
 
-  def credential(provider, config, opts) when is_binary(provider) do
-    # Transport aliases use the same credential identity as the provider path.
+  def credential(provider, config, opts) do
+    case api_key_status(provider, config, opts) do
+      {status, _variable, _source} -> status
+      status -> status
+    end
+  end
+
+  # Diagnostics need the same preflight decision without reading a Codex
+  # sign-in or exposing any credential material.
+  @doc false
+  @spec api_key_status(
+          provider :: String.t() | nil,
+          config :: Config.t() | nil,
+          opts :: keyword()
+        ) ::
+          :unknown | :not_required | {:present | :missing, String.t(), String.t()}
+  def api_key_status(nil, _config, _opts), do: :unknown
+  def api_key_status("mtplx", _config, _opts), do: :not_required
+
+  def api_key_status(provider, config, opts) when is_binary(provider) do
     name = if provider == "ollama_cloud", do: "ollama", else: provider
 
     case known_provider(name) do
@@ -350,9 +365,17 @@ defmodule Lemieux.CLI.Models do
       env = ReqLLM.Keys.env_var_name(atom)
       saved = Config.api_keys(config)[provider]
       env_key = getenv(env, opts)
-      fallback = if provider == "vllm", do: saved || env_key, else: env_key || saved
-      key = Application.get_env(:req_llm, ReqLLM.Keys.config_key(atom)) || fallback
-      if present?(key), do: :present, else: :missing
+      configured = Application.get_env(:req_llm, ReqLLM.Keys.config_key(atom))
+
+      {key, source} =
+        cond do
+          configured -> {configured, "environment_or_application"}
+          provider == "vllm" and is_binary(saved) -> {saved, "personal_config"}
+          env_key -> {env_key, "environment_or_application"}
+          true -> {saved, "personal_config"}
+        end
+
+      {if(present?(key), do: :present, else: :missing), env, source}
     else
       :not_required
     end
@@ -404,8 +427,8 @@ defmodule Lemieux.CLI.Models do
   defp key_variable(model), do: env_variable(ModelSpec.provider(model)) || "its API key"
 
   @doc """
-  What the terminal UI's first-run panel (`Lemieux.TUI.FirstRun`) needs,
-  when the model it would start on has no key; `nil` when it has one.
+  The first-run panel opens for a missing key or to offer a local Codex
+  sign-in after automatic selection. Other sessions return `nil`.
 
     * `:providers` — `recommended/0`'s rows, each with its `:credential`
       (a row whose key is already set needs none pasted), then, when the
@@ -603,9 +626,8 @@ defmodule Lemieux.CLI.Models do
        "for the Ollama server, or long sessions silently lose their task."}
   end
 
-  # The hint followed just before a first local session: after the pull and
-  # the restart, `local/2` starts on the model with no panel in between, so
-  # this is the last place to say what the window needs.
+  # After a pull, local/2 may start directly on the model. Include the
+  # window advice here while the panel is still visible.
   defp local_offer({:error, :none}) do
     {[],
      "Ollama is running, but none of its models can call tools: pull one that can " <>

@@ -58,22 +58,20 @@ defmodule Lemieux.Learning.Experience.Materializer do
   end
 
   defp artifact_writes(descriptors, artifacts, artifact_limit) do
-    Enum.reduce_while(descriptors, {:ok, []}, fn descriptor, {:ok, writes} ->
-      with :ok <- safe_relative_path(descriptor["path"]),
+    Lemieux.Result.traverse(descriptors, fn descriptor ->
+      path = descriptor["path"]
+
+      with :ok <- safe_relative_path(path),
            {:ok, reference} <- ArtifactReference.from_map(descriptor["reference"]),
            {:ok, bytes} <- artifact_bytes(artifacts, reference),
            true <- byte_size(bytes) <= artifact_limit,
            :ok <- ArtifactReference.verify_bytes(reference, bytes) do
-        {:cont, {:ok, [{descriptor["path"], bytes} | writes]}}
+        {:ok, {path, bytes}}
       else
-        false -> {:halt, {:error, {:artifact_too_large, descriptor["path"]}}}
-        {:error, reason} -> {:halt, {:error, {:invalid_artifact, descriptor["path"], reason}}}
+        false -> {:error, {:artifact_too_large, path}}
+        {:error, reason} -> {:error, {:invalid_artifact, path, reason}}
       end
     end)
-    |> case do
-      {:ok, writes} -> {:ok, Enum.reverse(writes)}
-      error -> error
-    end
   end
 
   defp artifact_bytes(artifacts, reference) do

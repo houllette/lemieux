@@ -4,6 +4,7 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
   alias Lemieux.Learning.Qualification
   alias Lemieux.Learning.Qualification.Cumulative
   alias Lemieux.Learning.Qualification.Endpoints
+  alias LemieuxTest.QualificationFixtures
 
   test "the seed, intervening learning and later independent input are mandatory per stream" do
     attrs = registration(2)
@@ -163,15 +164,28 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     {:ok, plan} = Qualification.plan(attrs)
     {:ok, report} = Qualification.run(plan, &{:ok, row(&1)})
 
-    for id <- ["initial-2", "one-1-updating", "repeated"] do
+    # Collide once with another stream's initial lesson or the updating arm.
+    # Reusing the same ID repeatedly would also trip the duplicate check.
+    for id <- ["initial-2", "one-1-updating"] do
       rows =
         change(report["rows"], "retrieval", fn
-          %{"created_lesson_ids" => []} = row -> row
-          row -> %{row | "created_lesson_ids" => [id]}
+          %{"task_id" => "learning-one", "repetition" => 1} = row ->
+            %{row | "created_lesson_ids" => [id]}
+
+          row ->
+            row
         end)
 
       assert {:error, :incomplete_qualification_report} = Qualification.report(plan, rows)
     end
+
+    duplicate =
+      change(report["rows"], "retrieval", fn
+        %{"created_lesson_ids" => []} = row -> row
+        row -> %{row | "created_lesson_ids" => ["repeated"]}
+      end)
+
+    assert {:error, :incomplete_qualification_report} = Qualification.report(plan, duplicate)
   end
 
   test "a saving of exactly one fifth qualifies, even after accounting for acquisition" do
@@ -199,7 +213,8 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     assert {:ok, result} = Endpoints.report(plan, report["rows"])
     assert result["efficiency"] == "supported_in_registered_scope"
 
-    for {_arm, comparison} <- result["comparisons"] do
+    for arm <- ~w(disabled retrieval retry frozen no_experience) do
+      comparison = Map.fetch!(result["comparisons"], arm)
       assert comparison["candidate_requests_including_acquisition"] == 144 * 16
       assert comparison["control_requests"] == 144 * 20
       assert comparison["total_request_saving"] == 0.2
@@ -234,8 +249,10 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
 
     expensive = change(report["rows"], "updating", &Map.put(&1, "cost_usd", 0.5))
     assert {:ok, cost} = Endpoints.report(plan, expensive)
-    refute cost["comparisons"]["retry"]["within_cost_limit"]
-    refute cost["comparisons"]["retry"]["within_resource_limits"]
+
+    assert %{"cost_ratio" => nil, "within_cost_limit" => false, "within_resource_limits" => false} =
+             cost["comparisons"]["retry"]
+
     assert cost["quality"] == "inconclusive"
     assert cost["efficiency"] == "inconclusive"
 
@@ -296,15 +313,14 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     assert result["comparisons"]["frozen"]["cost_ratio"] == 1.0
     assert result["comparisons"]["frozen"]["within_cost_limit"]
     assert result["comparisons"]["disabled"]["cost_ratio"] == 1.25
-    refute result["comparisons"]["disabled"]["within_cost_limit"]
-    assert is_nil(result["comparisons"]["retry"]["cost_ratio"])
-    assert result["comparisons"]["retry"]["within_cost_limit"] == false
+    assert result["comparisons"]["disabled"]["within_cost_limit"] == false
+    assert %{"cost_ratio" => nil, "within_cost_limit" => false} = result["comparisons"]["retry"]
 
     unknown = change(report["rows"], "retry", &Map.put(&1, "cost_usd", nil))
     assert {:ok, unpriced} = Endpoints.report(plan, unknown)
-    assert is_nil(unpriced["comparisons"]["retry"]["within_cost_limit"])
-    assert is_nil(unpriced["comparisons"]["retry"]["cost_ratio"])
-    refute unpriced["comparisons"]["retry"]["within_resource_limits"]
+
+    assert %{"cost_ratio" => nil, "within_cost_limit" => nil, "within_resource_limits" => false} =
+             unpriced["comparisons"]["retry"]
   end
 
   test "use on failed or ineligible targets cannot satisfy the mechanism check" do
@@ -321,7 +337,8 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
         end)
 
       assert {:ok, result} = Endpoints.report(plan, rows)
-      refute result["mechanism_exercised"]
+      assert result["arms"]["updating"]["updated_guidance_used"] == 0
+      assert result["mechanism_exercised"] == false
     end
   end
 
@@ -368,24 +385,21 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
     assert {:ok, result} = Endpoints.report(plan, report["rows"])
     assert result["quality"] == "inconclusive"
     assert result["comparisons"]["disabled"]["quality_supported"]
-    refute result["comparisons"]["frozen"]["quality_supported"]
-    refute result["comparisons"]["retrieval"]["quality_supported"]
-    refute result["independent_confirmation"]
+    assert result["comparisons"]["frozen"]["quality_supported"] == false
+    assert result["comparisons"]["retrieval"]["quality_supported"] == false
+    assert result["independent_confirmation"] == false
+    assert result["comparisons"]["retry"]["within_resource_limits"]
 
-    costly =
-      change(
-        report["rows"],
-        "updating",
-        &Map.merge(&1, %{"latency_ms" => 990, "requests" => 100})
-      )
-
-    assert {:ok, result} = Endpoints.report(plan, costly)
-    refute result["comparisons"]["retry"]["within_resource_limits"]
-    assert result["efficiency"] == "inconclusive"
+    for override <- [%{"latency_ms" => 990}, %{"requests" => 100}] do
+      costly = change(report["rows"], "updating", &Map.merge(&1, override))
+      assert {:ok, result} = Endpoints.report(plan, costly)
+      assert result["comparisons"]["retry"]["within_resource_limits"] == false
+      assert result["efficiency"] == "inconclusive"
+    end
 
     no_use = change(report["rows"], "updating", &Map.put(&1, "used_lesson_ids", []))
     assert {:ok, result} = Endpoints.report(plan, no_use)
-    refute result["mechanism_exercised"]
+    assert result["mechanism_exercised"] == false
   end
 
   test "leaked experience, missing delivery or unbound settings invalidate the comparison" do
@@ -507,16 +521,7 @@ defmodule Lemieux.Learning.Qualification.CumulativeTest do
       "ablation" => "cumulative_experience/v1",
       "claim" => "development_qualification",
       "allowance" => %{"requests" => 200, "tokens" => 1000, "time_ms" => 1000, "cost_usd" => nil},
-      "analysis" => %{
-        "method" => "exact_paired_stream_success",
-        "minimum_effect" => 0.1,
-        "maximum_regression_rate" => 0.1,
-        "desired_power" => 0.8,
-        "win_probability" => 0.25,
-        "loss_probability" => 0.05,
-        "maximum_request_ratio" => 8,
-        "maximum_latency_ratio" => 10
-      },
+      "analysis" => QualificationFixtures.stream_analysis(),
       "tasks" =>
         for id <- clusters, phase <- ~w(learning confirmation) do
           %{

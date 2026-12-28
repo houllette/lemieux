@@ -64,39 +64,25 @@ defmodule Lemieux.Benchmark.Corpus.Exposure do
          :ok <- ids(attrs["derived_artifact_ids"], "derived_artifact_ids"),
          :ok <- ids(attrs["source_case_ids"], "source_case_ids"),
          {:ok, at} <- parse_time(Map.get(attrs, "at", DateTime.to_iso8601(DateTime.utc_now()))) do
-      base = %{
-        "schema_version" => @version,
-        "id" => attrs["id"],
-        "consumer_role" => attrs["consumer_role"],
-        "consumer_id" => attrs["consumer_id"],
-        "lineage_id" => attrs["lineage_id"],
-        "model" => attrs["model"],
-        "context_digest" => attrs["context_digest"],
-        "experiment_id" => attrs["experiment_id"],
-        "direct_case_ids" => normalize_ids(attrs["direct_case_ids"]),
-        "derived_artifact_ids" => normalize_ids(attrs["derived_artifact_ids"]),
-        "source_case_ids" => normalize_ids(attrs["source_case_ids"]),
-        "at" => DateTime.to_iso8601(at)
+      exposure = %__MODULE__{
+        id: attrs["id"],
+        sha256: "",
+        consumer_role: attrs["consumer_role"],
+        consumer_id: attrs["consumer_id"],
+        lineage_id: attrs["lineage_id"],
+        model: attrs["model"],
+        context_digest: attrs["context_digest"],
+        experiment_id: attrs["experiment_id"],
+        direct_case_ids: normalize_ids(attrs["direct_case_ids"]),
+        derived_artifact_ids: normalize_ids(attrs["derived_artifact_ids"]),
+        source_case_ids: normalize_ids(attrs["source_case_ids"]),
+        at: at
       }
 
-      sha256 = Contract.digest(base)
+      sha256 = Contract.digest(to_map(exposure), ["sha256"])
 
       if Map.get(attrs, "sha256", sha256) == sha256 do
-        {:ok,
-         %__MODULE__{
-           id: base["id"],
-           sha256: sha256,
-           consumer_role: base["consumer_role"],
-           consumer_id: base["consumer_id"],
-           lineage_id: base["lineage_id"],
-           model: base["model"],
-           context_digest: base["context_digest"],
-           experiment_id: base["experiment_id"],
-           direct_case_ids: base["direct_case_ids"],
-           derived_artifact_ids: base["derived_artifact_ids"],
-           source_case_ids: base["source_case_ids"],
-           at: at
-         }}
+        {:ok, %{exposure | sha256: sha256}}
       else
         {:error, :digest_mismatch}
       end
@@ -133,8 +119,7 @@ defmodule Lemieux.Benchmark.Corpus.Exposure do
   @spec decode(json :: String.t()) :: {:ok, t()} | {:error, term()}
   def decode(json) when is_binary(json) do
     with {:ok, map} <- Contract.decode(json),
-         :ok <- Contract.verify_version(map, "schema_version", @version),
-         :ok <- Contract.verify_digest(map, "sha256") do
+         :ok <- verify(map) do
       new(map)
     end
   end
@@ -143,11 +128,7 @@ defmodule Lemieux.Benchmark.Corpus.Exposure do
   @spec verify(exposure_or_map :: t() | map()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = exposure), do: exposure |> to_map() |> verify()
 
-  def verify(map) when is_map(map) do
-    with :ok <- Contract.verify_version(map, "schema_version", @version) do
-      Contract.verify_digest(map, "sha256")
-    end
-  end
+  def verify(map) when is_map(map), do: Contract.verify_manifest(map, @version)
 
   def verify(_other), do: {:error, :invalid_exposure}
 

@@ -129,8 +129,6 @@ defmodule Lemieux.Session.Window do
   defp served(state, window),
     do: %{state | served_window: window, context_window: window, context_window_source: :served}
 
-  # The model's real window as far as anything has said: the smaller of what
-  # the session was told and what the server reported serving, or nil.
   @doc "Returns the known window using the provider and observed serving limits."
   @spec known(state :: State.t()) :: pos_integer() | nil
   def known(%{context_window: nil, served_window: served}), do: served

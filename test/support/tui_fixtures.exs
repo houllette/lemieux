@@ -5,10 +5,13 @@ defmodule Lemieux.TUITest.HostStatus do
   @behaviour Lemieux.TUI.Status
 
   alias ExRatatui.Widgets.Paragraph
+  alias Lemieux.TUI.Status
 
   @impl Lemieux.TUI.Status
   def render(status, area) do
-    [{%Paragraph{text: "host line · #{status.label} · #{status.width} wide"}, area}]
+    text = "host line · #{status.label} · #{status.width} wide · #{status.elapsed}s"
+    phase = Status.phase(status)
+    [{%Paragraph{text: if(phase, do: text <> " · " <> phase, else: text)}, area}]
   end
 end
 

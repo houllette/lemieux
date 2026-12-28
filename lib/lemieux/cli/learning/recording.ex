@@ -129,11 +129,9 @@ defmodule Lemieux.CLI.Learning.Recording do
     tokens =
       if is_integer(raw["input_tokens"]) and is_integer(raw["output_tokens"]),
         do:
-          Enum.sum(
-            Enum.map(
-              ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens),
-              &(facts[&1] || 0)
-            )
+          Enum.sum_by(
+            ~w(input_tokens output_tokens cache_read_tokens cache_write_tokens),
+            &Map.fetch!(facts, &1)
           )
 
     Agent.update(

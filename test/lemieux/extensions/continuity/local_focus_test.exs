@@ -5,7 +5,6 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
   alias Lemieux.Extensions.Continuity
   alias Lemieux.Extensions.Continuity.EpisodeReader
   alias Lemieux.Memory
-  alias Lemieux.Memory.Episodes
   alias Lemieux.Memory.Episodes.Local
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -89,8 +88,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
     {session, provider} =
       open(c, answers(4) ++ [Scripted.complete("Clear.")], extensions: [local()], resume: c.id)
 
-    say(session, "Which format for job 17?")
-    [withdrawn] = Scripted.requests(provider)
+    [withdrawn] = requests_after(session, provider, "Which format for job 17?")
     assert_unqualified(session, withdrawn)
     assert cut(session) == "Clear."
     for request <- Scripted.requests(provider), do: refute(input(request) =~ c.original)
@@ -126,13 +124,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
 
     server = start_supervised!({Local, scope: c.scope})
 
-    {:ok, grant} =
-      Episodes.new(
-        backend: {Local, server},
-        scope: c.scope,
-        epoch: "v1",
-        authorize: fn _, _ -> :allow end
-      )
+    grant = episode_grant(server, c.scope, "v1")
 
     ctx = %{session: session, session_id: c.id, local_checkpoints: true}
     restricted = EpisodeReader.earlier(grant, ctx)

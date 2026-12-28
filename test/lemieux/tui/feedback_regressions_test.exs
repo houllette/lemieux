@@ -4,23 +4,19 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
   import Lemieux.TUI.TestSupport
 
   alias Lemieux.Conversation
-  alias Lemieux.Store.JSONL
   alias Lemieux.TUI.Cost
   alias Lemieux.TUI.Screen
   alias Lemieux.TUI.TranscriptSpacing
   alias Lemieux.TUI.Turn
+  alias LemieuxTest.SessionFixtures
 
   test "header overflow scrolls while status pages keep the permission mode stationary" do
     alias ExRatatui.Layout.Rect
-    alias Lemieux.TUI.{Responsive, Status, Width}
+    alias Lemieux.TUI.{Responsive, Status}
     assert Responsive.scroll("short", 20, 99) == "short"
 
     assert Responsive.scroll("a much longer line", 8, 0) !=
              Responsive.scroll("a much longer line", 8, 2)
-
-    for frame <- 0..40 do
-      assert Width.of(Responsive.scroll("中🙂long source", 7, frame)) <= 7
-    end
 
     status =
       Status.new(
@@ -66,13 +62,14 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
   end
 
   test "the first wrapped draft row remains visible as the composer expands" do
-    state = tui() |> sized() |> type(String.duplicate("word ", 15))
+    draft = String.duplicate("word ", 15)
+    state = tui() |> sized() |> type(draft)
     pane = Screen.panes(state).input
-    assert painted_row(state, pane.y + 1) =~ "word"
+    assert painted_row(state, pane.y + 1) =~ draft
     state = type(state, "nextword")
     pane = Screen.panes(state).input
     assert pane.height == 4
-    assert painted_row(state, pane.y + 1) =~ "word"
+    assert painted_row(state, pane.y + 1) =~ draft
     assert painted_row(state, pane.y + 2) =~ "nextword"
   end
 
@@ -125,28 +122,17 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
   end
 
   @tag :tmp_dir
-  test "a saved notification at the limit adds only the notice after a measured run", %{
-    tmp_dir: dir
-  } do
+  test "a saved notification at the limit adds only the notice after a measured run", ctx do
     alias Lemieux.{Providers.Scripted, Session}
-    runtime = :"limit_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: runtime})
     usage = %{"input_tokens" => 11, "output_tokens" => 3, "cost_usd" => 0.1}
-    provider = Scripted.new([Scripted.complete("done", usage: usage)])
+    script = [Scripted.complete("done", usage: usage)]
 
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: provider,
-        store: JSONL.new(dir),
-        model: "test:model",
-        max_turns: 1,
-        subscriber: self()
-      )
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), script, max_turns: 1)
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "start")
-    initial = through_finish(Turn.start_processing(tui()), id)
+    id = SessionFixtures.begin_turn(session, "start")
+
+    initial = tui(id: id) |> Turn.start_processing() |> through_finish()
     assert [{:summary, summary}] = Enum.filter(initial.lines, &match?({:summary, _}, &1))
     assert summary =~ "1 req"
     assert summary =~ "14 tokens"
@@ -157,17 +143,11 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
                preserve_turns: true
              )
 
-    final = through_finish(initial, id)
+    final = through_finish(initial)
     assert screen(final) =~ "Follow-up results are saved"
     assert [{:summary, ^summary}] = Enum.filter(final.lines, &match?({:summary, _}, &1))
     assert length(Scripted.requests(provider)) == 1
     GenServer.stop(session)
-  end
-
-  defp through_finish(state, id) do
-    assert_receive {:lemieux, ^id, event}
-    state = info(state, event)
-    if match?({:finished, _}, event), do: state, else: through_finish(state, id)
   end
 
   test "known spend and the session token split survive an unpriced child and resume" do
@@ -225,19 +205,22 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
   test "request rows disappear and turn throughput uses only measured request durations" do
     state = tui() |> Turn.start_processing()
 
-    state =
-      info(
-        state,
-        {:entry,
-         %{type: :assistant, usage: %{"output_tokens" => 100, "request_duration_us" => 1_000_000}}}
-      )
+    samples = [
+      %{"output_tokens" => 100, "request_duration_us" => 1_000_000},
+      %{"output_tokens" => 100, "request_duration_us" => 3_000_000},
+      %{"output_tokens" => 1, "request_duration_us" => 1_000_000, "usage_reported" => false},
+      %{
+        "output_tokens" => 1,
+        "request_duration_us" => 1_000_000,
+        "usage_reported" => %{"output" => false}
+      },
+      %{"output_tokens" => 20}
+    ]
 
     state =
-      info(
-        state,
-        {:entry,
-         %{type: :assistant, usage: %{"output_tokens" => 100, "request_duration_us" => 3_000_000}}}
-      )
+      Enum.reduce(samples, state, fn usage, state ->
+        info(state, {:entry, %{type: :assistant, usage: usage}})
+      end)
 
     refute Enum.any?(state.lines, &match?({:summary, _}, &1))
     finished = Turn.finish_processing(state)

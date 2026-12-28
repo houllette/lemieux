@@ -1,6 +1,11 @@
 defmodule Lemieux.Extensions.VerifyTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [write: 3]
+
+  import LemieuxTest.VerifyFixtures,
+    only: [edit_then: 1, messages: 1, start_verify: 3, write_call: 0]
+
   alias Lemieux.Entry
   alias Lemieux.Extensions
   alias Lemieux.Extensions.Verify
@@ -9,16 +14,9 @@ defmodule Lemieux.Extensions.VerifyTest do
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
-
-  defp write(root, relative, contents) do
-    path = Path.join(root, relative)
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, contents)
-    path
-  end
 
   describe "Discovery" do
     test "a project's own entry point wins over its language's convention", %{tmp_dir: dir} do
@@ -104,9 +102,8 @@ defmodule Lemieux.Extensions.VerifyTest do
       output = Enum.map_join(1..100, "\n", &"line #{&1}")
       excerpt = Check.excerpt(output, 30)
 
-      assert excerpt =~ "line 100"
-      refute excerpt =~ "line 1\n"
-      assert excerpt =~ "bytes omitted"
+      assert [_header, "line 98\nline 99\nline 100"] =
+               String.split(excerpt, "bytes omitted] …\n", parts: 2)
     end
   end
 
@@ -132,49 +129,21 @@ defmodule Lemieux.Extensions.VerifyTest do
 
   describe "the stop hook, in a session" do
     setup %{tmp_dir: tmp_dir} do
-      runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-      start_supervised!({Lemieux.Supervisor, name: runtime})
       File.mkdir_p!(Path.join(tmp_dir, "work"))
-      %{runtime: runtime, cwd: Path.join(tmp_dir, "work"), store: JSONL.new(tmp_dir)}
+      Map.put(SessionFixtures.runtime(tmp_dir), :cwd, Path.join(tmp_dir, "work"))
     end
 
     defp start(ctx, script, verify_opts) do
-      provider = Scripted.new(script)
       {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, verify_opts}])
-
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: ctx.runtime,
-          store: ctx.store,
-          provider: provider,
-          model: "test:verify",
-          cwd: ctx.cwd,
-          subscriber: self(),
-          harness: harness
-        )
-
-      {session, provider}
+      start_verify(ctx, script, harness)
     end
 
     defp run(session, text) do
-      id = Session.id(session)
-      :ok = Session.prompt(session, text)
+      id = SessionFixtures.begin_turn(session, text)
+
       assert_receive {:lemieux, ^id, {:finished, reason}}, 10_000
       reason
     end
-
-    defp messages(session) do
-      %{entries: entries} = Session.snapshot(session)
-
-      for %Entry{type: :user, payload: %{"text" => text}} <- entries,
-          String.starts_with?(text, Verify.marker()),
-          do: text
-    end
-
-    defp edit_then(text), do: [write_call(), Scripted.complete(text)]
-
-    defp write_call,
-      do: Scripted.tool_call("w1", "write", %{"path" => "notes.txt", "content" => "hello\n"})
 
     test "a failing check after an edit sends the model back with the output", ctx do
       {session, provider} =
@@ -311,31 +280,17 @@ defmodule Lemieux.Extensions.VerifyTest do
         if context.stop_hook_active, do: :allow, else: {:deny, "keep going"}
       end
 
-      provider =
-        Scripted.new(
-          edit_then("Done.") ++
-            [Scripted.complete("Really done."), Scripted.complete("It was already broken.")]
-        )
+      script =
+        edit_then("Done.") ++
+          [Scripted.complete("Really done."), Scripted.complete("It was already broken.")]
 
       {:ok, harness} =
         Harness.assemble(Harness.append_hooks(Harness.new(), stop: nudge), [
           {Verify, command: "echo broken; exit 1"}
         ])
 
-      {:ok, session} =
-        Lemieux.start_session(
-          supervisor: ctx.runtime,
-          store: ctx.store,
-          provider: provider,
-          model: "test:verify",
-          cwd: ctx.cwd,
-          subscriber: self(),
-          harness: harness
-        )
-
-      id = Session.id(session)
-      :ok = Session.prompt(session, "write the file")
-      assert_receive {:lemieux, ^id, {:finished, :stop}}
+      {session, _} = start_verify(ctx, script, harness)
+      assert run(session, "write the file") == :stop
 
       assert {:ok, %{last: %{"status" => "failed"}}} = Verify.status(session)
       assert [feedback] = messages(session)
@@ -347,6 +302,10 @@ defmodule Lemieux.Extensions.VerifyTest do
         start(ctx, edit_then("Done."), command: "definitely-not-a-command-lmx-verify")
 
       assert run(session, "write the file") == :stop
+
+      assert {:ok, %{last: %{"status" => "blocked", "exit_status" => 127}}} =
+               Verify.status(session)
+
       assert messages(session) == []
     end
   end

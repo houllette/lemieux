@@ -421,15 +421,12 @@ defmodule Lemieux.TUI.Keys do
 
   defp read_action("forward"), do: {:ok, :forward}
 
-  defp read_action(name) when is_binary(name) do
+  defp read_action(name) do
     case Enum.find(@actions, &(Atom.to_string(&1) == name)) do
       nil -> {:error, "#{inspect(name)} is not an action (#{Enum.join(names(), ", ")})"}
       action -> {:ok, action}
     end
   end
-
-  defp read_action(other),
-    do: {:error, "#{inspect(other)} is not an action (#{Enum.join(names(), ", ")})"}
 
   # `String.split/2` on `-` turns a trailing hyphen key into two empty parts,
   # which is how `ctrl--` and a bare `-` are told from `ctrl-`, where the key

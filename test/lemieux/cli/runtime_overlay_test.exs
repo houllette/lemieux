@@ -4,37 +4,23 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Extensions.Workspace.Discovery
-  alias Lemieux.Learning.Overlay
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.WorkspaceFixtures
 
   @moduletag :tmp_dir
 
   test "a session started with a discovered overlay shows the learned tool text and records the asset",
        %{tmp_dir: tmp_dir} do
-    repo = Path.join(tmp_dir, "repo")
-    File.mkdir_p!(Path.join(repo, ".git"))
+    repo = LemieuxTest.Paths.git_root!(tmp_dir, "repo")
 
-    personal = Path.join(tmp_dir, "personal")
-    File.mkdir_p!(personal)
+    personal = LemieuxTest.Paths.directory!(tmp_dir, "personal")
 
     # The repository's overlay adds prompt text; tool descriptions are the
     # person's own overlay's to give.
-    :ok =
-      Overlay.export(
-        %Overlay{system_suffix: "Learned: rerun the check.", qualification: "confirmed"},
-        Path.join([repo, ".lmx", "harness.json"])
-      )
-
-    :ok =
-      Overlay.export(
-        %Overlay{
-          tool_descriptions: %{"write" => "Write only inside the repository."},
-          qualification: "confirmed"
-        },
-        Path.join(personal, "harness.json")
-      )
+    :ok = WorkspaceFixtures.project_overlay(repo)
+    :ok = WorkspaceFixtures.personal_overlay(personal)
 
     {:ok, workspace} =
       Discovery.discover(repo,
@@ -45,28 +31,20 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
       )
 
     assert {:ok, options} = Options.parse([])
-    supervisor = :"lemieux_cli_overlay_test_#{System.unique_integer([:positive])}"
-    owner = self()
-
-    provider =
-      Scripted.new([
-        fn request ->
-          send(owner, {:request, request})
-          Scripted.complete("ok")
-        end
-      ])
+    provider = Scripted.new([Scripted.complete("ok")])
 
     assert {:ok, session} =
              Runtime.start_session(options,
                provider: provider,
                store: JSONL.new(Path.join(tmp_dir, "sessions")),
-               supervisor: supervisor,
+               supervisor: LemieuxTest.SessionFixtures.new_runtime(),
                workspace: workspace,
                cwd: repo
              )
 
     :ok = Session.prompt(session, "hello")
-    assert_receive {:request, request}, 5_000
+    LemieuxTest.SessionFixtures.await_stop(session)
+    assert [request] = Scripted.requests(provider)
 
     write = Enum.find(request.tools, &(Lemieux.Tool.name(&1) == "write"))
     assert Lemieux.Tool.description(write) == "Write only inside the repository."
@@ -79,7 +57,5 @@ defmodule Lemieux.CLI.RuntimeOverlayTest do
 
     assert [%{"type" => "harness_overlay", "qualification" => "confirmed"}] =
              snapshot["resolved_assets"]
-
-    Supervisor.stop(supervisor)
   end
 end

@@ -165,8 +165,6 @@ defmodule Lemieux.Extensions.Goal.Verification do
 
   defp safe(fun) do
     fun.()
-  rescue
-    _error -> :unverified
   catch
     _kind, _reason -> :unverified
   end

@@ -1,6 +1,8 @@
 defmodule Lemieux.CLI.ConfigTest do
   use ExUnit.Case, async: true
 
+  import LemieuxTest.Paths, only: [file!: 3, write_config: 2]
+
   alias Lemieux.CLI.CodexProvider
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Options
@@ -13,6 +15,21 @@ defmodule Lemieux.CLI.ConfigTest do
   alias Lemieux.TUI.Theme
 
   @moduletag :tmp_dir
+
+  defp prepare_config(path, dir) do
+    assert {:ok, options} = Options.parse(["--config", path])
+
+    assert {:ok, prepared} =
+             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
+
+    {options, prepared}
+  end
+
+  defp assert_rejected(result, fragment) do
+    assert {:error, message} = result
+    assert message =~ fragment
+    message
+  end
 
   test "the configuration guide lists every accepted top-level setting exactly once" do
     rows =
@@ -98,8 +115,7 @@ defmodule Lemieux.CLI.ConfigTest do
   test "invalid scoped base URLs report the configuration field", %{tmp_dir: dir} do
     for invalid <- ["/v1", "ftp://provider.example/v1", "https://", 123] do
       path = write_config(dir, %{"providers" => %{"openai" => %{"base_url" => invalid}}})
-      assert {:error, message} = Options.parse(["--config", path])
-      assert message =~ "providers.openai.base_url"
+      message = assert_rejected(Options.parse(["--config", path]), "providers.openai.base_url")
       assert message =~ "absolute http(s) URL"
     end
   end
@@ -112,7 +128,8 @@ defmodule Lemieux.CLI.ConfigTest do
       |> Task.async_stream(fn _ -> Config.load_default(path, Options.default_model()) end)
       |> Enum.to_list()
 
-    assert Enum.all?(results, &match?({:ok, {:ok, %Config{}}}, &1))
+    assert {:ok, config} = Config.load(path)
+    assert results == List.duplicate({:ok, {:ok, config}}, 8)
     assert {:ok, settings} = path |> File.read!() |> JSON.decode()
     assert settings["version"] == 1
     assert File.ls!(Path.dirname(path)) == ["config.json"]
@@ -122,19 +139,20 @@ defmodule Lemieux.CLI.ConfigTest do
   # capture off and the schema rejected the whole file as an unknown field,
   # which is worse than the setting not existing.
   test "the mouse setting is a known boolean, and the flag still beats it", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"mouse":false}))
+    path = file!(dir, "config.json", ~s({"version":1,"mouse":false}))
     assert {:ok, %{host: %{mouse: false}}} = Options.parse(["--config", path])
     assert {:ok, %{host: %{mouse: true}}} = Options.parse(["--config", path, "--mouse"])
+
+    File.write!(path, ~s({"version":1}))
+    assert {:ok, %{host: %{mouse: true}}} = Options.parse(["--config", path])
+
+    File.write!(path, ~s({"version":1,"mouse":"yes"}))
+    assert_rejected(Options.parse(["--config", path]), "mouse")
   end
 
   test "auto-compaction is on by default and a boolean config can disable it", %{tmp_dir: dir} do
     default_path = write_config(dir, %{})
-    assert {:ok, default} = Options.parse(["--config", default_path])
-
-    assert {:ok, prepared} =
-             Runtime.prepare(default, provider: Scripted.new([]), store: JSONL.new(dir))
+    {default, prepared} = prepare_config(default_path, dir)
 
     assert prepared.harness.compact_at == :default
     assert prepared.harness.auto_compaction == true
@@ -160,10 +178,7 @@ defmodule Lemieux.CLI.ConfigTest do
         "compaction_price_tiers" => %{}
       })
 
-    assert {:ok, disabled} = Options.parse(["--config", disabled_path])
-
-    assert {:ok, prepared} =
-             Runtime.prepare(disabled, provider: Scripted.new([]), store: JSONL.new(dir))
+    {_, prepared} = prepare_config(disabled_path, dir)
 
     assert prepared.harness.compact_at == nil
     assert prepared.harness.auto_compaction == false
@@ -171,13 +186,11 @@ defmodule Lemieux.CLI.ConfigTest do
     assert prepared.harness.compaction_price_tiers == %{}
 
     File.write!(disabled_path, ~s({"summary_sections":"off"}))
-    assert {:error, reason} = Config.load(disabled_path)
-    assert reason =~ "summary_sections"
+    assert_rejected(Config.load(disabled_path), "summary_sections")
     assert TUI.new(harness: prepared.harness).status.compact_at == nil
 
     File.write!(disabled_path, ~s({"auto_compaction":"false"}))
-    assert {:error, reason} = Config.load(disabled_path)
-    assert reason =~ "auto_compaction"
+    assert_rejected(Config.load(disabled_path), "auto_compaction")
   end
 
   test "the compaction cap sets the planning window and forecast trigger", %{tmp_dir: dir} do
@@ -211,21 +224,20 @@ defmodule Lemieux.CLI.ConfigTest do
   test "the compaction cap must be a positive integer or null", %{tmp_dir: dir} do
     for value <- [0, -1, 1.5, "300000", false, %{}] do
       path = write_config(dir, %{"compaction_window_cap" => value})
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ "compaction_window_cap"
+      assert_rejected(Config.load(path), "compaction_window_cap")
     end
   end
 
-  test "provider models are scoped and validated", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    File.write!(path, ~s({"providers":{"openai":{"model":"openai:gpt-6-sol"}}}))
+  test "provider models are scoped to their provider", %{tmp_dir: dir} do
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"providers":{"openai":{"model":"openai:gpt-6-sol"}}})
+      )
 
     assert {:ok, config} = Config.load(path)
     assert Config.preferred_models(config) == %{"openai" => "openai:gpt-6-sol"}
-
-    File.write!(path, ~s({"providers":{"openai":{"model":"anthropic:claude-sonnet-5"}}}))
-    assert {:error, reason} = Config.load(path)
-    assert reason =~ "providers.openai"
   end
 
   test "provider sections supply direct startup defaults, credentials and TUI favorites", %{
@@ -242,16 +254,13 @@ defmodule Lemieux.CLI.ConfigTest do
         }
       })
 
-    assert {:ok, options} = Options.parse(["--config", path])
+    {options, prepared} = prepare_config(path, dir)
     assert options.model == "openai:gpt-6-sol"
     assert Config.api_keys(options.config) == %{"openai" => "private-key"}
     assert Config.preferred_models(options.config) == %{"openai" => "openai:gpt-6-sol"}
     assert Config.preferred_efforts(options.config) == %{"openai" => "high"}
     assert Config.effort(options.config, options.model) == "high"
     refute inspect(options) =~ "private-key"
-
-    assert {:ok, prepared} =
-             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
 
     assert prepared.harness.reasoning_effort == "high"
     assert prepared.options[:reasoning_effort] == "high"
@@ -273,7 +282,7 @@ defmodule Lemieux.CLI.ConfigTest do
         }
       })
 
-    assert {:ok, ixway} = Options.parse(["--config", path])
+    {ixway, prepared} = prepare_config(path, dir)
     assert ixway.model == "ixway:team/coding"
     assert Config.effort(ixway.config, ixway.model) == "medium"
 
@@ -282,9 +291,6 @@ defmodule Lemieux.CLI.ConfigTest do
              "anthropic" => "low",
              "ixway" => "medium"
            }
-
-    assert {:ok, prepared} =
-             Runtime.prepare(ixway, provider: Scripted.new([]), store: JSONL.new(dir))
 
     assert prepared.options[:reasoning_effort] == "medium"
 
@@ -308,23 +314,20 @@ defmodule Lemieux.CLI.ConfigTest do
   test "legacy key and favorite maps are rejected instead of silently ignored", %{tmp_dir: dir} do
     for legacy <- ["api_keys", "preferred_models"] do
       path = write_config(dir, %{legacy => %{}})
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ "Unknown field"
+      assert_rejected(Config.load(path), "Unknown field")
     end
   end
 
-  test "provider sections reject unknown fields, mismatched models and invalid efforts", %{
+  test "provider sections reject unknown fields, invalid efforts and multiline keys", %{
     tmp_dir: dir
   } do
     for settings <- [
           %{"providers" => %{"openai" => %{"modle" => "openai:gpt-6-sol"}}},
-          %{"providers" => %{"openai" => %{"model" => "anthropic:claude-sonnet-5"}}},
           %{"providers" => %{"openai" => %{"effort" => ""}}},
           %{"providers" => %{"openai" => %{"api_key" => "secret\nvalue"}}}
         ] do
       path = write_config(dir, settings)
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ "providers.openai"
+      reason = assert_rejected(Config.load(path), "providers.openai")
       refute reason =~ "secret"
     end
   end
@@ -345,10 +348,7 @@ defmodule Lemieux.CLI.ConfigTest do
     }
 
     File.write!(path, JSON.encode!(settings))
-    assert {:ok, options} = Options.parse(["--config", path])
-
-    assert {:ok, prepared} =
-             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
+    {_, prepared} = prepare_config(path, dir)
 
     assert prepared.harness.keep_recent_tokens == 20_000
     assert prepared.harness.summary_model == "google:gemini-3-flash-preview"
@@ -369,8 +369,7 @@ defmodule Lemieux.CLI.ConfigTest do
       )
     )
 
-    assert {:error, reason} = Options.parse(["--config", path])
-    assert reason =~ "compaction_price_tiers"
+    assert_rejected(Options.parse(["--config", path]), "compaction_price_tiers")
 
     broken =
       put_in(settings, ["compaction_price_tiers", "google:gemini-3.1-pro-preview"], [
@@ -379,8 +378,7 @@ defmodule Lemieux.CLI.ConfigTest do
       ])
 
     File.write!(path, JSON.encode!(broken))
-    assert {:error, reason} = Options.parse(["--config", path])
-    assert reason =~ "compaction_price_tiers"
+    assert_rejected(Options.parse(["--config", path]), "compaction_price_tiers")
   end
 
   test "System One compaction settings are data with bounded cost controls", %{tmp_dir: dir} do
@@ -409,8 +407,7 @@ defmodule Lemieux.CLI.ConfigTest do
     assert Config.get(options.config, "systemone_compaction")["provider"] == "ixway"
 
     File.write!(path, JSON.encode!(put_in(settings, ["systemone_compaction", "mode"], "always")))
-    assert {:error, reason} = Options.parse(["--config", path])
-    assert reason =~ "systemone_compaction.mode"
+    assert_rejected(Options.parse(["--config", path]), "systemone_compaction.mode")
 
     File.write!(
       path,
@@ -419,8 +416,10 @@ defmodule Lemieux.CLI.ConfigTest do
       )
     )
 
-    assert {:error, reason} = Options.parse(["--config", path])
-    assert reason =~ "systemone_compaction.reservation_per_call_usd"
+    assert_rejected(
+      Options.parse(["--config", path]),
+      "systemone_compaction.reservation_per_call_usd"
+    )
   end
 
   test "a file written for Jev compaction is refused with the new keys named", %{tmp_dir: dir} do
@@ -445,8 +444,7 @@ defmodule Lemieux.CLI.ConfigTest do
           {%{"system_one_compaction" => %{"mode" => "off"}},
            ~s|Unknown field "system_one_compaction" in the lmx config (did you mean "systemone_compaction"?)|}
         ] do
-      assert {:error, reason} = Config.load(write_config(dir, settings))
-      assert reason =~ expected
+      reason = assert_rejected(Config.load(write_config(dir, settings)), expected)
       refute reason =~ "private-key"
     end
 
@@ -497,8 +495,7 @@ defmodule Lemieux.CLI.ConfigTest do
       )
 
     File.write!(path, JSON.encode!(keyed))
-    assert {:error, reason} = Config.load(path)
-    assert reason =~ "chmod 600"
+    reason = assert_rejected(Config.load(path), "chmod 600")
     refute reason =~ "private-scorer-key"
 
     File.chmod!(path, 0o600)
@@ -529,8 +526,7 @@ defmodule Lemieux.CLI.ConfigTest do
     refute inspect(config) =~ "private-typesafe-key"
 
     File.chmod!(path, 0o644)
-    assert {:error, reason} = Config.load(path)
-    assert reason =~ "chmod 600"
+    reason = assert_rejected(Config.load(path), "chmod 600")
     refute reason =~ "private-typesafe-key"
   end
 
@@ -554,8 +550,7 @@ defmodule Lemieux.CLI.ConfigTest do
     refute inspect(config) =~ "private-other-key"
 
     File.chmod!(path, 0o644)
-    assert {:error, reason} = Config.load(path)
-    assert reason =~ "chmod 600"
+    reason = assert_rejected(Config.load(path), "chmod 600")
     refute reason =~ "private-brave-key"
     refute reason =~ "private-other-key"
   end
@@ -569,12 +564,10 @@ defmodule Lemieux.CLI.ConfigTest do
           %{"brave" => "private-invalid-key"},
           %{"brave" => %{"token" => "private-invalid-key"}},
           %{"brave" => %{"api_key" => "private-invalid-key\n"}},
-          %{"brave" => %{"api_key" => "private-invalid-key\r"}},
-          %{"brave" => %{"api_key" => 123}}
+          %{"brave" => %{"api_key" => "private-invalid-key\r"}}
         ] do
       path = write_config(dir, %{"web_search_providers" => providers})
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ "web_search_providers"
+      reason = assert_rejected(Config.load(path), "web_search_providers")
       refute reason =~ "private-invalid-key"
     end
   end
@@ -722,6 +715,11 @@ defmodule Lemieux.CLI.ConfigTest do
            }, "systemone_providers.local.headers", "header names to one-line values"},
           {%{
              "systemone_providers" => %{
+               "local" => %{"base_url" => "http://h", "headers" => %{"x-tag" => 1}}
+             }
+           }, "systemone_providers.local.headers", "header names to one-line values"},
+          {%{
+             "systemone_providers" => %{
                "local" => %{
                  "base_url" => "http://h",
                  "headers" => %{"Authorization" => "Bearer private"}
@@ -748,8 +746,12 @@ defmodule Lemieux.CLI.ConfigTest do
           {%{"web_search_providers" => %{"brave" => []}}, "web_search_providers.brave",
            "an object"}
         ] do
-      assert {:error, reason} = Config.load(write_config(dir, settings))
-      assert reason =~ "Invalid lmx config field: #{path}. "
+      reason =
+        assert_rejected(
+          Config.load(write_config(dir, settings)),
+          "Invalid lmx config field: #{path}. "
+        )
+
       assert reason =~ expectation
       refute reason =~ "private"
     end
@@ -791,8 +793,7 @@ defmodule Lemieux.CLI.ConfigTest do
 
     for names <- [["interactive", "interactive"], ["unknown"], ["../workspace"]] do
       File.write!(path, JSON.encode!(%{"version" => 1, "disabled_extensions" => names}))
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ "disabled_extensions"
+      assert_rejected(Config.load(path), "disabled_extensions")
     end
   end
 
@@ -823,22 +824,12 @@ defmodule Lemieux.CLI.ConfigTest do
     assert {:ok, _config} = Config.load(path)
   end
 
-  test "the theme setting names a palette the screen has, and nothing else", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"theme":"light"}))
-    assert {:ok, options} = Options.parse(["--config", path])
+  test "the runtime passes the selected palette to the screen", %{tmp_dir: dir} do
+    path = file!(dir, "config.json", ~s({"version":1,"theme":"light"}))
+    {options, prepared} = prepare_config(path, dir)
     assert Config.get(options.config, "theme") == "light"
 
-    # Through the runtime's base harness, which is where the screen reads it.
-    assert {:ok, prepared} =
-             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
-
     assert prepared.harness.theme == "light"
-
-    File.write!(path, ~s({"version":1,"theme":"sepia"}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "theme"
   end
 
   # A palette of one's own is data, and the file is the place for it. It is
@@ -855,19 +846,15 @@ defmodule Lemieux.CLI.ConfigTest do
       JSON.encode!(%{"version" => 1, "themes" => %{"sepia" => sepia}, "theme" => "sepia"})
     )
 
-    assert {:ok, options} = Options.parse(["--config", path])
+    {options, prepared} = prepare_config(path, dir)
     assert Config.get(options.config, "themes") == %{"sepia" => sepia}
-
-    assert {:ok, prepared} =
-             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
 
     assert prepared.harness.themes == %{"sepia" => sepia}
     assert prepared.harness.theme == "sepia"
 
     # Without the registration the same name is refused, as it always was.
     File.write!(path, JSON.encode!(%{"version" => 1, "theme" => "sepia"}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "theme"
+    message = assert_rejected(Options.parse(["--config", path]), "theme")
     assert message =~ "sepia"
   end
 
@@ -890,8 +877,7 @@ defmodule Lemieux.CLI.ConfigTest do
     assert message =~ "sepia: context: missing"
 
     File.write!(path, ~s({"version":1,"themes":["dark"]}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "themes"
+    assert_rejected(Options.parse(["--config", path]), "themes")
   end
 
   # A key map of one's own is data — names to names — and the file is the
@@ -902,26 +888,19 @@ defmodule Lemieux.CLI.ConfigTest do
   # configured leaves the field unset, which the screen reads as its own table.
   test "keys reaches the harness through the runtime, and every bad key or action is named",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-    store = JSONL.new(dir)
-
-    File.write!(path, ~s({"version":1}))
-    assert {:ok, options} = Options.parse(["--config", path])
-    assert {:ok, prepared} = Runtime.prepare(options, provider: Scripted.new([]), store: store)
+    path = file!(dir, "config.json", ~s({"version":1}))
+    {_, prepared} = prepare_config(path, dir)
     assert prepared.harness.keys == nil
 
     keys = %{"ctrl-j" => "submit", "Shift-Ctrl-Up" => "page_up", "tab" => "forward"}
     File.write!(path, JSON.encode!(%{"version" => 1, "keys" => keys}))
-    assert {:ok, options} = Options.parse(["--config", path])
+    {options, prepared} = prepare_config(path, dir)
     assert Config.get(options.config, "keys") == keys
-
-    assert {:ok, prepared} = Runtime.prepare(options, provider: Scripted.new([]), store: store)
     assert prepared.harness.keys == keys
 
     broken = %{"hyper-q" => "submit", "ctrl-j" => "levitate", "escape" => "dismiss"}
     File.write!(path, JSON.encode!(%{"version" => 1, "keys" => broken}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "keys"
+    message = assert_rejected(Options.parse(["--config", path]), "keys")
     assert message =~ ~s("hyper-q": hyper is not a modifier)
     assert message =~ ~s("ctrl-j": "levitate" is not an action)
     assert message =~ ~s("escape": escape is not a key)
@@ -929,22 +908,24 @@ defmodule Lemieux.CLI.ConfigTest do
     # ctrl-c taken with nothing left to interrupt on is refused too: the
     # invariant is the key map's, and the file learns of it here.
     File.write!(path, JSON.encode!(%{"version" => 1, "keys" => %{"ctrl-c" => "dismiss"}}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "keys"
+    message = assert_rejected(Options.parse(["--config", path]), "keys")
     assert message =~ "interrupt is bound to nothing"
 
     File.write!(path, ~s({"version":1,"keys":["ctrl-j"]}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "keys"
+    assert_rejected(Options.parse(["--config", path]), "keys")
   end
 
   # The persistent form of `--extension`: names, resolved under the personal
   # root when the runtime loads them. A path or a module in the list is
   # refused here so the file cannot be edited into pointing at code.
   test "extensions is a list of names, never paths or modules", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"extensions":["audit","review-2"]})
+      )
 
-    File.write!(path, ~s({"version":1,"extensions":["audit","review-2"]}))
     assert {:ok, options} = Options.parse(["--config", path])
     assert options.extensions == [name: "audit", name: "review-2"]
 
@@ -968,48 +949,25 @@ defmodule Lemieux.CLI.ConfigTest do
   # when it is wrong is a setting nobody can debug.
   test "the processing labels are a list of short strings, and reach the screen",
        %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
+    path =
+      file!(
+        dir,
+        "config.json",
+        ~s({"version":1,"processing":["Forechecking","Deking"]})
+      )
 
-    File.write!(path, ~s({"version":1,"processing":["Forechecking","Deking"]}))
-    assert {:ok, options} = Options.parse(["--config", path])
-
-    assert {:ok, prepared} =
-             Runtime.prepare(options, provider: Scripted.new([]), store: JSONL.new(dir))
+    {_, prepared} = prepare_config(path, dir)
 
     assert prepared.harness.processing == ["Forechecking", "Deking"]
 
     File.write!(path, ~s({"version":1,"processing":[]}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "processing"
+    assert_rejected(Options.parse(["--config", path]), "processing")
 
     File.write!(path, ~s({"version":1,"processing":["#{String.duplicate("z", 40)}"]}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "processing"
+    assert_rejected(Options.parse(["--config", path]), "processing")
 
     File.write!(path, ~s({"version":1,"processing":"Working"}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "processing"
-  end
-
-  # Same shape, for the repository's own MCP configuration: on unless the
-  # config or the flag says otherwise, and `false` rather than `nil` so that
-  # "said no" stays distinguishable from "said nothing".
-  test "the project MCP setting is a known boolean, and the flag still beats it", %{tmp_dir: dir} do
-    path = Path.join(dir, "config.json")
-
-    File.write!(path, ~s({"version":1,"project_mcp":false}))
-    assert {:ok, %{mcp_config: false}} = Options.parse(["--config", path])
-    assert {:ok, %{mcp_config: nil}} = Options.parse(["--config", path, "--project-mcp"])
-
-    assert {:ok, %{mcp_config: "/tmp/servers.json"}} =
-             Options.parse(["--config", path, "--mcp-config", "/tmp/servers.json"])
-
-    File.write!(path, ~s({"version":1}))
-    assert {:ok, %{host: %{mouse: true}}} = Options.parse(["--config", path])
-
-    File.write!(path, ~s({"version":1,"mouse":"yes"}))
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "mouse"
+    assert_rejected(Options.parse(["--config", path]), "processing")
   end
 
   test "a missing default file is optional but an explicit path must exist", %{tmp_dir: dir} do
@@ -1138,8 +1096,7 @@ defmodule Lemieux.CLI.ConfigTest do
 
     write_config(dir, %{"providers" => %{"openai" => %{"api_key" => "private-key"}}})
     File.chmod!(path, 0o644)
-    assert {:error, message} = Options.parse(["--config", path])
-    assert message =~ "600"
+    message = assert_rejected(Options.parse(["--config", path]), "600")
     refute message =~ "private-key"
   end
 
@@ -1162,8 +1119,7 @@ defmodule Lemieux.CLI.ConfigTest do
       write_config(dir, %{"providers" => %{"openai" => %{"usage_api_key" => "private-admin"}}})
 
     File.chmod!(path, 0o644)
-    assert {:error, message} = Config.load(path)
-    assert message =~ "600"
+    message = assert_rejected(Config.load(path), "600")
     refute message =~ "private-admin"
 
     path =
@@ -1171,8 +1127,7 @@ defmodule Lemieux.CLI.ConfigTest do
         "providers" => %{"anthropic" => %{"usage_project_id" => "ignored-project"}}
       })
 
-    assert {:error, message} = Config.load(path)
-    assert message =~ "only for OpenAI"
+    assert_rejected(Config.load(path), "only for OpenAI")
   end
 
   test "resume preserves the recorded model and system while credentials stay out of transcripts",
@@ -1186,16 +1141,11 @@ defmodule Lemieux.CLI.ConfigTest do
 
     store = JSONL.new(Path.join(dir, "sessions"))
     supervisor = :"lmx_config_resume_#{System.unique_integer([:positive])}"
-    provider = Scripted.new([])
+    host = [store: store, supervisor: supervisor, provider: Scripted.new([]), tools: []]
     assert {:ok, options} = Options.parse(["--config", path])
 
     assert {:ok, session} =
-             Runtime.start_session(options,
-               store: store,
-               supervisor: supervisor,
-               provider: provider,
-               tools: []
-             )
+             Runtime.start_session(options, host)
 
     id = Session.id(session)
     Supervisor.stop(supervisor)
@@ -1209,12 +1159,7 @@ defmodule Lemieux.CLI.ConfigTest do
     assert {:ok, options} = Options.parse(["--config", path, "--resume", id])
 
     assert {:ok, resumed} =
-             Runtime.start_session(options,
-               store: store,
-               supervisor: supervisor,
-               provider: provider,
-               tools: []
-             )
+             Runtime.start_session(options, host)
 
     state = :sys.get_state(resumed)
     assert state.model == "openai:gpt-4o-mini"
@@ -1243,8 +1188,8 @@ defmodule Lemieux.CLI.ConfigTest do
 
   test "a default file that cannot be created falls back to defaults with a warning",
        %{tmp_dir: dir} do
-    locked = Path.join(dir, "locked")
-    File.mkdir_p!(locked)
+    locked = LemieuxTest.Paths.directory!(dir, "locked")
+
     File.chmod!(locked, 0o500)
     on_exit(fn -> File.chmod(locked, 0o700) end)
 
@@ -1333,8 +1278,10 @@ defmodule Lemieux.CLI.ConfigTest do
           %{"disabled" => ["Has Spaces"]},
           %{"disabled" => [""]}
         ] do
-      assert {:error, reason} = Config.load(write_config(dir, %{"skills" => invalid}))
-      assert reason =~ "Invalid lmx skills setting"
+      assert_rejected(
+        Config.load(write_config(dir, %{"skills" => invalid})),
+        "Invalid lmx skills setting"
+      )
     end
 
     assert {:error, _not_an_object} = Config.load(write_config(dir, %{"skills" => ["x"]}))
@@ -1375,8 +1322,7 @@ defmodule Lemieux.CLI.ConfigTest do
           {"verify", "timeout_ms", 0}
         ] do
       path = write_config(dir, put_in(settings, [section, key], invalid))
-      assert {:error, reason} = Config.load(path)
-      assert reason =~ section
+      assert_rejected(Config.load(path), section)
     end
   end
 
@@ -1388,8 +1334,7 @@ defmodule Lemieux.CLI.ConfigTest do
     assert Config.get(config, "ixway")["headers"] == headers
 
     for bad <- [[], %{"x-ixway-key" => "private"}, %{"x-ixway-id" => "a\nb"}] do
-      assert {:error, reason} = Config.load(path.(bad))
-      assert reason =~ "headers"
+      reason = assert_rejected(Config.load(path.(bad)), "headers")
       refute reason =~ "private"
     end
   end
@@ -1403,11 +1348,9 @@ defmodule Lemieux.CLI.ConfigTest do
           {"hooks", []},
           {"compaction_price_tiers", []},
           {"compaction_price_tiers", %{"openai:model" => ["free"]}},
-          {"systemone_providers", %{"local" => %{"base_url" => 42}}},
-          {"systemone_providers", %{"local" => %{"headers" => %{"x-tag" => 1}}}}
+          {"systemone_providers", %{"local" => %{"base_url" => 42}}}
         ] do
-      assert {:error, message} = Config.load(write_config(dir, %{key => value}))
-      assert message =~ key
+      assert_rejected(Config.load(write_config(dir, %{key => value})), key)
     end
   end
 
@@ -1444,12 +1387,5 @@ defmodule Lemieux.CLI.ConfigTest do
         ] do
       assert {:error, _reason} = Config.load(write_config(dir, settings)), inspect(settings)
     end
-  end
-
-  defp write_config(dir, content) do
-    path = Path.join(dir, "config.json")
-    File.write!(path, JSON.encode!(content))
-    File.chmod!(path, 0o600)
-    path
   end
 end

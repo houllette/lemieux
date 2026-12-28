@@ -128,8 +128,7 @@ def main():
             if not report_path.is_file():
                 raise SystemExit(f"Missing actual artifact qualification: {report_name}")
             report = json.loads(report_path.read_text())
-            expected_to = dict(info)
-            if (report.get("to") != expected_to or report.get("target") != target or
+            if (report.get("to") != info or report.get("target") != target or
                 report.get("candidate_sha256") != info["sha256"] or
                 report.get("plan_sha256") != plan_sha or
                 not report.get("tools_and_transcript_resume") or not report.get("cold_boot") or

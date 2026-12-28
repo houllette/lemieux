@@ -1,35 +1,34 @@
 defmodule Lemieux.CLI.Learning.StockRefinementTest do
   use ExUnit.Case, async: false
+  import LemieuxTest.QualificationFixtures, only: [write_profile: 2, write_manifest: 2]
+
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Learning.Loop
   alias Lemieux.CLI.Learning.QualificationHost
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
-  alias Lemieux.Contract
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tool
+  alias LemieuxTest.SessionFixtures
   @moduletag :tmp_dir
   @moduletag skip: System.get_env("LEMIEUX_TEST_CONTAINERS") != "1"
   @moduletag timeout: :timer.minutes(3)
   @guidance "\nInspect the implementation, repair the cause, and run the unchanged verification command."
 
   setup %{tmp_dir: dir} do
-    cwd = Path.join(dir, "workspace")
-    File.mkdir_p!(Path.join(cwd, ".git"))
+    cwd = LemieuxTest.Paths.git_root!(dir, "workspace")
     File.write!(Path.join(cwd, "value"), "broken")
     File.write!(Path.join(cwd, "Makefile"), "test:\n\t@test \"$$(cat value)\" = fixed\n")
 
     options = options(:run, Path.join(dir, "personal"))
-    supervisor = :"stock_refinement_#{System.unique_integer([:positive])}"
-    start_supervised!({Lemieux.Supervisor, name: supervisor})
+    %{runtime: supervisor, store: store} = SessionFixtures.runtime(Path.join(dir, "sessions"))
 
     host = [
       cwd: cwd,
       supervisor: supervisor,
-      store: JSONL.new(Path.join(dir, "sessions")),
+      store: store,
       params: [max_tokens: 8192],
       max_requests: 16,
       max_turns: 16
@@ -119,6 +118,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
       assert {:ok, %{value: %{"complete" => true, "slots" => slots}}} =
                Session.document(second, "lmx.learning.refinement")
 
+      assert is_integer(slots) and is_integer(info["learning_requests"])
       assert slots >= info["learning_requests"]
       GenServer.stop(second)
 
@@ -129,8 +129,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
 
   defp verify_transfer(ctx, options, interactive) do
     home = options.host.state_dir
-    value = Path.join(ctx.cwd, "value")
-    File.write!(value, "broken")
+    value = LemieuxTest.Paths.file!(ctx.cwd, "value", "broken")
     related = "Repair the next failing make test"
     host = Keyword.put(ctx.host, :interactive?, interactive)
 
@@ -164,7 +163,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     assert info["delivery"]["guidance_count"] == 1
     assert :ok = Loop.undo(home, ctx.cwd)
     assert {:ok, undone} = Loop.inspect(home, ctx.cwd)
-    assert undone["blocked"] != []
+    assert [_ | _] = undone["blocked"]
     File.write!(value, "broken")
     [withdrawn] = follow_up(options, host, related)
     refute withdrawn.system =~ String.trim(@guidance)
@@ -209,8 +208,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
         Keyword.merge(ctx.host, provider: provider, job_limits: [max_requests: 192])
       )
 
-    id = Session.id(session)
-    assert :ok = Session.prompt(session, "Investigate the failing test")
+    id = SessionFixtures.begin_turn(session, "Investigate the failing test")
 
     assert_receive {:lemieux, ^id,
                     {:entry,
@@ -223,9 +221,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
                      }}}
 
     assert_receive {:probe_running, request}
-    monitor = Process.monitor(request)
-    assert :ok = Session.cancel(session)
-    assert_receive {:DOWN, ^monitor, :process, ^request, _reason}
+    SessionFixtures.cancel_and_await_down(session, request)
     assert_receive {:lemieux, ^id, {:finished, :cancelled}}
 
     assert {:ok, %{value: %{"complete" => false}}} =
@@ -237,17 +233,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
   end
 
   test "reopening task-local work cannot reset a job's consumed learning allocation", ctx do
-    provider =
-      Scripted.new([
-        Scripted.tool_call("fail", "bash", %{"command" => "make test"}, usage: usage()),
-        Scripted.complete("observed", usage: usage())
-      ])
-
-    {:ok, session} =
-      Runtime.start_session(
-        ctx.options,
-        Keyword.merge(ctx.host, provider: provider, job_limits: [max_requests: 192])
-      )
+    {session, provider} = failed_verification(ctx, ctx.options)
 
     ledger = Session.delegation_context(session).job_budget
     assert {:ok, lease} = JobBudget.reserve(ledger, nil, 32)
@@ -260,7 +246,9 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
                "prompts" => ["prior-task"]
              })
 
-    assert {:ok, _} = Session.await(session, "Investigate the failing test", timeout: :infinity)
+    assert {:ok, %{error: nil}} =
+             Session.await(session, "Investigate the failing test", timeout: :infinity)
+
     assert length(Scripted.requests(provider)) == 2
     assert Session.budget(session).job.requests == 34
     assert {:ok, info} = Loop.inspect(ctx.options.host.state_dir, ctx.cwd)
@@ -268,16 +256,33 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
     GenServer.stop(session)
   end
 
-  test "absolute path permission rules cannot lose their meaning in a copied workspace", ctx do
+  test "denying reads of a required input stops replay at capture", ctx do
+    assert_replay_refused(ctx, "Read", "replay_inputs_unavailable_or_unbound")
+  end
+
+  test "absolute edit rules stop replay even when all inputs can be captured", ctx do
+    assert_replay_refused(ctx, "Edit", "replay_command_or_rules_not_authorized")
+  end
+
+  defp assert_replay_refused(ctx, tool, reason) do
+    rule = "#{tool}(#{Path.join(ctx.cwd, "value")})"
     options = ctx.options
-
-    options =
-      put_in(options.config.settings["permissions"], %{
-        "deny" => ["Read(" <> Path.join(ctx.cwd, "value") <> ")"]
-      })
-
+    options = put_in(options.config.settings["permissions"], %{"deny" => [rule]})
     options = put_in(options.host.permission_mode, "full_auto")
 
+    {session, provider} = failed_verification(ctx, options)
+
+    assert {:ok, %{error: nil}} =
+             Session.await(session, "Investigate the failing test", timeout: :infinity)
+
+    assert length(Scripted.requests(provider)) == 2
+    assert File.read!(Path.join(ctx.cwd, "value")) == "broken"
+    assert {:ok, info} = Loop.inspect(options.host.state_dir, ctx.cwd)
+    assert info["last"]["reason"] == reason
+    GenServer.stop(session)
+  end
+
+  defp failed_verification(ctx, options) do
     provider =
       Scripted.new([
         Scripted.tool_call("fail", "bash", %{"command" => "make test"}, usage: usage()),
@@ -290,10 +295,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
         Keyword.merge(ctx.host, provider: provider, job_limits: [max_requests: 192])
       )
 
-    assert {:ok, _} = Session.await(session, "Investigate the failing test", timeout: :infinity)
-    assert length(Scripted.requests(provider)) == 2
-    assert File.read!(Path.join(ctx.cwd, "value")) == "broken"
-    GenServer.stop(session)
+    {session, provider}
   end
 
   defp respond(request) do
@@ -350,12 +352,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
       QualificationHost.baseline("test:model", "default", 4)
       |> update_in(["options", "system"], &(&1 <> @guidance))
 
-    Scripted.tool_call(
-      "profile",
-      "write",
-      %{"path" => "proposal/profile.json", "content" => Contract.encode!(profile)},
-      usage: usage()
-    )
+    write_profile(profile, usage())
   end
 
   defp propose(request, 2) do
@@ -372,12 +369,7 @@ defmodule Lemieux.CLI.Learning.StockRefinementTest do
       "predicted_at_risk" => []
     }
 
-    Scripted.tool_call(
-      "manifest",
-      "write",
-      %{"path" => "proposal/manifest.json", "content" => JSON.encode!(manifest)},
-      usage: usage()
-    )
+    write_manifest(manifest, usage())
   end
 
   defp propose(_request, _turn), do: Scripted.complete("proposed", usage: usage())

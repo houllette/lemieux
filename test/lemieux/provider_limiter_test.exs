@@ -7,47 +7,28 @@ defmodule Lemieux.ProviderLimiterTest do
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
+  alias LemieuxTest.Sync
 
   test "bounds concurrency without blocking the caller's session process" do
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
     {:ok, first} = ProviderLimiter.checkout(limiter, :provider, "root-1", 10)
-    parent = self()
-
-    task =
-      Task.async(fn ->
-        result = ProviderLimiter.checkout(limiter, :provider, "root-2", 10)
-        send(parent, {:granted, result})
-      end)
-
-    refute_receive {:granted, _result}
+    task = Task.async(ProviderLimiter, :checkout, [limiter, :provider, "root-2", 10])
+    Sync.state(limiter, &(queued(&1, :provider) == 1))
+    assert Task.yield(task, 0) == nil
 
     assert %{active: 1, queued: 1, available_tokens: :infinity} =
              ProviderLimiter.snapshot(limiter).buckets.provider
 
     :ok = ProviderLimiter.release(first)
-    assert_receive {:granted, {:ok, second}}
+    assert {:ok, second} = Task.await(task)
     :ok = ProviderLimiter.release(second)
-    Task.await(task)
   end
 
   test "round-robins queued roots within one rate domain" do
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
-    {:ok, first} = ProviderLimiter.checkout(limiter, :provider, "root-a", 1)
-    parent = self()
-
-    a = checkout_async(parent, limiter, "root-a", :a)
-    b = checkout_async(parent, limiter, "root-b", :b)
-    a2 = checkout_async(parent, limiter, "root-a", :a2)
-
-    ProviderLimiter.release(first)
-    assert_receive {:granted, :a, lease_a}
-    ProviderLimiter.release(lease_a)
-    assert_receive {:granted, :b, lease_b}
-    ProviderLimiter.release(lease_b)
-    assert_receive {:granted, :a2, lease_a2}
-    ProviderLimiter.release(lease_a2)
-
-    Enum.each([a, b, a2], &Task.await/1)
+    {:ok, held} = ProviderLimiter.checkout(limiter, :provider, "a", 1)
+    waiters = enqueue(limiter, [{"a", :first}, {"a", :second}, {"b", :other}])
+    assert_round_robin(limiter, held, waiters)
   end
 
   test "reconciles pessimistic token reservations with actual usage" do
@@ -88,45 +69,60 @@ defmodule Lemieux.ProviderLimiterTest do
 
     assert balance == 75
     ProviderLimiter.release(second)
-    assert ProviderLimiter.snapshot(limiter).buckets.provider.active == 0
+
+    assert %{active: 0, available_tokens: final} =
+             ProviderLimiter.snapshot(limiter).buckets.provider
+
+    assert final == 75
   end
 
   test "cancelling an unrelated root cannot rotate a blocked queue or strand its siblings" do
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
     {:ok, held} = ProviderLimiter.checkout(limiter, :provider, "held", 1)
 
-    # Queue in a known order and keep every granted lease alive until the
-    # test releases it. Selective receives alone would accept any ordering.
+    waiters =
+      enqueue(limiter, [
+        {"a", :first},
+        {"a", :dropped},
+        {"a", :second},
+        {"b", :other},
+        {"c", :cancel}
+      ])
+
+    Task.shutdown(waiters.dropped, :brutal_kill)
+    Task.shutdown(waiters.cancel, :brutal_kill)
+    Sync.state(limiter, &(queued(&1, :provider) == 3))
+    assert_round_robin(limiter, held, waiters)
+  end
+
+  # Insert the second A ahead of B. Keep each owner alive until the grant is
+  # observed so cleanup cannot advance the queue behind the test's back.
+  defp enqueue(limiter, requests) do
     parent = self()
 
-    [a, dropped, a2, b, cancelled] =
-      for {{root, label}, count} <-
-            Enum.with_index(
-              [{"a", :first}, {"a", :dropped}, {"a", :second}, {"b", :other}, {"c", :cancel}],
-              1
-            ) do
-        task =
-          Task.async(fn ->
-            {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, root, 1)
-            send(parent, {:lease, label})
+    for {{root, label}, count} <- Enum.with_index(requests, 1), into: %{} do
+      task =
+        Task.async(fn ->
+          {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, root, 1)
+          send(parent, {:lease, label})
 
-            receive do
-              :release -> ProviderLimiter.release(lease)
-            end
-          end)
+          receive do
+            :release -> ProviderLimiter.release(lease)
+          end
+        end)
 
-        LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == count))
-        task
-      end
+      Sync.state(limiter, &(queued(&1, :provider) == count))
+      {label, task}
+    end
+  end
 
-    Task.shutdown(dropped, :brutal_kill)
-    Task.shutdown(cancelled, :brutal_kill)
-    LemieuxTest.Sync.state(limiter, &(snapshot_bucket(&1, :provider).queued == 3))
+  defp assert_round_robin(limiter, held, waiters) do
     ProviderLimiter.release(held)
 
-    for {task, label} <- [{a, :first}, {b, :other}, {a2, :second}] do
+    for label <- [:first, :other, :second] do
       assert_receive {:lease, actual}
       assert actual == label
+      task = Map.fetch!(waiters, label)
       send(task.pid, :release)
       assert Task.await(task) == :ok
     end
@@ -172,7 +168,7 @@ defmodule Lemieux.ProviderLimiterTest do
     {:ok, session} =
       Lemieux.start_session(
         supervisor: runtime,
-        provider: Scripted.new([[{:text_delta, "late"}, {:done, :stop}]]),
+        provider: Scripted.new([Scripted.complete("late")]),
         provider_limit_key: :shared_credential,
         store: JSONL.new(context.tmp_dir),
         model: "test:model",
@@ -181,7 +177,7 @@ defmodule Lemieux.ProviderLimiterTest do
 
     text = String.duplicate("x", 200_003)
     assert :ok = Session.prompt(session, text)
-    LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 1 end)
+    Sync.state(limiter, fn state -> queued(state) == 1 end)
     assert Session.snapshot(session).status == :busy
 
     # The session owns this binary. A queued worker has no use for the
@@ -193,7 +189,7 @@ defmodule Lemieux.ProviderLimiterTest do
     assert {:error, :cancelled} = GenServer.call(session, {:take_request, ref})
 
     assert :ok = Session.cancel(session)
-    LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 0 end)
+    Sync.state(limiter, fn state -> queued(state) == 0 end)
     assert :sys.get_state(session).pending_dispatch == nil
     ProviderLimiter.release(held)
 
@@ -224,8 +220,13 @@ defmodule Lemieux.ProviderLimiterTest do
         model: "test:model"
       )
 
-    assert {:ok, %{error: reason}} = Session.await(session, "more than a single token")
-    assert reason != nil
+    assert {:ok,
+            %{
+              stop_reason: :error,
+              error: {:provider_admission, {:request_exceeds_token_limit, 1}}
+            }} =
+             Session.await(session, "more than a single token")
+
     assert Scripted.requests(provider) == []
     assert %{pending_dispatch: nil, task: nil} = :sys.get_state(session)
   end
@@ -261,28 +262,20 @@ defmodule Lemieux.ProviderLimiterTest do
 
     # The clock stands still, so the one-second penalty is in force for as
     # long as the assertions need — no window to outrun under load.
-    LemieuxTest.Sync.state(limiter, fn state ->
+    Sync.state(limiter, fn state ->
       state.buckets.shared_credential.blocked_until == Clock.now_ms(clock) + 1_000
     end)
 
-    parent = self()
-
-    waiter =
-      Task.async(fn ->
-        {:ok, lease} = ProviderLimiter.checkout(limiter, :shared_credential, "other", 1)
-        send(parent, {:penalty_released, lease})
-      end)
-
-    LemieuxTest.Sync.state(limiter, fn state -> queued(state) == 1 end)
+    waiter = Task.async(ProviderLimiter, :checkout, [limiter, :shared_credential, "other", 1])
+    Sync.state(limiter, fn state -> queued(state) == 1 end)
 
     Manual.advance(clock, 999, settle: limiter)
-    refute_received {:penalty_released, _lease}
+    assert Task.yield(waiter, 0) == nil
     assert queued(:sys.get_state(limiter)) == 1
 
     Manual.advance(clock, 1, settle: limiter)
-    assert_receive {:penalty_released, lease}
+    assert {:ok, lease} = Task.await(waiter)
     ProviderLimiter.release(lease)
-    Task.await(waiter)
   end
 
   test "a penalty lifts on the real clock too" do
@@ -291,17 +284,9 @@ defmodule Lemieux.ProviderLimiterTest do
     # asserted, never how soon, so a slow machine cannot fail it.
     limiter = start_supervised!({ProviderLimiter, max_concurrency: 1})
     ProviderLimiter.penalize(limiter, :provider, 20)
-    parent = self()
-
-    waiter =
-      Task.async(fn ->
-        {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, "root", 1)
-        send(parent, {:granted, lease})
-      end)
-
-    assert_receive {:granted, lease}, 5_000
+    waiter = Task.async(ProviderLimiter, :checkout, [limiter, :provider, "root", 1])
+    assert {:ok, lease} = Task.await(waiter)
     ProviderLimiter.release(lease)
-    Task.await(waiter)
   end
 
   test "a request short only of tokens is woken when the bucket has refilled" do
@@ -319,25 +304,16 @@ defmodule Lemieux.ProviderLimiterTest do
 
     {:ok, first} = ProviderLimiter.checkout(limiter, :provider, "root", 80)
     ProviderLimiter.release(first)
-    parent = self()
-
-    waiter =
-      Task.async(fn ->
-        {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, "root", 50)
-        send(parent, {:granted, lease})
-      end)
-
-    LemieuxTest.Sync.state(limiter, fn state ->
-      match?(%{queued: 1}, snapshot_bucket(state, :provider))
-    end)
+    waiter = Task.async(ProviderLimiter, :checkout, [limiter, :provider, "root", 50])
+    Sync.state(limiter, &(queued(&1, :provider) == 1))
 
     Manual.advance(clock, 299, settle: limiter)
-    refute_received {:granted, _lease}
+    assert Task.yield(waiter, 0) == nil
+    assert ProviderLimiter.snapshot(limiter).buckets.provider.queued == 1
 
     Manual.advance(clock, 1, settle: limiter)
-    assert_receive {:granted, lease}
+    assert {:ok, lease} = Task.await(waiter)
     ProviderLimiter.release(lease)
-    Task.await(waiter)
   end
 
   test "evicts idle buckets after release, token refill, and penalty expiry" do
@@ -382,33 +358,17 @@ defmodule Lemieux.ProviderLimiterTest do
     assert ProviderLimiter.snapshot(unlimited).buckets[{:tenant, 3}].blocked_until ==
              blocked_until
 
-    Manual.advance(clock, 499, settle: unlimited)
+    assert [] = Manual.advance(clock, 499, settle: unlimited)
     assert Map.has_key?(ProviderLimiter.snapshot(unlimited).buckets, {:tenant, 3})
 
-    Manual.advance(clock, 1, settle: unlimited)
+    assert [_] = Manual.advance(clock, 1, settle: unlimited)
     assert ProviderLimiter.snapshot(unlimited).buckets == %{}
   end
 
-  defp checkout_async(parent, limiter, root, label) do
-    Task.async(fn ->
-      {:ok, lease} = ProviderLimiter.checkout(limiter, :provider, root, 1)
-      send(parent, {:granted, label, lease})
-    end)
-  end
-
-  defp queued(state) do
-    state.buckets.shared_credential.queues
+  defp queued(state, key \\ :shared_credential) do
+    state.buckets[key].queues
     |> Map.values()
     |> Enum.map(&:queue.len/1)
     |> Enum.sum()
-  end
-
-  defp snapshot_bucket(state, key) do
-    bucket = Map.fetch!(state.buckets, key)
-
-    %{
-      active: map_size(bucket.active),
-      queued: bucket.queues |> Map.values() |> Enum.map(&:queue.len/1) |> Enum.sum()
-    }
   end
 end

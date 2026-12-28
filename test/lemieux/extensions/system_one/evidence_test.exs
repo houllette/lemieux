@@ -3,24 +3,13 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
 
   alias Lemieux.{Entry, Request, Tool}
   alias Lemieux.Extensions.SystemOne.Evidence
-  alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
   alias Lemieux.Tools.Read
   alias LemieuxTest.SystemOne, as: Test
 
   @moduletag :tmp_dir
   @goal "Diagnose the failure in the payments pipeline."
   setup %{tmp_dir: dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-
-    {:ok, session} =
-      Lemieux.start_session(
-        supervisor: runtime,
-        provider: Scripted.new([]),
-        store: JSONL.new(dir),
-        model: "test:model"
-      )
+    {_, session} = Test.session(dir)
 
     client = Test.client()
     on_exit(fn -> Test.close(client) end)
@@ -86,7 +75,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
     assert output =~ "148\tseparate timeout in worker 7"
     assert output =~ "190\tExpected 5, actual 7"
     assert output =~ "offset"
-    assert row["compressed_lines"] > 100
+    assert is_integer(row["compressed_lines"]) and row["compressed_lines"] > 100
     assert row["omitted_lines"] == 0
     assert output =~ "followed by its line number"
     refute output =~ "omitted"
@@ -175,7 +164,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
 
       {projected, [row]} = project(put_in(data.result.payload["output"], output))
       assert row["omitted_lines"] == 0
-      assert row["compressed_lines"] > 270
+      assert is_integer(row["compressed_lines"]) and row["compressed_lines"] > 270
       [header | parts] = String.split(List.last(projected.entries).payload["output"], "\n")
       assert header =~ "encoded exactly"
       assert Enum.map_join(parts, "\n", &expand/1) == output
@@ -276,7 +265,7 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
 
     modified = put_in(data.result.payload["output"], output)
     {projected, [row]} = project(%{modified | opts: Keyword.put(data.opts, :mode, :adaptive)})
-    assert row["omitted_lines"] > 0
+    assert is_integer(row["omitted_lines"]) and row["omitted_lines"] > 0
     view = List.last(projected.entries).payload["output"]
     for {n, line} <- changes, do: assert(view =~ "#{n}\t#{line}")
   end
@@ -294,14 +283,20 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
           %{"structured_content" => %{}},
           %{"content" => []},
           %{"arguments" => "withheld"},
-          %{"arguments" => %{"path" => "AGENTS.md"}},
-          %{"arguments" => %{"path" => "jobs.log", "offset" => 1}},
           %{"output" => data.result.payload["output"] <> "\n[truncated]"},
           %{"output" => String.replace(data.result.payload["output"], "80\t", "89\t")},
           %{"call_id" => "unpaired"}
         ] do
       result = %{data.result | payload: Map.merge(data.result.payload, change)}
       assert {_, []} = project(%{data | result: result})
+    end
+
+    for args <- [%{"path" => "AGENTS.md"}, %{"path" => "jobs.log", "offset" => 1}] do
+      call =
+        put_in(data.call, [Access.key!(:payload), "tool_calls", Access.at(0), "arguments"], args)
+
+      result = put_in(data.result.payload["arguments"], args)
+      assert {_, []} = project(%{data | call: call, result: result})
     end
 
     assert {_, []} = project(%{data | request: %{data.request | tools: []}})
@@ -353,10 +348,18 @@ defmodule Lemieux.Extensions.SystemOne.EvidenceTest do
     assert Test.requests(data.client) == []
   end
 
-  test "ambiguous or missing scores preserve the full model input", data do
-    data = %{data | opts: Keyword.put(data.opts, :mode, :always)}
-    Test.stub(data.client, Map.new(1..8, &{"block_#{&1}", {:noul, 0.5}}))
-    assert {request, []} = project(data)
+  test "ambiguous scores preserve the full model input", data do
+    assert_preserved(data, Map.new(1..8, &{"block_#{&1}", {:noul, 0.5}}))
+  end
+
+  test "a missing block score preserves the full model input", data do
+    scores = Map.new(1..7, &{"block_#{&1}", {:noul, if(&1 == 4, do: 0.94, else: 0.02)}})
+    assert_preserved(data, scores)
+  end
+
+  defp assert_preserved(data, scores) do
+    Test.stub(data.client, scores)
+    assert {request, []} = project(%{data | opts: Keyword.put(data.opts, :mode, :always)})
     assert List.last(request.entries) == data.result
     assert length(Test.requests(data.client)) == 1
   end

@@ -108,8 +108,6 @@ defmodule Lemieux.CLI.UpdateCheck do
       _unavailable ->
         :error
     end
-  rescue
-    _boundary_error -> :error
   catch
     _kind, _reason -> :error
   end

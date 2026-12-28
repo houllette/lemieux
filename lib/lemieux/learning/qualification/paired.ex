@@ -104,15 +104,20 @@ defmodule Lemieux.Learning.Qualification.Paired do
   defp tail(n, k, _p) when k > n, do: 0.0
   defp tail(n, k, p), do: distribution(n, p) |> Enum.drop(k) |> Enum.sum() |> min(1.0)
 
-  defp distribution(0, _p), do: [1.0]
+  @doc false
+  @spec binomial_cdf(n :: pos_integer(), maximum :: non_neg_integer(), p :: float()) :: float()
+  def binomial_cdf(n, maximum, p), do: Enum.sum(distribution(n, p, maximum))
 
-  defp distribution(n, p) do
+  defp distribution(0, _p), do: [1.0]
+  defp distribution(n, p), do: distribution(n, p, n)
+
+  defp distribution(n, p, maximum) do
     {values, _log_combination} =
-      Enum.map_reduce(0..n, 0.0, fn k, log_combination ->
+      Enum.map_reduce(0..maximum, 0.0, fn k, log_combination ->
         mass = :math.exp(log_combination + k * :math.log(p) + (n - k) * :math.log(1 - p))
 
         next =
-          if k == n,
+          if k == maximum,
             do: log_combination,
             else: log_combination + :math.log(n - k) - :math.log(k + 1)
 

@@ -53,8 +53,6 @@ defmodule Lemieux.Session.Setup do
         ":mcp_grace_ms must be a non-negative integer or :infinity, got: #{inspect(invalid)}"
       )
 
-  # Once per model: a status line that learns the window is unknown from every
-  # request has nothing new to say after the first.
   @doc "Announces an unknown context window once for the current model."
   @spec notice_unknown_window(state :: State.t()) :: State.t()
   def notice_unknown_window(%{context_window: nil, window_notice: model, model: model} = state),
@@ -127,12 +125,6 @@ defmodule Lemieux.Session.Setup do
   @spec deadline_at(clock :: Lemieux.Clock.t(), ms :: term()) :: integer() | nil
   def deadline_at(clock, ms) when is_integer(ms) and ms > 0, do: Clock.now_ms(clock) + ms
   def deadline_at(_clock, _ms), do: nil
-
-  @doc "Reads an optional positive integer or raises for an invalid supplied value."
-  @spec optional_positive_option(opts :: keyword(), key :: atom()) :: pos_integer() | nil
-  def optional_positive_option(opts, key) do
-    if is_nil(opts[key]), do: nil, else: positive_option(opts, key, nil)
-  end
 
   @doc "Validates the optional nonnegative spending limit."
   @spec max_cost_usd(opts :: keyword()) :: number() | nil
@@ -250,31 +242,12 @@ defmodule Lemieux.Session.Setup do
     end
   end
 
-  @doc "Reads a positive integer setting with a supplied default."
-  @spec positive_option(opts :: keyword(), key :: atom(), default :: pos_integer() | nil) ::
-          pos_integer()
-  def positive_option(opts, key, default) do
-    case Keyword.get(opts, key, default) do
-      value when is_integer(value) and value > 0 ->
-        value
-
-      invalid ->
-        raise ArgumentError, ":#{key} must be a positive integer, got: #{inspect(invalid)}"
-    end
-  end
-
   @doc "Checks all evidence artifact references and preserves their original order."
   @spec validate_evidence_artifacts(artifacts :: term()) :: {:ok, list()} | {:error, term()}
   def validate_evidence_artifacts(artifacts) when is_list(artifacts) do
-    Enum.reduce_while(artifacts, {:ok, []}, fn artifact, {:ok, validated} ->
-      case evidence_artifact(artifact) do
-        {:ok, reference} -> {:cont, {:ok, [reference | validated]}}
-        {:error, reason} -> {:halt, {:error, {:invalid_evidence_artifact, reason}}}
-      end
-    end)
-    |> case do
-      {:ok, reversed} -> {:ok, Enum.reverse(reversed)}
-      {:error, reason} -> {:error, reason}
+    case Lemieux.Result.traverse(artifacts, &evidence_artifact/1) do
+      {:error, reason} -> {:error, {:invalid_evidence_artifact, reason}}
+      other -> other
     end
   end
 
@@ -290,8 +263,7 @@ defmodule Lemieux.Session.Setup do
   defp config(state) do
     Configuration.configuration_keys()
     |> Map.new(&{Atom.to_string(&1), record(state, &1)})
-    |> Enum.reject(fn {key, value} -> key == "harness_assembly" and is_nil(value) end)
-    |> Map.new()
+    |> Map.reject(fn {key, value} -> key == "harness_assembly" and is_nil(value) end)
   end
 
   # Tool calls from earlier turns remain in the provider conversation. Merely
@@ -468,14 +440,10 @@ defmodule Lemieux.Session.Setup do
     |> Map.new(fn {key, value} -> {Atom.to_string(key), json_param(value)} end)
   end
 
-  defp json_param(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: value
-
-  defp json_param(value) when is_atom(value), do: Atom.to_string(value)
   defp json_param(value) when is_list(value), do: Enum.map(value, &json_param/1)
   defp json_param(value) when is_map(value), do: Map.new(value, &json_param_pair/1)
-  defp json_param(_value), do: "[not serializable]"
+  defp json_param(value) when is_tuple(value), do: "[not serializable]"
+  defp json_param(value), do: Lemieux.Contract.json(value)
 
   defp json_param_pair({key, value}), do: {to_string(key), json_param(value)}
 

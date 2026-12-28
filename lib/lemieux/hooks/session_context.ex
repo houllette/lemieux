@@ -81,9 +81,6 @@ defmodule Lemieux.Hooks.SessionContext do
   @impl GenServer
   def handle_cast({:put, _texts}, %{taken?: true} = state), do: {:noreply, state}
 
-  def handle_cast({:put, texts}, %{waiting: []} = state),
-    do: {:noreply, %{state | texts: (state.texts || []) ++ texts}}
-
   # The longest live waiter is the first prompt; anyone after it was a later
   # one. Dead waiters (such as a cancelled first prompt) are dropped so the
   # context is not delivered into a dead mailbox and lost for the next prompt.

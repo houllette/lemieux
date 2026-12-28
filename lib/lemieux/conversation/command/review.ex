@@ -21,15 +21,14 @@ defmodule Lemieux.Conversation.Command.Review do
       name: "review",
       description: "review working, staged, commit or range changes read-only",
       accepts_arguments?: true,
-      action: {:review, "working"},
-      actions: [{:review, "working"}]
+      action: {:review, "working"}
     }
 
   @impl true
   def parse(_arguments, %{busy?: true}), do: Command.wait()
 
   def parse(arguments, _conversation),
-    do: [{:review, if(String.trim(arguments) == "", do: "working", else: String.trim(arguments))}]
+    do: Command.argued(arguments, {:review, "working"}, :review)
 
   @impl true
   def perform(acc, %Dispatch{session: nil} = host, _effect),

@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
   alias Lemieux.CLI.ACP.Environment, as: Editor
   alias Lemieux.Environment
   alias Lemieux.Environment.Sandbox
+  alias LemieuxTest.Paths
 
   @moduletag :tmp_dir
 
@@ -17,8 +18,7 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
   end
 
   test "reads unsaved editor text and writes through the client with a real diff", %{tmp_dir: dir} do
-    path = Path.join(dir, "file.txt")
-    File.write!(path, "disk")
+    path = Paths.file!(dir, "file.txt", "disk")
 
     environment =
       Editor.wrap(
@@ -55,8 +55,7 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
   test "client access preserves confinement, hidden paths, and read-only sandboxes", %{
     tmp_dir: dir
   } do
-    secret = Path.join(dir, "secret")
-    File.write!(secret, "hidden")
+    secret = Paths.file!(dir, "secret", "hidden")
     bridge = bridge(fn _method, _params -> flunk("a denied path reached the editor") end)
     environment = Editor.wrap(Environment.local(), bridge)
     assert {:error, :outside_worktree} = Environment.read_file(environment, dir, "../outside")
@@ -118,8 +117,7 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
   end
 
   test "diff-read errors do not abort write_file", %{tmp_dir: dir} do
-    path = Path.join(dir, "file.txt")
-    File.write!(path, "original")
+    path = Paths.file!(dir, "file.txt", "original")
 
     environment =
       Editor.wrap(

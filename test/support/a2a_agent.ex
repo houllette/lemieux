@@ -23,7 +23,7 @@ defmodule LemieuxTest.A2AAgent do
   A function would have to cross the node boundary, and one closed over a
   test module cannot.
   """
-  @type script :: {:says, String.t()} | :report_tools | :echo_prompt | :asks_then_answers
+  @type script :: {:says, String.t()} | :report_tools | :asks_then_answers
 
   @doc """
   Starts a runtime and an `Lemieux.A2A.Server` on this node.
@@ -81,12 +81,12 @@ defmodule LemieuxTest.A2AAgent do
   end
 
   # Built here, on the node that will run them, so no function crosses.
-  defp turns({:says, text}), do: [[{:text_delta, text}, {:done, :stop}]]
+  defp turns({:says, text}), do: [Scripted.complete(text)]
 
   defp turns(:report_tools) do
     [
       fn request ->
-        [{:text_delta, Enum.map_join(request.tools, ",", &Tool.name/1)}, {:done, :stop}]
+        Scripted.complete(Enum.map_join(request.tools, ",", &Tool.name/1))
       end
     ]
   end
@@ -97,35 +97,14 @@ defmodule LemieuxTest.A2AAgent do
   # ending.
   defp turns(:asks_then_answers) do
     [
-      [
-        {:tool_call,
-         %{
-           id: "call-1",
-           name: "ask_user",
-           arguments: %{
-             "question" => "which environment?",
-             "options" => [
-               %{"label" => "staging"},
-               %{"label" => "production"}
-             ]
-           }
-         }},
-        {:done, :tool_calls}
-      ],
+      Scripted.tool_call("call-1", "ask_user", %{
+        "question" => "which environment?",
+        "options" => [%{"label" => "staging"}, %{"label" => "production"}]
+      }),
       fn request ->
         answer = request.entries |> List.last() |> Map.fetch!(:payload) |> Map.fetch!("output")
 
-        [{:text_delta, "in #{answer}, it is fine"}, {:done, :stop}]
-      end
-    ]
-  end
-
-  defp turns(:echo_prompt) do
-    [
-      fn request ->
-        text = request.entries |> List.last() |> Map.fetch!(:payload) |> Map.fetch!("text")
-
-        [{:text_delta, text}, {:done, :stop}]
+        Scripted.complete("in #{answer}, it is fine")
       end
     ]
   end

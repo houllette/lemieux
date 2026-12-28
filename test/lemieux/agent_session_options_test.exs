@@ -9,7 +9,6 @@ defmodule Lemieux.AgentSessionOptionsTest do
 
   alias Lemieux.Clock.Manual
   alias Lemieux.Providers.Scripted
-  alias Lemieux.Store.JSONL
 
   @moduletag :tmp_dir
 
@@ -17,16 +16,10 @@ defmodule Lemieux.AgentSessionOptionsTest do
   @secret "sk-live-not-a-provider"
 
   setup %{tmp_dir: tmp_dir} do
-    runtime = Module.concat(__MODULE__, "Runtime#{System.unique_integer([:positive])}")
-    start_supervised!({Lemieux.Supervisor, name: runtime})
-    cwd = Path.join(tmp_dir, "work")
-    File.mkdir_p!(cwd)
+    context = LemieuxTest.SessionFixtures.runtime(Path.join(tmp_dir, "sessions"))
+    cwd = LemieuxTest.Paths.directory!(tmp_dir, "work")
 
-    %{
-      runtime: runtime,
-      store: JSONL.new(Path.join(tmp_dir, "sessions")),
-      task: %{prompt: "Say hello.", cwd: cwd, timeout_ms: 10_000}
-    }
+    Map.put(context, :task, %{prompt: "Say hello.", cwd: cwd, timeout_ms: 10_000})
   end
 
   defp run(ctx, opts) do
