@@ -31,10 +31,12 @@ defmodule Lemieux.Extensions.Browser do
 
   A configured origin list supplies a default ceiling of 64 model requests
   when the host sets none. Public browsing leaves the host limits unchanged.
-  :max_steps bounds calls across opens. :timeout_ms bounds each operation
-  and :lifetime_ms bounds each live browser, including idle time. :viewport
-  sets the width and height. :render enables separately authorized rendering
-  after a public web_fetch returns a JavaScript shell. No tool calls a model.
+  `:max_steps` bounds calls across opens. A first local open, including
+  provisioning, defaults to 45 seconds. Other operations default to 15.
+  Setting `:timeout_ms` bounds every operation, including startup.
+  `:lifetime_ms` bounds each live browser, including idle time. `:viewport`
+  sets the width and height. `:render` enables separately authorized rendering
+  after a public `web_fetch` returns a JavaScript shell. No tool calls a model.
   See the browser guide for deterministic checks, permissions and artifacts.
   """
 
@@ -82,13 +84,19 @@ defmodule Lemieux.Extensions.Browser do
          {:ok, origins} <- Policy.origins(config.origins),
          true <- valid?(config),
          false <- config.render and Policy.local?(origins) do
-      config = %{config | origins: origins}
+      startup = startup_timeout(opts, config)
+      config = Map.put(%{config | origins: origins}, :startup_timeout_ms, startup)
       {:ok, Map.put(config, :id, identity(config))}
     else
       {:error, message} when is_binary(message) -> {:error, message}
       _ -> {:error, "invalid browser settings (rendering requires public origins)"}
     end
   end
+
+  # Installing a pinned asset and launching a cold Chromium process can each
+  # exceed a normal page operation. Never extend a host's explicit timeout.
+  defp startup_timeout(opts, %{driver: nil}), do: Keyword.get(opts, :timeout_ms, 45_000)
+  defp startup_timeout(_opts, config), do: config.timeout_ms
 
   # Owner also keys the live process by the session PID. Equivalent local
   # equipment needs a stable identity for evaluation and step accounting.
@@ -199,6 +207,7 @@ defmodule Lemieux.Extensions.Browser do
       "sha256" => config.sha256,
       "render" => config.render,
       "max_steps" => config.max_steps,
+      "startup_timeout_ms" => config.startup_timeout_ms,
       "timeout_ms" => config.timeout_ms,
       "lifetime_ms" => config.lifetime_ms,
       "viewport" => Tuple.to_list(config.viewport)

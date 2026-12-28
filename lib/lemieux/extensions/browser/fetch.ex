@@ -39,7 +39,7 @@ defmodule Lemieux.Extensions.Browser.Fetch do
   @impl true
   def metadata(tool) do
     runtime = WebFetch.metadata(tool.http).runtime
-    timeout = tool.config.timeout_ms + if(tool.url, do: 0, else: runtime.timeout_ms)
+    timeout = tool.config.startup_timeout_ms + if(tool.url, do: 0, else: runtime.timeout_ms)
 
     %{
       effects: %{

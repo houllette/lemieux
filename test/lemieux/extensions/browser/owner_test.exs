@@ -49,6 +49,38 @@ defmodule Lemieux.Extensions.Browser.OwnerTest do
     Tools.run(c.tools, hooks, %{id: "call", name: "browser_" <> name, arguments: args}, c.context)
   end
 
+  test "installation spends the cold open allowance within the caller's deadline", c do
+    parent = self()
+    path = Path.join(c.tmp_dir, "missing-blood")
+
+    provision = fn ->
+      send(parent, {:install, self()})
+
+      receive do
+        :abort -> {:error, :stopped}
+      after
+        60_000 -> {:error, :unexpected}
+      end
+    end
+
+    assert {:ok, config} = Browser.init(executable: path, provision: provision)
+    registry = Lemieux.Supervisor.background_registry(__MODULE__)
+    key = {Browser.Owner, parent, config.id}
+
+    for {deadline, range} <- [{nil, 15_001..45_000}, {12_000, 1..12_000}] do
+      context = Map.put(c.context, :deadline_ms, deadline)
+      args = %{"url" => "https://example.org/"}
+      task = Task.async(fn -> Browser.Owner.call(config, "browser_open", args, context) end)
+      assert_receive {:install, worker}
+      [{owner, _}] = Registry.lookup(registry, key)
+      %{pending: %{timer: timer}} = :sys.get_state(owner)
+      assert Process.read_timer(timer) in range
+      send(worker, :abort)
+      assert {:error, message} = Task.await(task)
+      assert message =~ "browser install failed"
+    end
+  end
+
   test "public opens reuse a browser across sites, replacing controls and sharing the step limit",
        c do
     opts = c.options |> Keyword.delete(:origins) |> Keyword.put(:max_steps, 4)

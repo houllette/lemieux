@@ -52,6 +52,18 @@ defmodule Lemieux.Extensions.Browser.FetchTest do
     %{context: context, origin: origin, options: options, http: http}
   end
 
+  test "the HTTP fallback includes one cold launch in the declared budget", c do
+    for {opts, timeout} <- [{[], 45_000}, {[timeout_ms: 2_000], 2_000}] do
+      assert {:ok, config} = Browser.init([render: true] ++ opts)
+      tool = Browser.Fetch.wrap(c.http, config)
+      http = WebFetch.metadata(c.http).runtime.timeout_ms
+      assert Tool.descriptor(tool).runtime["timeout_ms"] == http + timeout
+
+      assert Tool.descriptor(%{tool | url: "https://public.test/"}).runtime["timeout_ms"] ==
+               timeout
+    end
+  end
+
   defp catalog(c) do
     {:ok, harness} =
       Harness.assemble(Harness.new(tools: [c.http, ResearchCheck]), [{Browser, c.options}])

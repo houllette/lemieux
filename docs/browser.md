@@ -175,7 +175,8 @@ both options off unless you enable them. Set `--browser-input` for a test
 app or `--browser-render` for permitted public pages.
 
 To keep an allowlist, add `browser` to your personal `~/.lmx/config.json`.
-This example limits access to one local app and shows the default limits.
+This example limits access to one local app and gives each operation,
+including launch, 15 seconds.
 
 ```json
 {
@@ -206,12 +207,15 @@ plain HTTP fetch, shell commands and MCP have their own controls.
 
 `max_steps` is 1–200 and covers calls across opens. A plan consumes a
 step for opening, two per input (snapshot and action), and one per wait or
-verification. Closing is always possible. `timeout_ms` is 1–60000 per
-operation and `lifetime_ms` is 1–1800000 per live browser, including idle
-time. The viewport ranges from 320×240 to 1920×1200. Observations are
-bounded to 6,000 text characters and 150 actions. Inspect `truncated`
-before drawing conclusions about missing content. `actions_truncated`
-specifically flags an incomplete set of controls.
+verification. Closing is always possible. By default a fresh local browser
+gets 45 seconds to install if needed, launch and open its first page. Later
+calls, including following a link in the same tab, get 15 seconds each.
+An explicit `timeout_ms` (1–60000) applies to every operation, including
+startup. `lifetime_ms` is 1–1800000 per live browser, including idle time.
+The viewport ranges from 320×240 to 1920×1200. Observations are bounded
+to 6,000 text characters and 150 actions. Inspect `truncated` before drawing
+conclusions about missing content. `actions_truncated` specifically flags
+an incomplete set of controls.
 
 ## Verify after edits
 

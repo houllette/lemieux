@@ -141,12 +141,14 @@ defmodule Lemieux.Extensions.Browser.Owner do
       do: {:reply, {:error, "no live browser, use browser_open"}, state}
 
   def handle_call({op, args, context}, {pid, _} = from, state) do
-    # Keep the browser bound to the environment where it was opened. No
-    # profile, tab or revision may cross a workspace or environment change.
+    # Only a cold open can spend the startup allowance. Following a link in
+    # an existing tab shares the same timeout as other page operations.
+    limit = if state.task, do: state.config.timeout_ms, else: state.config.startup_timeout_ms
+
     case ensure_worker(state, context) do
       {:ok, state} ->
         ref = Process.monitor(pid)
-        timeout = min(state.config.timeout_ms, context[:deadline_ms] || state.config.timeout_ms)
+        timeout = min(limit, context[:deadline_ms] || limit)
         timer = Process.send_after(self(), {:deadline, ref}, timeout)
         send(state.task.pid, {:command, ref, op, args, timeout})
         pending = %{caller: ref, timer: timer, from: from, op: op}
@@ -178,6 +180,8 @@ defmodule Lemieux.Extensions.Browser.Owner do
     end
   end
 
+  # Keep the browser bound to the environment where it was opened. No
+  # profile, tab or revision may cross a workspace or environment change.
   defp ensure_worker(state, context) do
     if scope(context) == state.scope,
       do: {:ok, state},

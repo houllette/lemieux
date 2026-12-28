@@ -100,8 +100,7 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
       executable: executable,
       origins: [origin],
       input: true,
-      artifacts_dir: context.tmp_dir,
-      timeout_ms: 8000
+      artifacts_dir: context.tmp_dir
     ]
 
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [{Browser, opts}])
@@ -372,7 +371,7 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
     {:ok, idle} = :gen_tcp.connect({127, 0, 0, 1}, port, active: false)
 
     task = Task.async(fn -> call(c, "open", %{"url" => origin <> "/slow"}) end)
-    socket = navigation_socket(listener, opts[:timeout_ms])
+    socket = navigation_socket(listener, hd(c.tools).config.startup_timeout_ms)
     :ok = :gen_tcp.close(listener)
     :ok = :gen_tcp.close(idle)
     :ok = :inet.setopts(socket, packet: :raw, active: true)

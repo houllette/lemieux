@@ -24,7 +24,7 @@ defmodule Lemieux.Extensions.Browser.Blood do
       ["mcp", "--tools", "goto,evaluate,screenshot", "--window-size", "#{width}x#{height}"] ++
         origins ++ private
 
-    server = %{name: "blood", command: binary, args: args, timeout: config.timeout_ms}
+    server = %{name: "blood", command: binary, args: args, timeout: config.startup_timeout_ms}
 
     opts = [
       supervisor: context.supervisor,

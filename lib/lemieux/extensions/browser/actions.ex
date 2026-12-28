@@ -92,7 +92,9 @@ defmodule Lemieux.Extensions.Browser.Actions do
   end
 
   @impl true
-  def metadata(%{config: config}) do
+  def metadata(%{operation: op, config: config}) do
+    timeout = if op == "browser_open", do: config.startup_timeout_ms, else: config.timeout_ms
+
     %{
       effects: %{
         class: "external",
@@ -102,7 +104,7 @@ defmodule Lemieux.Extensions.Browser.Actions do
         retryable: false
       },
       runtime: %{
-        timeout_ms: config.timeout_ms + 1_000,
+        timeout_ms: timeout + 1_000,
         max_output_bytes: 65_536,
         concurrency: %{class: "exclusive"}
       }

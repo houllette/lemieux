@@ -36,7 +36,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
         :nouse_stdio
       )
 
-    browser = %{port: port, timeout: config.timeout_ms}
+    browser = %{port: port, timeout: config.startup_timeout_ms}
     {width, height} = config.viewport
     metrics = %{width: width, height: height, deviceScaleFactor: 1, mobile: false}
 
@@ -48,7 +48,7 @@ defmodule Lemieux.Extensions.Browser.Chromium do
            command(browser, "Target.attachToTarget", %{targetId: id, flatten: true}),
          tab = Map.put(browser, :session, session),
          {:ok, _} <- command(tab, "Emulation.setDeviceMetricsOverride", metrics) do
-      {:ok, tab, build}
+      {:ok, %{tab | timeout: config.timeout_ms}, build}
     else
       _ -> {:error, :chromium_unavailable}
     end

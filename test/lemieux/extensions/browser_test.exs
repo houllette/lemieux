@@ -8,7 +8,7 @@ defmodule Lemieux.Extensions.BrowserTest do
 
   @local "http://127.0.0.1:4000"
 
-  test "opt-in equips a bounded, input-free Blood browser without launching anything" do
+  test "an embedded host can equip a bounded, input-free Blood browser without launching it" do
     assert {:ok, harness} =
              Harness.assemble(Harness.new(tools: [], system: "Test"), [
                {Browser, origins: [@local]}
@@ -39,6 +39,26 @@ defmodule Lemieux.Extensions.BrowserTest do
 
     assert %{"engine" => "blood", "input" => false, "origins" => [@local]} =
              Browser.describe(state)
+  end
+
+  test "only cold local launches get extra time and an explicit limit always takes precedence" do
+    for {opts, cold} <- [
+          {[], 45_000},
+          {[engine: :chromium], 45_000},
+          {[driver: {__MODULE__, nil}], 15_000},
+          {[timeout_ms: 15_000], 15_000},
+          {[timeout_ms: 950], 950}
+        ] do
+      assert {:ok, config} = Browser.init(opts)
+      assert Browser.describe(config)["startup_timeout_ms"] == cold
+      tools = Browser.apply(Harness.new(tools: []), config).tools
+      assert {:ok, open} = Tool.fetch(tools, "browser_open")
+      assert {:ok, snapshot} = Tool.fetch(tools, "browser_snapshot")
+      assert Tool.descriptor(open).runtime["timeout_ms"] == cold + 1_000
+
+      assert Tool.descriptor(snapshot).runtime["timeout_ms"] ==
+               Keyword.get(opts, :timeout_ms, 15_000) + 1_000
+    end
   end
 
   test "input needs a host grant, and neither executable nor driver state goes into provenance" do
