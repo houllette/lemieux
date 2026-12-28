@@ -1,18 +1,17 @@
 defmodule Lemieux.Extensions.Browser.NativeTest do
   use ExUnit.Case, async: true
 
-  alias Lemieux.CLI.Options
-  alias Lemieux.CLI.Runtime
   alias Lemieux.Extensions.Browser
   alias Lemieux.Extensions.Verify
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
+  alias Lemieux.Session.Document
+  alias Lemieux.Store
   alias Lemieux.Store.JSONL
   alias Lemieux.Tools
+  alias LemieuxTest.CLI
   alias LemieuxTest.HTTPAgent
-  alias LemieuxTest.SessionFixtures
   alias LemieuxTest.Shell
-
   alias LemieuxTest.VerifyFixtures
 
   @moduletag :browser
@@ -261,20 +260,22 @@ defmodule Lemieux.Extensions.Browser.NativeTest do
       ["--config", path, "--browser-executable", c.opts[:executable]] ++
         ~w(--no-delegate --max-requests 2)
 
-    assert {:ok, options} = Options.parse(args, command: :run)
     provider = Scripted.new(VerifyFixtures.edit_then("Done"))
+    store = JSONL.new(Path.join(c.tmp_dir, "store"))
+    context = %{supervisor: __MODULE__, store: store, tmp_dir: workspace}
 
-    assert {:ok, session} =
-             Runtime.start_session(options,
-               supervisor: __MODULE__,
-               provider: provider,
-               store: JSONL.new(Path.join(c.tmp_dir, "store")),
-               cwd: workspace
-             )
-
-    assert :stop = SessionFixtures.prompt_and_wait(session, "Write")
+    # A cold browser can still be running when a short subscriber wait ends.
+    # Let the CLI wait on its real check deadline and inspect what survived exit.
+    result = CLI.lmx(["run", "Write" | args], context, provider: provider)
+    assert result.status == :ok, result.stderr
+    assert result.stdout == "Done\n"
     assert File.read!(Path.join(workspace, "notes.txt")) == "hello\n"
-    assert {:ok, %{last: last}} = Verify.status(session)
+    assert {:ok, [id]} = Store.list_sessions(store)
+    assert {:ok, entries} = Store.read(store, id)
+
+    assert {:ok, %{value: %{"last" => last}}} =
+             Document.read(Enum.reverse(entries), Verify.namespace())
+
     assert last["status"] == "passed", inspect(last)
     assert last["command"] == "browser shipping"
 
