@@ -11,7 +11,6 @@ defmodule Lemieux.A2A.Transport.Distribution do
 
   alias Lemieux.A2A.{Request, Server}
 
-  # Any atom: a node name is one, and nothing else addresses an agent as one.
   @impl Lemieux.A2A.Transport
   def handles?(address), do: is_atom(address)
 
