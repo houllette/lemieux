@@ -53,8 +53,6 @@ defmodule Lemieux.Session.Setup do
         ":mcp_grace_ms must be a non-negative integer or :infinity, got: #{inspect(invalid)}"
       )
 
-  # Once per model: a status line that learns the window is unknown from every
-  # request has nothing new to say after the first.
   @doc "Announces an unknown context window once for the current model."
   @spec notice_unknown_window(state :: State.t()) :: State.t()
   def notice_unknown_window(%{context_window: nil, window_notice: model, model: model} = state),
@@ -284,8 +282,7 @@ defmodule Lemieux.Session.Setup do
   defp config(state) do
     Configuration.configuration_keys()
     |> Map.new(&{Atom.to_string(&1), record(state, &1)})
-    |> Enum.reject(fn {key, value} -> key == "harness_assembly" and is_nil(value) end)
-    |> Map.new()
+    |> Map.reject(fn {key, value} -> key == "harness_assembly" and is_nil(value) end)
   end
 
   # Tool calls from earlier turns remain in the provider conversation. Merely
@@ -462,14 +459,10 @@ defmodule Lemieux.Session.Setup do
     |> Map.new(fn {key, value} -> {Atom.to_string(key), json_param(value)} end)
   end
 
-  defp json_param(value)
-       when is_binary(value) or is_number(value) or is_boolean(value) or is_nil(value),
-       do: value
-
-  defp json_param(value) when is_atom(value), do: Atom.to_string(value)
   defp json_param(value) when is_list(value), do: Enum.map(value, &json_param/1)
   defp json_param(value) when is_map(value), do: Map.new(value, &json_param_pair/1)
-  defp json_param(_value), do: "[not serializable]"
+  defp json_param(value) when is_tuple(value), do: "[not serializable]"
+  defp json_param(value), do: Lemieux.Contract.json(value)
 
   defp json_param_pair({key, value}), do: {to_string(key), json_param(value)}
 
