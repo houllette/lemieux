@@ -195,7 +195,7 @@ process state require a complete restart on every platform instead of a hot
 update. Save unsent drafts before restarting and resume with `lmx -c` or
 `lmx --resume SESSION`; [Installing and updating lmx](releases.md) carries
 the release-specific upgrade notes (for the latest release, see
-[Upgrading from 1.6.0 to 1.7.0](releases.md#upgrading-from-160-to-170)).
+[Upgrading from 1.7.0 to 1.7.1](releases.md#upgrading-from-170-to-171)).
 Supported 1.x library contracts, personal config version 1 and extension
 API 1 remain compatible across 1.x releases.
 

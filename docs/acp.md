@@ -75,8 +75,8 @@ uses the ACP Registry; agent-server extensions are deprecated.
   Its watch journal can remain locked after the transcript closes. Leave
   the lock files in place.
 - If an approval shows only `bash`, `edit` or `write`, reject it unless
-  you can verify the command or target. The changes after 1.7.0 include
-  the command or path in these titles.
+  you can verify the command or target. Starting with 1.7.1, these titles
+  include the command or path.
 - Protocol errors: run `dev: open acp logs` in Zed and check the negotiated
   version. Record the Zed/lmx versions and OS/architecture when reporting a
   problem, and remove credentials and private source from shared logs.
@@ -104,7 +104,7 @@ client supports terminal authentication and the host uses a configuration file.
 | `session/prompt` | Accepts text and resource links; unsupported content is rejected before a model request. Resource links become named references for the model, without an automatic external fetch. |
 | `session/update` | Streams text/thinking and tool activity. Version 2 also sends message replacement and foreground state updates. |
 | `session/request_permission` | Parks an actual tool call. Only a correlated `allow_once` response authorizes it. Rejection, malformed responses and cancellation grant nothing. |
-| `session/cancel` / `session/close` | Cancels work and discards late permission replies. Close also releases the transcript lock and, after 1.7.0, the thread's watch journal. |
+| `session/cancel` / `session/close` | Cancels work and discards late permission replies. Close also releases the transcript lock and, since 1.7.1, the thread's watch journal. |
 | `session/set_config_option` | Changes an offered model or reasoning setting through the native session API. Session setup returns `configOptions`; changes emit `config_option_update`. Busy or unsupported changes are rejected. |
 | `elicitation/create` | Requests a form for native questions when the client advertises form support. Missing, declined or cancelled responses grant no consent. |
 | `fs/read_text_file` / `fs/write_text_file` (v1) | Uses advertised client methods for text access inside the existing host filesystem policy. |
@@ -131,7 +131,7 @@ as an error; it is never retried as a local disk write.
 
 Existing UTF-8 text files up to 512 KiB use client reads. The editor can
 also supply unsaved text before a file exists on disk. Zed can return an
-empty buffer for a missing path. After 1.7.0, an empty buffer counts as
+empty buffer for a missing path. Since 1.7.1, an empty buffer counts as
 missing only if the local path is absent. An existing empty file still
 needs a read before replacement. Directory, binary and larger-file reads
 retain the local behavior, including streaming for large files.

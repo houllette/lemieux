@@ -1,29 +1,30 @@
-# Lemieux 1.7.0
+# Lemieux 1.7.1
 
-Standard lmx sessions can browse public sites and verify applications.
-Run `lmx browser verify` without a model to check an app and save screenshots
-and traces.
+Shortened links in terminal tables now open the full destination. In Zed,
+you can create files, review commands before approval and reopen threads
+in another agent process. Existing sessions need no migration.
 
 ## What changed
 
-- Open `/browser` to select Blood or local Chromium, limit origins and set
-  timeouts. Blood installs on first authorized use. Pass `--no-browser-install`
-  to prevent downloads or `--browser none` to disable browsing.
-- Questionnaire answers preserve line breaks in a compact review. Pending
-  task confirmations clear on disconnect.
-- Recent models survive blank history entries. `lmx log` continues past tool
-  calls with missing arguments.
-- The standalone client refreshes the LLMDB catalog to 2026.12.3.
-  Hex embedders using Astra persistent reasoning still need
-  the [ReqLLM override](https://hexdocs.pm/lemieux/1.7.0/providers.html#persistent-reasoning-with-gpt-6-3-astra).
+- When a Markdown table shortens a link, clicking its label, URL or
+  ellipsis opens the full destination, including the query and fragment.
+- Zed can create a new file when the editor returns an empty buffer for a
+  missing path. Replacing an existing empty file still requires a read.
+- ACP approval titles show the shell command or file path so you can
+  review it before granting permission.
+- Closing a thread releases its watch journal. Another agent process can
+  reopen the thread and resume pending watches while the original process
+  keeps serving other threads.
 
-See the [full changelog](https://github.com/houllette/lemieux/blob/v1.7.0/CHANGELOG.md).
+See the [full changelog](https://github.com/houllette/lemieux/blob/v1.7.1/CHANGELOG.md).
 
-## Update from 1.6.0
+## Update from 1.7.0
 
 Restart on every platform. Save unsent drafts. On macOS and Linux, stage
 with `lmx update` or `/update`. On Windows, install the new archive manually.
 Restart and resume with `lmx -c` or `lmx --resume SESSION`.
+In Zed, finish active turns and stop the old agent process before reopening
+a thread.
 
 ## Install
 
@@ -44,12 +45,14 @@ checksums, and installs per user under `~/.local`. Add `~/.local/bin` to PATH.
 | Linux arm64 or musl | Use a source checkout. |
 
 The release-signing public key is `X7aGNLOgOV+bz13CuG4x4AVnhKmsPIH8eYvBrajsiG8=`.
-[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.7.0/docs/releases.md)
+[Verification and installation details](https://github.com/houllette/lemieux/blob/v1.7.1/docs/releases.md)
 explain the signature and checksum chain and platform limits.
 
 For an embedding application, use `{:lemieux, "~> 1.7"}`. The library requires
 Elixir 1.19 or newer and OTP 27 or newer. The host owns credentials, storage
-and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.7.0/first-embedded-agent.html).
+and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.7.1/first-embedded-agent.html).
+For persistent reasoning with GPT-6.3 Astra, see the
+[ReqLLM override](https://hexdocs.pm/lemieux/1.7.1/providers.html#persistent-reasoning-with-gpt-6-3-astra).
 
 ## Trust and experimental scope
 
@@ -57,7 +60,7 @@ and policy. See [First embedded agent](https://hexdocs.pm/lemieux/1.7.0/first-em
 automatically inside an available OS sandbox and ask for approval otherwise.
 MCP, web and eval tools ask either way. The installed binary ignores a working
 directory's `.env`.
-See [the trust model](https://github.com/houllette/lemieux/blob/v1.7.0/SECURITY.md#what-lmx-trusts-by-default).
+See [the trust model](https://github.com/houllette/lemieux/blob/v1.7.1/SECURITY.md#what-lmx-trusts-by-default).
 
 Windows, browser automation, ACP draft v2 and learning and benchmark APIs
 remain experimental.

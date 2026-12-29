@@ -254,6 +254,17 @@ Existing transcripts need no migration. Standard sessions now include
 Use `--no-browser-install` to prevent downloads or `--browser none` to
 disable browsing. Use `/browser` to review the engine and origin limits.
 
+## Upgrading from 1.7.0 to 1.7.1
+
+Restart on every platform. Save unsent drafts first. On macOS and Linux,
+stage the update with `lmx update` or `/update`. On [Windows](#windows-experimental),
+install the archive manually. Restart and resume with `lmx -c` or
+`lmx --resume SESSION`. Existing transcripts and watch journals need no migration.
+
+If you use [Zed](acp.md), finish any active turns and stop the old agent
+process before reopening a thread. A 1.7.0 process can still hold the thread's
+watch journal after the thread closes. Leave its lock files in place.
+
 ## Install a release
 
 On macOS and Linux:

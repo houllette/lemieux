@@ -7,7 +7,7 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
-## Unreleased
+## 1.7.1 — 2026-12-29
 
 - Show the shell command or file path in ACP tool titles so editors
   can display what a one-time approval will allow. (#198)
