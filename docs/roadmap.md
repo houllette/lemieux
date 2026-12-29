@@ -23,12 +23,12 @@ installation, terminal, provider and embedding paths. The maintainer's
 archive hashes, model/transport and observed results. A passing offline gate
 does not fill an unrun live or human check.
 
-These broader feature issues remain open after the 1.1 implementation work:
+Two extension proposals remain open.
 
 | Work | Remaining scope |
 | --- | --- |
-| [Repository context #44](https://github.com/houllette/lemieux/issues/44) | The bounded read-only extension and syntax index ship; additional adapters, integrations and matched benefit evaluations remain. |
-| [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | A bounded execution capability and its policy/effect qualification. |
+| [Repository context #44](https://github.com/houllette/lemieux/issues/44) | Connect a production language server through the [existing extension](repository-context.md). Compare it with search and read on the same tasks, models and budgets. Include cold indexing, changes, stale results and denied paths. |
+| [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | Deferred until a repeatable task shows how much latency or context the existing tool calls spend on coordination. Any proposed execution environment must preserve per-call permissions, budgets, cancellation and records of completed effects. |
 
 [Browser verification](browser.md) now covers [#45](https://github.com/houllette/lemieux/issues/45).
 Use separately authorized trials on your target applications and browsers
