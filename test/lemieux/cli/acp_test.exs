@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.ACPTest do
   alias Lemieux.CLI.ACP.Server
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.CLI.Watches
   alias Lemieux.Providers.Scripted
   alias Lemieux.Store
 
@@ -773,6 +774,63 @@ defmodule Lemieux.CLI.ACPTest do
     assert Lemieux.Session.info(:sys.get_state(server).sessions[id].pid).tools == before
     assert Scripted.requests(provider) == []
   end
+
+  test "closing one configured session releases its watch journal to another runtime",
+       %{tmp_dir: dir} do
+    {first, runtime} = durable_connection(dir)
+    {second, _runtime} = durable_connection(dir)
+    id = open(first, dir)
+    sibling = open(first, dir)
+    assert {:ok, manager} = watch_manager(runtime, id)
+    assert {:ok, other} = watch_manager(runtime, sibling)
+    ref = Process.monitor(manager)
+
+    request(first, 3, "session/close", %{"sessionId" => id})
+    assert_receive {:wire, %{"id" => 3, "result" => %{}}}
+    request(second, 4, "session/load", %{"sessionId" => id, "cwd" => dir, "mcpServers" => []})
+    assert_receive {:wire, %{"id" => 4} = reply}
+    assert %{"result" => %{"sessionId" => ^id}} = reply
+    assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
+    assert {:ok, ^other} = watch_manager(runtime, sibling)
+  end
+
+  test "an editor disconnect releases the watch journal while its supervisor stays up",
+       %{tmp_dir: dir} do
+    {server, runtime} = durable_connection(dir)
+    id = open(server, dir)
+    assert {:ok, manager} = watch_manager(runtime, id)
+    ref = Process.monitor(manager)
+    GenServer.stop(server)
+    assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
+    assert Process.whereis(runtime)
+  end
+
+  test "an unexpected session exit releases the durable watcher", %{tmp_dir: dir} do
+    {server, runtime} = durable_connection(dir)
+    id = open(server, dir)
+    assert {:ok, manager} = watch_manager(runtime, id)
+    ref = Process.monitor(manager)
+    GenServer.stop(:sys.get_state(server).sessions[id].pid)
+    assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
+    assert Process.alive?(server)
+  end
+
+  defp durable_connection(dir) do
+    runtime = :"lemieux_acp_#{System.unique_integer([:positive])}"
+    start_supervised!({Lemieux.Supervisor, name: runtime}, id: runtime)
+    store = Store.JSONL.new(Path.join(dir, "sessions"))
+    {:ok, options} = Options.parse(["--config", "none", "--no-delegate"], command: :acp)
+    owner = self()
+    host = [provider: Scripted.new([]), store: store, supervisor: runtime, state_dir: dir]
+    opts = [options: options, host: host, emit: &send(owner, {:wire, &1})]
+    server = start_supervised!({Server, opts}, id: {:acp, runtime}, restart: :temporary)
+    request(server, 1, "initialize", %{"protocolVersion" => 1})
+    assert_receive {:wire, %{"id" => 1, "result" => %{"protocolVersion" => 1}}}
+    {server, runtime}
+  end
+
+  defp watch_manager(runtime, id),
+    do: Watches.resolve(%{supervisor: runtime, session_id: id})
 
   test "a rejected repeated v2 initialization preserves the initialized connection", %{
     tmp_dir: dir

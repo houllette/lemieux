@@ -6,6 +6,7 @@ defmodule Lemieux.CLI.ACP.Sessions do
   alias Lemieux.CLI.Models
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.CLI.Watches
   alias Lemieux.Harness
   alias Lemieux.MCP.Config
   alias Lemieux.ModelSpec
@@ -60,12 +61,24 @@ defmodule Lemieux.CLI.ACP.Sessions do
     end
   end
 
-  @doc "Best-effort session cancellation that ignores already-exited processes."
-  @spec cancel_safe(pid :: pid()) :: :ok
-  def cancel_safe(pid) when is_pid(pid) do
-    Session.cancel(pid)
-  catch
-    :exit, _reason -> :ok
+  @doc "Releases the connection's watch journal as well as the native transcript."
+  @spec close(session :: map()) :: :ok
+  def close(%{pid: pid, watch: watch}) do
+    # A client may reopen this thread in a second process while the first
+    # connection stays up for other threads. An idle durable watcher would
+    # still own its journal even after the transcript lock was released.
+    if watch do
+      with {:ok, manager} <- Watches.resolve(watch) do
+        safe_pid_call(manager, &Lemieux.Extensions.Watches.release(&1, pid))
+      end
+    end
+
+    if Process.alive?(pid) do
+      safe_pid_call(pid, &Session.cancel/1)
+      Runtime.stop_session(pid)
+    end
+
+    :ok
   end
 
   @doc "Opens a new session or attaches/resumes an existing session, caching its `cwd`."
@@ -107,6 +120,10 @@ defmodule Lemieux.CLI.ACP.Sessions do
 
       session = %{
         pid: pid,
+        watch:
+          if(prepared.options[:watch_host][:enabled],
+            do: %{supervisor: prepared.options[:supervisor], session_id: info.id}
+          ),
         cwd: info.cwd,
         prompt: nil,
         prompt_error: nil,

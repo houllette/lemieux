@@ -177,6 +177,17 @@ defmodule Lemieux.Extensions.Watches do
           :ok | {:error, :wrong_session | :disconnected}
   def attach(server, session, opts \\ []), do: GenServer.call(server, {:attach, session, opts})
 
+  @doc """
+  Stops observation and releases the journal if `session` was the last attachment.
+
+  A host that hands a closed session to another runtime can use this to pause
+  observation. Pending records remain in the journal for the next owner.
+  An old attachment cannot stop a newer one.
+  """
+  @spec release(server :: GenServer.server(), session :: pid()) :: :ok
+  def release(server, session) when is_pid(session),
+    do: GenServer.call(server, {:release, session})
+
   @doc "Forgets retained logs after delivery. The small idempotency record remains."
   @spec forget(server :: GenServer.server(), id :: String.t()) :: {:ok, map()} | {:error, term()}
   def forget(server, id), do: GenServer.call(server, {:forget, id})
