@@ -64,6 +64,11 @@ defmodule Lemieux.CLI.ACP.Sessions do
   @doc "Releases the connection's watch journal as well as the native transcript."
   @spec close(session :: map()) :: :ok
   def close(%{pid: pid, watch: watch}) do
+    # Cancelling a busy turn tells its watcher to revoke pending automatic
+    # follow-ups. Releasing first would restore that authority on resume.
+    # Cancelling an idle session leaves its watch preferences intact.
+    safe_pid_call(pid, &Session.cancel/1)
+
     # A client may reopen this thread in a second process while the first
     # connection stays up for other threads. An idle durable watcher would
     # still own its journal even after the transcript lock was released.
@@ -73,12 +78,7 @@ defmodule Lemieux.CLI.ACP.Sessions do
       end
     end
 
-    if Process.alive?(pid) do
-      safe_pid_call(pid, &Session.cancel/1)
-      Runtime.stop_session(pid)
-    end
-
-    :ok
+    Runtime.stop_session(pid)
   end
 
   @doc "Opens a new session or attaches/resumes an existing session, caching its `cwd`."

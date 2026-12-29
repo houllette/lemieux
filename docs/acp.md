@@ -289,6 +289,8 @@ lock was gone, but A still owned the watch journal and B returned `-32602`.
 In the same Zed project it reported the missing file, created it after
 approval, showed the one-line addition in review and displayed the target
 path and shell command before approval. Pending watches survive the handoff.
+Closing a busy thread cancels the turn first, so those watches can still
+notify on resume without starting a new turn.
 Repeat these checks on a new signed archive before closing
 [issue #198](https://github.com/houllette/lemieux/issues/198). Other
 platforms and Zed with draft v2 remain unqualified.

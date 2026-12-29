@@ -16,7 +16,8 @@ API.
   replacement. (#198)
 - Release the watch journal when an ACP thread closes. Another editor
   process can then reopen the thread while the first still serves other
-  sessions. Pending watches resume with the new owner. (#198)
+  sessions. Pending watches resume with the new owner. Cancelling an active
+  turn first revokes their automatic follow-ups. (#198)
 - Open the original destination when a Markdown table shortens a link.
   The label, visible URL and ellipsis keep the path, query and fragment,
   including when two cells show the same URL prefix. (#320)
