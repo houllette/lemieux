@@ -7,6 +7,12 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Open the original destination when a Markdown table shortens a link.
+  The label, visible URL and ellipsis keep the path, query and fragment,
+  including when two cells show the same URL prefix. (#320)
+
 ## 1.7.0 — 2026-12-28
 
 - Equip standard `lmx` sessions with [public browsing and app verification](docs/browser.md).

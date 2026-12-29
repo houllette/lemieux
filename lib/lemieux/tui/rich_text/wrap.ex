@@ -4,6 +4,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     alias ExRatatui.Style
     alias ExRatatui.Text.{Line, Span}
+    alias Lemieux.TUI.RichText.Inline
     alias Lemieux.TUI.Width
 
     # Too narrow for a hanging indent to leave room for words: below this the
@@ -11,7 +12,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     @hanging_minimum 6
 
     @doc "Wraps styled segments to `width` columns, collapsing whitespace runs."
-    @spec wrap(styled :: [{String.t(), Style.t()}], width :: pos_integer()) :: [Line.t()]
+    @spec wrap(styled :: [{String.t(), Inline.style()}], width :: pos_integer()) :: [Line.t()]
     def wrap(styled, width) do
       case styled |> chars() |> collapse_whitespace() do
         [] -> [line([], blank_style(styled))]
@@ -21,7 +22,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     @doc "Wraps styled segments with a hanging gutter on the first and continuation rows."
     @spec hanging(
-            styled :: [{String.t(), Style.t()}],
+            styled :: [{String.t(), Inline.style()}],
             first :: {String.t(), Style.t()},
             rest :: {String.t(), Style.t()},
             width :: pos_integer()
@@ -50,7 +51,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     @doc "Expands styled text segments into `{grapheme, style}` pairs."
-    @spec chars(styled :: [{String.t(), Style.t()}]) :: [{String.t(), Style.t()}]
+    @spec chars(styled :: [{String.t(), Inline.style()}]) :: [{String.t(), Inline.style()}]
     def chars(styled) do
       Enum.flat_map(styled, fn {content, style} ->
         Enum.map(String.graphemes(content), &{&1, style})
@@ -58,7 +59,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     @doc "Collapses whitespace runs to single spaces and trims outer whitespace."
-    @spec collapse_whitespace(chars :: [{String.t(), Style.t()}]) :: [{String.t(), Style.t()}]
+    @spec collapse_whitespace(chars :: [{String.t(), Inline.style()}]) :: [
+            {String.t(), Inline.style()}
+          ]
     def collapse_whitespace(chars) do
       chars
       |> Enum.reduce([], fn {char, style}, acc ->
@@ -74,12 +77,12 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     end
 
     @doc "Returns how many leading styled graphemes fit within `width` terminal columns."
-    @spec fitting(chars :: [{String.t(), Style.t()}], width :: non_neg_integer()) ::
+    @spec fitting(chars :: [{String.t(), Inline.style()}], width :: non_neg_integer()) ::
             non_neg_integer()
     def fitting(chars, width), do: Width.fit(chars, width, &elem(&1, 0))
 
     @doc "Builds a `Line` from styled grapheme pairs, coalescing adjacent equal styles."
-    @spec line(chars :: [{String.t(), Style.t()}], style :: Style.t()) :: Line.t()
+    @spec line(chars :: [{String.t(), Inline.style()}], style :: Style.t()) :: Line.t()
     def line([], style), do: Line.new([Span.new("", style: style)])
 
     def line(chars, _style) do
@@ -93,11 +96,16 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         end)
         |> Enum.reverse()
         |> Enum.map(fn {chunks_rev, style} ->
-          chunks_rev |> Enum.reverse() |> IO.iodata_to_binary() |> Span.new(style: style)
+          chunks_rev |> Enum.reverse() |> IO.iodata_to_binary() |> span(style)
         end)
 
       Line.new(spans)
     end
+
+    defp span(content, {:link, style, target}),
+      do: Map.put(Span.new(content, style: style), :link_target, target)
+
+    defp span(content, style), do: Span.new(content, style: style)
 
     defp guttered({line, 0}, {text, style}, _rest),
       do: %{line | spans: [Span.new(text, style: style) | line.spans]}

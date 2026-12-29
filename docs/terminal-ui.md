@@ -999,7 +999,11 @@ in the transcript opens it:
 - anything else is shown in its folder: Finder, Explorer, or the folder
   through `xdg-open`.
 
-A rendered Markdown link shows its destination. When scrolled back, the
+A rendered Markdown link shows its destination. A narrow table can shorten
+the label or URL. Clicking the visible part, including the ellipsis, opens
+that link's full destination. Dragging still selects the displayed text.
+
+When scrolled back, the
 centred count on the lower transcript rail returns to the latest rows when
 clicked; it uses the notice colour so it stands out from the rail. Submitting
 a message keeps the current scroll position, and the lower rail disappears at

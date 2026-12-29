@@ -6,6 +6,25 @@ defmodule Lemieux.TUI.LinkClickTest do
 
   alias ExRatatui.Event.Mouse
   alias Lemieux.TUI
+  alias Lemieux.TUI.{Blocks, Theme}
+
+  test "a mouse release on each clipped URL opens its full target" do
+    owner = self()
+    opener = fn target -> send(owner, {:opened, target}) end
+    left = "https://example.com/projects/long-project-name?tab=one#details"
+    right = "https://example.org/releases/long-release-name?tab=two#notes"
+    table = "| A | B |\n| --- | --- |\n| [Project](#{left}) | [Release](#{right}) |"
+    rows = Blocks.rows(table, Theme.default())
+    state = sized(tui(lines: rows, open_link: opener))
+    assert screen(state) =~ "↗ Project (https://example.com/"
+    refute screen(state) =~ "#details"
+
+    for {x, url} <- [{23, left}, {62, right}] do
+      clicked = events(state, [{"down", x, 3}, {"up", x, 3}])
+      assert_receive {:opened, ^url}
+      assert clicked.terminal.link_press == nil
+    end
+  end
 
   # A modifier on a click changes nothing about a link: it opens on release,
   # so a drag that starts on one still selects. Super+click used to open on

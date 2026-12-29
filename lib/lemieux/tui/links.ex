@@ -3,9 +3,10 @@ defmodule Lemieux.TUI.Links do
   Resolves a click on a visibly linked transcript span to a safe target, and
   opens it safely.
 
-  The terminal reports a cell, not a hyperlink. Model Markdown links are
-  rendered as a label with a visible destination, so this module reads the
-  visible row at that cell. Only HTTP(S) addresses and existing local files
+  The terminal reports a cell. Model links retain their original destination
+  on each visible span even when the label wraps or a table clips the URL.
+  For plain underlined spans we recover the target from the visible text.
+  Only HTTP(S) addresses and existing local files
   are targets; an arbitrary URI scheme in model output must not become a
   local command.
 
@@ -42,6 +43,8 @@ defmodule Lemieux.TUI.Links do
 
   HTTP(S) addresses still open in the browser.
   """
+
+  alias Lemieux.TUI.Width
 
   @markdown ~r/\[([^\]\n]+)\]\((<?[^\s)>]+>?)(?:\s+"[^"]*")?\)/
   @display ~r/↗ ([^()\n]+) \(([^()\s]+)\)/
@@ -85,27 +88,31 @@ defmodule Lemieux.TUI.Links do
   def target_at(%{rows: rows, bottom: bottom}, {depth, column}, cwd, width) do
     index = length(rows) - 1 - (depth - bottom)
 
-    with true <- index >= 0 and index < length(rows),
-         true <- linked_column?(Enum.at(rows, index), column),
-         {text, column} <- stitched(rows, index, column, width),
-         {_start, _length, target} <- Enum.find(matches(text), &covers?(&1, text, column)) do
+    with true <- index >= 0 and index < length(rows) and column >= 0,
+         %{style: style} = span <- span_at(Enum.at(rows, index).spans, column),
+         true <- :underlined in style.modifiers,
+         target when is_binary(target) <- destination(span, rows, index, column, width) do
       resolve(target, cwd)
     else
       _other -> nil
     end
   end
 
-  defp linked_column?(%{spans: spans}, column) do
-    {_position, linked?} =
-      Enum.reduce_while(spans, {0, false}, fn span, {position, _linked?} ->
-        next = position + String.length(span.content)
+  defp span_at([], _column), do: nil
 
-        if column < next,
-          do: {:halt, {next, :underlined in span.style.modifiers}},
-          else: {:cont, {next, false}}
-      end)
+  defp span_at([span | rest], column) do
+    width = Width.of(span.content)
+    if column < width, do: span, else: span_at(rest, column - width)
+  end
 
-    linked?
+  defp destination(%{link_target: target}, _rows, _index, _column, _width), do: target
+
+  defp destination(_span, rows, index, column, width) do
+    {text, offset} = stitched(rows, index, column, width)
+
+    with {_start, _length, target} <- Enum.find(matches(text), &covers?(&1, text, offset)) do
+      target
+    end
   end
 
   defp stitched(rows, index, column, width) when is_integer(width) and width > 0 do
@@ -113,7 +120,7 @@ defmodule Lemieux.TUI.Links do
     first = first_row(texts, index, width)
     last = last_row(texts, index, width)
     prefix = texts |> Enum.slice(first, index - first) |> Enum.map_join(& &1)
-    {texts |> Enum.slice(first, last - first + 1) |> Enum.join(), String.length(prefix) + column}
+    {texts |> Enum.slice(first, last - first + 1) |> Enum.join(), Width.of(prefix) + column}
   end
 
   defp stitched(rows, index, column, _width) do
@@ -122,7 +129,7 @@ defmodule Lemieux.TUI.Links do
   end
 
   defp first_row(texts, index, width) when index > 0 do
-    if String.length(Enum.at(texts, index - 1)) == width,
+    if Width.of(Enum.at(texts, index - 1)) == width,
       do: first_row(texts, index - 1, width),
       else: index
   end
@@ -130,7 +137,7 @@ defmodule Lemieux.TUI.Links do
   defp first_row(_texts, index, _width), do: index
 
   defp last_row(texts, index, width) do
-    if index < length(texts) - 1 and String.length(Enum.at(texts, index)) == width,
+    if index < length(texts) - 1 and Width.of(Enum.at(texts, index)) == width,
       do: last_row(texts, index + 1, width),
       else: index
   end
@@ -296,8 +303,8 @@ defmodule Lemieux.TUI.Links do
   end
 
   defp covers?({start, length, _target}, text, column) do
-    first = text |> binary_part(0, start) |> String.length()
-    last = text |> binary_part(0, start + length) |> String.length()
+    first = text |> binary_part(0, start) |> Width.of()
+    last = text |> binary_part(0, start + length) |> Width.of()
     column >= first and column < last
   end
 

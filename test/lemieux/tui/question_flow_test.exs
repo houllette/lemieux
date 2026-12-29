@@ -653,24 +653,35 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     refute screen(state) =~ "request → Postgres"
   end
 
-  test "review displays multiline questions and answers on one row each without changing the reply" do
-    question = %{
-      question_id: "reason",
-      question: "Why?\nGive details.",
-      type: "text",
-      options: []
-    }
-
-    payload = %{questionnaire() | questions: [question]}
-    state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, payload})
-    state = state |> type("First") |> press("enter", ["shift"]) |> type("Second")
-    assert typed(state) == "First\nSecond"
-    review = press(state, "enter")
-    assert review.tools.question_flow.review?
+  test "a mouse click on Review handles a multiline question" do
+    review = review_text("Why?\nGive details.", "First")
     assert screen(review) =~ "Why? Give details."
+    _state = press(review, "enter")
+    assert_receive {:answered, "ask-2", %{"answers" => [%{"text" => "First"}]}}
+  end
+
+  test "Review shows a one-line answer but submits every line after a mouse click" do
+    review = review_text("Why?", "First\nSecond")
     assert screen(review) =~ "First Second"
     _state = press(review, "enter")
     assert_receive {:answered, "ask-2", %{"answers" => [%{"text" => "First\nSecond"}]}}
+  end
+
+  defp review_text(prompt, answer) do
+    question = %{question_id: "reason", question: prompt, type: "text", options: []}
+    payload = %{questionnaire() | questions: [question]}
+    state = tui(session: fake_session(snapshot("01SESSION"))) |> info({:question, payload})
+    [first | rest] = String.split(answer, "\n")
+    state = Enum.reduce(rest, type(state, first), &type(press(&2, "enter", ["shift"]), &1))
+    assert typed(state) == answer
+    review = press(state, "enter")
+    assert review.tools.question_flow.review?
+    view = question_view(review)
+    x = view.area.x + 4
+    y = view.area.y + 2 - view.scroll
+    pressed = mouse(review, "down", x, y)
+    assert pressed.tools.question_flow.selection.region == :body
+    mouse(pressed, "up", x, y)
   end
 
   test "review answers have indented colored rows and the answer box follows the choices" do
