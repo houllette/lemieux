@@ -1,6 +1,6 @@
 # Roadmap
 
-Lemieux is at 1.7.0. Its changes are listed in the
+Lemieux is at 1.7.1. Its changes are listed in the
 [changelog](../CHANGELOG.md). This page lists the work that is
 still open, so that a contributor can see where help is useful and what
 "done" means for each item.
@@ -23,12 +23,21 @@ installation, terminal, provider and embedding paths. The maintainer's
 archive hashes, model/transport and observed results. A passing offline gate
 does not fill an unrun live or human check.
 
-These broader feature issues remain open after the 1.1 implementation work:
+The [1.7.0 memory qualification](qualification/2026-12-29-memory/README.md)
+covers the published Hex dependency. New semantic matches remain available
+for inspection until they meet the automatic delivery criteria.
+
+The [signed Zed checks](acp.md#signed-v170-qualification) found file creation
+and cross-process thread handoff failures. Repeat the editor checks on a
+signed release with the fixes for [#198](https://github.com/houllette/lemieux/issues/198)
+before submitting any platform to the [ACP Registry](https://github.com/houllette/lemieux/issues/199).
+
+Two extension proposals remain open.
 
 | Work | Remaining scope |
 | --- | --- |
-| [Repository context #44](https://github.com/houllette/lemieux/issues/44) | The bounded read-only extension and syntax index ship; additional adapters, integrations and matched benefit evaluations remain. |
-| [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | A bounded execution capability and its policy/effect qualification. |
+| [Repository context #44](https://github.com/houllette/lemieux/issues/44) | Connect a production language server through the [existing extension](repository-context.md). Compare it with search and read on the same tasks, models and budgets. Include cold indexing, changes, stale results and denied paths. |
+| [Tool programs #46](https://github.com/houllette/lemieux/issues/46) | Deferred until a repeatable task shows how much latency or context the existing tool calls spend on coordination. Any proposed execution environment must preserve per-call permissions, budgets, cancellation and records of completed effects. |
 
 [Browser verification](browser.md) now covers [#45](https://github.com/houllette/lemieux/issues/45).
 Use separately authorized trials on your target applications and browsers

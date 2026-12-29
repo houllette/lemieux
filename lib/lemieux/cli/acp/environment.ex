@@ -47,9 +47,21 @@ defmodule Lemieux.CLI.ACP.Environment do
 
   defp editor_read(state, full) do
     case state.request.("fs/read_text_file", %{"path" => full}) do
+      {:ok, %{"content" => ""}} -> empty_buffer(full)
       {:ok, %{"content" => text}} when is_binary(text) -> {:ok, text}
       {:error, reason} -> {:error, reason}
       _invalid -> {:error, :eio}
+    end
+  end
+
+  # Zed returns an empty buffer for a missing path. Treating that as an
+  # existing file blocks creation behind the read-before-replace check.
+  # Only an explicit ENOENT disambiguates it from a real file emptied in
+  # the editor. Nonempty unsaved buffers always take precedence over disk.
+  defp empty_buffer(full) do
+    case File.stat(full) do
+      {:error, :enoent} -> {:error, :enoent}
+      _other -> {:ok, ""}
     end
   end
 

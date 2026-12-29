@@ -7,6 +7,21 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## 1.7.1 — 2026-12-29
+
+- Show the shell command or file path in ACP tool titles so editors
+  can display what a one-time approval will allow. (#198)
+- Create new files through Zed even when it returns an empty buffer
+  for a missing path. Existing empty files still require a read before
+  replacement. (#198)
+- Release the watch journal when an ACP thread closes. Another editor
+  process can then reopen the thread while the first still serves other
+  sessions. Pending watches resume with the new owner. Cancelling an active
+  turn first revokes their automatic follow-ups. (#198)
+- Open the original destination when a Markdown table shortens a link.
+  The label, visible URL and ellipsis keep the path, query and fragment,
+  including when two cells show the same URL prefix. (#320)
+
 ## 1.7.0 — 2026-12-28
 
 - Equip standard `lmx` sessions with [public browsing and app verification](docs/browser.md).

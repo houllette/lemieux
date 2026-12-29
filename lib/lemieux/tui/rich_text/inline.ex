@@ -9,14 +9,20 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     @bare_url ~r/(?:https?:\/\/|file:\/\/)[^\s<>()\[\]]+/
     @local_path ~r/(?<![\w:])(?:\.{1,2}\/|~\/|\/|[\w.-]+\/)[\w.\/-]*\.[[:alnum:]_-]+(?::\d+(?::\d+)?)?/
 
+    # A table can clip the destination down to just the label. Keep the
+    # target with the style through wrapping, emphasis and ellipsis placement.
+    @type style :: Style.t() | {:link, Style.t(), String.t()}
+
     @doc "Parses inline bold, italic, code spans, and links into styled text segments."
     @spec parse(text :: String.t(), style :: Style.t(), theme :: Theme.t()) ::
-            [{String.t(), Style.t()}]
+            [{String.t(), style()}]
     def parse("", style, _theme), do: [{"", style}]
     def parse(text, style, theme), do: parse_next(text, style, theme)
 
     @doc "Adds style modifiers without duplicating existing ones."
-    @spec modifiers(style :: Style.t(), added :: [atom()]) :: Style.t()
+    @spec modifiers(style :: style(), added :: [atom()]) :: style()
+    def modifiers({:link, style, target}, added), do: {:link, modifiers(style, added), target}
+
     def modifiers(style, added),
       do: %{style | modifiers: Enum.uniq(style.modifiers ++ added)}
 
@@ -30,17 +36,20 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {index, {:link, length, label, destination}} ->
           <<plain::binary-size(^index), rest::binary>> = text
           tail = binary_part(rest, length, byte_size(rest) - length)
-          target = String.trim(destination, "<>")
-          link_style = %{style | fg: theme.tools.search, modifiers: [:underlined]}
+          target = destination |> String.trim_leading("<") |> String.trim_trailing(">")
 
           token(plain, style) ++
-            [{"↗ #{label} (#{target})", link_style}] ++ parse_next(tail, style, theme)
+            [
+              link("↗ #{label} (#{target})", target, style, theme)
+              | parse_next(tail, style, theme)
+            ]
 
         {index, {:bare_link, length}} ->
           <<plain::binary-size(^index), marked::binary>> = text
           <<target::binary-size(^length), tail::binary>> = marked
-          link_style = %{style | fg: theme.tools.search, modifiers: [:underlined]}
-          token(plain, style) ++ [{target, link_style}] ++ parse_next(tail, style, theme)
+
+          token(plain, style) ++
+            [link(target, target, style, theme) | parse_next(tail, style, theme)]
 
         {index, marker} ->
           <<plain::binary-size(^index), marked::binary>> = text
@@ -60,6 +69,10 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
               token(plain <> marker, style) ++ parse_next(after_open, style, theme)
           end
       end
+    end
+
+    defp link(label, target, style, theme) do
+      {label, {:link, %{style | fg: theme.tools.search, modifiers: [:underlined]}, target}}
     end
 
     defp next_marker(text) do

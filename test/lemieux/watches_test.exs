@@ -322,6 +322,25 @@ defmodule Lemieux.WatchesTest do
     assert Scripted.requests(ctx.provider) == []
   end
 
+  test "only the latest attached session can release the journal and pending work", ctx do
+    manager = start(ctx)
+    assert {:ok, watch} = register(manager)
+    assert_receive {:observing, observer, target}
+    ref = Process.monitor(observer)
+    SessionFixtures.stop(ctx, ctx.session)
+    assert {:ok, replacement} = Lemieux.resume_session([resume: ctx.id] ++ ctx.opts)
+    assert :ok = Watches.attach(manager, replacement)
+    assert :ok = Watches.release(manager, ctx.session)
+    assert {:ok, %{"delivery" => "pending"}} = Watches.get(manager, watch["id"])
+
+    SessionFixtures.stop(ctx, replacement)
+    assert :ok = Watches.release(manager, replacement)
+    assert_receive {:DOWN, ^ref, :process, ^observer, _reason}
+    restored = start_supervised!({Server, Keyword.put(ctx.server_opts, :session, nil)}, id: :next)
+    assert_receive {:observing, _new_observer, ^target}
+    assert {:ok, %{"delivery" => "pending"}} = Watches.get(restored, watch["id"])
+  end
+
   test "deadline, unavailable and authentication errors are explicit", ctx do
     server = start(ctx, max_concurrency: 1)
     {:ok, expired} = register(server, timeout_ms: 10)

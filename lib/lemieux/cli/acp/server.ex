@@ -309,8 +309,7 @@ defmodule Lemieux.CLI.ACP.Server do
   defp request("session/close", params, id, state) do
     case Sessions.fetch(state, params) do
       {:ok, session_id, session} ->
-        Sessions.cancel_safe(session.pid)
-        Runtime.stop_session(session.pid)
+        Sessions.close(session)
         state = finish(state, session_id, :cancelled)
         state = %{state | sessions: Map.delete(state.sessions, session_id)}
         reply(state, id, %{})
@@ -622,6 +621,7 @@ defmodule Lemieux.CLI.ACP.Server do
   defp accepted(state, _id, _entry), do: state
 
   defp drop_dead(state, id) do
+    Sessions.close(state.sessions[id])
     state = finish(state, id, :error)
     %{state | sessions: Map.delete(state.sessions, id)}
   end
@@ -853,12 +853,7 @@ defmodule Lemieux.CLI.ACP.Server do
 
   @impl true
   def terminate(_reason, state) do
-    Enum.each(state.sessions, fn {_id, session} ->
-      if Process.alive?(session.pid) do
-        Sessions.cancel_safe(session.pid)
-        Runtime.stop_session(session.pid)
-      end
-    end)
+    Enum.each(state.sessions, fn {_id, session} -> Sessions.close(session) end)
 
     Enum.each(state.pending, fn {_id, pending} -> release(pending, {:error, :ecanceled}) end)
   end

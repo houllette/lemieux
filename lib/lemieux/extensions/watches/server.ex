@@ -48,6 +48,7 @@ defmodule Lemieux.Extensions.Watches.Server do
         task_supervisor: Keyword.fetch!(opts, :task_supervisor),
         tasks: %{},
         session: nil,
+        last_session: nil,
         session_ref: nil,
         clock: Keyword.get(opts, :clock),
         now: Keyword.get(opts, :now, fn -> System.system_time(:millisecond) end),
@@ -178,6 +179,14 @@ defmodule Lemieux.Extensions.Watches.Server do
         {:reply, error, state}
     end
   end
+
+  # DOWN may arrive before the host's close request. Keep the last successful
+  # attachment separate from the live delivery target so a delayed close
+  # cannot tear down a manager that has since attached to a replacement.
+  def handle_call({:release, pid}, _from, %{last_session: pid} = state) when is_pid(pid),
+    do: {:stop, :normal, :ok, state}
+
+  def handle_call({:release, _pid}, _from, state), do: {:reply, :ok, state}
 
   @impl true
   def handle_info(:deliver_results, state),
@@ -359,8 +368,11 @@ defmodule Lemieux.Extensions.Watches.Server do
     end
 
     case session_call(fn -> Session.subscribe(session, self()) end) do
-      :ok -> %{state | session: session, session_ref: Process.monitor(session)}
-      {:error, :disconnected} -> %{state | session: nil, session_ref: nil}
+      :ok ->
+        %{state | session: session, last_session: session, session_ref: Process.monitor(session)}
+
+      {:error, :disconnected} ->
+        %{state | session: nil, session_ref: nil}
     end
   end
 

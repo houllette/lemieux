@@ -42,8 +42,10 @@ The last step intentionally logs `required memory unavailable (stale)`.
 Success ends with `Withdrawal survived restart. Required lookup stopped
 before dispatch.` The script checks that the provider received no request
 for that lookup. Run `scripts/check_package.sh` to exercise the same script
-from a local consumer of the unpacked Hex build. The script lives in the
-repository. A released package needs separate qualification.
+from a local consumer of the unpacked Hex build. The
+[1.7.0 qualification](https://github.com/houllette/lemieux/blob/main/docs/qualification/2026-12-29-memory/README.md)
+repeats the example and the compatibility tests in a clean consumer
+that resolves the published package from Hex.
 
 ## Choose what to enable
 
@@ -137,9 +139,10 @@ could lose the only evidence of a withdrawal.
 
 The [offline comparison](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/MEASUREMENTS.md)
 and [recorded results](https://github.com/houllette/lemieux/blob/main/examples/agents/standing/episode-results.json)
-found 8/12 automatic hits and one irrelevant insertion on eight held-out
-negatives for local episodes. Neither experimental ranking nor extraction
-improved automatic recall. Both remain outside the default path. An
+found 8/12 automatic hits for local episodes. The matcher withheld evidence
+on all eight negative controls. Experimental ranking and extraction each
+added one irrelevant quotation without improving automatic recall.
+Both remain outside the default path. An
 [optional AgentMemory encoder](agent-memory.md#search-by-topic) can see
 queries and authorized records. Obtain separate consent and budget for
 calls, time and unknown charges. Version caches by scope, epoch, source and

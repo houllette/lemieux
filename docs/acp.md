@@ -70,6 +70,13 @@ uses the ACP Registry; agent-server extensions are deprecated.
   variable and start a new thread. Setup reuses an existing credential.
 - Wrong files or working directory: open the intended project in Zed. A loaded
   session must match its recorded absolute working directory.
+- On 1.7.0, if another editor cannot reopen a closed thread, finish any
+  other active work and exit the original agent process before retrying.
+  Its watch journal can remain locked after the transcript closes. Leave
+  the lock files in place.
+- If an approval shows only `bash`, `edit` or `write`, reject it unless
+  you can verify the command or target. Starting with 1.7.1, these titles
+  include the command or path.
 - Protocol errors: run `dev: open acp logs` in Zed and check the negotiated
   version. Record the Zed/lmx versions and OS/architecture when reporting a
   problem, and remove credentials and private source from shared logs.
@@ -97,7 +104,7 @@ client supports terminal authentication and the host uses a configuration file.
 | `session/prompt` | Accepts text and resource links; unsupported content is rejected before a model request. Resource links become named references for the model, without an automatic external fetch. |
 | `session/update` | Streams text/thinking and tool activity. Version 2 also sends message replacement and foreground state updates. |
 | `session/request_permission` | Parks an actual tool call. Only a correlated `allow_once` response authorizes it. Rejection, malformed responses and cancellation grant nothing. |
-| `session/cancel` / `session/close` | Cancels work; close also releases the transcript lock. Late permission replies are discarded. |
+| `session/cancel` / `session/close` | Cancels work and discards late permission replies. Close also releases the transcript lock and, since 1.7.1, the thread's watch journal. |
 | `session/set_config_option` | Changes an offered model or reasoning setting through the native session API. Session setup returns `configOptions`; changes emit `config_option_update`. Busy or unsupported changes are rejected. |
 | `elicitation/create` | Requests a form for native questions when the client advertises form support. Missing, declined or cancelled responses grant no consent. |
 | `fs/read_text_file` / `fs/write_text_file` (v1) | Uses advertised client methods for text access inside the existing host filesystem policy. |
@@ -122,11 +129,15 @@ outside the adapter: hidden paths, read-only restrictions, symlink confinement,
 and normal tool approvals still apply. A failed editor operation is returned
 as an error; it is never retried as a local disk write.
 
-Existing UTF-8 text files up to 512 KiB use client reads. Directory, binary,
-missing-file and larger-file reads retain the local behavior; large files keep
-streaming. New writes use the client when write support is advertised. Hosts
-with a custom environment keep that environment. Draft v2 has no v1 filesystem
-methods; its tools use the host environment.
+Existing UTF-8 text files up to 512 KiB use client reads. The editor can
+also supply unsaved text before a file exists on disk. Zed can return an
+empty buffer for a missing path. Since 1.7.1, an empty buffer counts as
+missing only if the local path is absent. An existing empty file still
+needs a read before replacement. Directory, binary and larger-file reads
+retain the local behavior, including streaming for large files.
+
+New writes use the client when write support is advertised. Hosts with a
+custom environment keep it. Draft v2 tools use the host environment.
 
 The adapter does not advertise images, audio, embedded resource contents,
 HTTP/SSE MCP transport, additional roots, client terminal delegation, or session
@@ -230,14 +241,69 @@ auth methods, and the TCK prompt did not trigger an agent request.
 The two targeted draft v2 TCK tests for the terminal descriptor and its
 capability gate passed on the local archive after the fix.
 
-The interactive checklist for a signed release in Zed 1.29.2 remains open.
-Other platforms and Zed's draft v2 integration remain unqualified.
-[Issue #198](https://github.com/houllette/lemieux/issues/198)
+For the later interactive run and its remaining blockers, see
+[signed v1.7.0 qualification](#signed-v170-qualification).
 
 ## ACP Registry distribution
 
 Lemieux is available as a custom agent. Registry publication is tracked in
 [issue #199](https://github.com/houllette/lemieux/issues/199).
+
+<a id="signed-v170-qualification"></a>
+
+### Signed v1.7.0 qualification
+
+The [v1.7.0 release](https://github.com/houllette/lemieux/releases/tag/v1.7.0)
+at `fde1cb667ee8895731c82aa26297138e18df466a` was tested on **macOS 27.3
+arm64**. The release signatures on the checksums and update manifest
+verified against the key at the tag. All 15 listed files matched.
+`lmx_macos_silicon.tar.gz` had SHA-256
+`5210eac2fc64e9b167046b5fb5d81cf73b9454a35bd495f7e4157f75089a31ed`.
+Its `bin/lmx` had mode 0755 and reported 1.7.0.
+
+**Zed 1.30.2 negotiated ACP v1.** A fresh profile used custom entries
+pointing to the extracted launcher, a disposable project, a loopback
+provider with synthetic responses and a local stdio MCP server. No hosted
+credential or model was used for the editor checks.
+
+| Interactive check | Signed archive result |
+| --- | --- |
+| Discovery and setup | Found the custom entries. An invalid model and blank key left setup available to retry. Zed showed a generic exit status. Hidden fixture key entry saved a mode 0600 file. Configuration reloaded on the same connection. An existing config opened a thread directly. Mock invalid and expired credentials both gave instructions to replace the credential and start a new thread. |
+| Turns and controls | The workspace matched, text streamed and the final answer appeared once. Model and reasoning changes took effect while idle. A busy change left the old value selected. Both selections survived restart. |
+| Files and shell | An edit preserved unsaved text and the review showed one line removed and one added. Denied and cancelled writes left no file. Shell output and exit status 7 were visible. **Creation failed** because Zed returned an empty buffer for an absent file. Approval cards showed only the tool name for shell and file changes. |
+| Context and questions | A file mention supplied its resource link. The forwarded stdio echo returned the expected value. A single question appeared once. A two-field form returned the selected option and text under the correct IDs. Decline and cancellation provided no answer. |
+| Interruption and history | Stopped streaming and cancelled a parked approval. Quit with a form pending. Both agent processes exited. Restart reclaimed their stale locks, marked the interrupted call failed and allowed another turn. Reopened the other thread and imported and continued a separate thread started outside Zed. |
+
+**Automated checks** on the signed launcher exercised v1 list, load and
+resume, invalid and busy selections, unsupported image and HTTP MCP
+requests, late permission, filesystem and form replies, and clean EOF
+during streaming and questions. Both v1 and draft v2 passed the packaged
+negotiation and EOF smoke. The v1 client that explicitly reported missing
+files passed creation, which is why the editor run matters.
+
+A separate handoff check **failed in 8 of 8 trials**. Open a thread in
+process A, complete a turn, send `session/close`, keep A connected and
+send `session/load` for the same thread and workspace to process B.
+Repeat four times with stdio MCP and four times without it. The transcript
+lock was gone, but A still owned the watch journal and B returned `-32602`.
+
+**Post-release source** passed all eight handoffs and the v1 client checks.
+In the same Zed project it reported the missing file, created it after
+approval, showed the one-line addition in review and displayed the target
+path and shell command before approval. Pending watches survive the handoff.
+Closing a busy thread cancels the turn first, so those watches can still
+notify on resume without starting a new turn.
+Repeat these checks on a new signed archive before closing
+[issue #198](https://github.com/houllette/lemieux/issues/198). Other
+platforms and Zed with draft v2 remain unqualified.
+
+The [registry verifiers](https://github.com/agentclientprotocol/registry/tree/796e50a8586f1e03902c282ff2c1ea6ccba98788/.github/workflows)
+validated the schema and icon of a local `darwin-aarch64` draft. They
+warned that Linux and Windows builds were absent. Download, checksum,
+extraction and `./bin/lmx acp` passed. The authentication probe recognized
+`setup(terminal)`. Each binary probe passed once with zero skips. The
+stable updater advanced a disposable v1.6.0 entry to v1.7.0 and matched
+the freshly generated metadata and icon. The draft remains unpublished.
 
 ### Signed v1.3.0 qualification
 

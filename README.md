@@ -64,6 +64,8 @@ from:
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
   a complete session without an API key.
 
+<a id="new-in-17"></a>
+
 ## New in 1.7
 
 - **Browser verification.** Ask the agent to check a public site or your app,
@@ -74,8 +76,11 @@ from:
   confirmations.
 - **Model selection.** Recent models survive blank history entries, and
   `lmx explain` reports Vertex OAuth at request time consistently with startup.
+- **Fixes in 1.7.1.** Shortened table links open the full destination.
+  [Zed](docs/acp.md) can create files and reopen closed threads in another
+  agent process. Approvals show the command or file path.
 
-[Updating from 1.6.0](docs/releases.md#upgrading-from-160-to-170) requires
+[Updating from 1.7.0](docs/releases.md#upgrading-from-170-to-171) requires
 a restart on every platform. Save drafts, restart and resume with `lmx -c`.
 See the [changelog](CHANGELOG.md) for the full list of changes.
 
@@ -334,7 +339,7 @@ endorsed by the NHL, the PWHL or the Hockey Hall of Fame.
 ## Documentation
 
 These guides follow `main`. For the guides and API reference that match
-Lemieux 1.7.0, see [HexDocs](https://hexdocs.pm/lemieux/1.7.0/).
+Lemieux 1.7.1, see [HexDocs](https://hexdocs.pm/lemieux/1.7.1/).
 
 | Start here | Then |
 | --- | --- |
@@ -351,7 +356,7 @@ guides and the API reference are on [HexDocs](https://hexdocs.pm/lemieux).
 
 ## Project status
 
-Lemieux is at 1.7.0, with supported 1.x contracts and one maintainer;
+Lemieux is at 1.7.1, with supported 1.x contracts and one maintainer;
 0.8 was its first public release.
 The contracts that [Support and compatibility](docs/support.md) lists as
 supported (sessions, tools, transcripts, resume and fork, extensions) have

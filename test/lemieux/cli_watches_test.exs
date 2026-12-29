@@ -1,5 +1,6 @@
 defmodule Lemieux.CLIWatchesTest do
   use ExUnit.Case, async: true
+  alias Lemieux.CLI.ACP.Sessions
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.Watches.Command
@@ -216,11 +217,9 @@ defmodule Lemieux.CLIWatchesTest do
     end
   end
 
-  test "a normal CLI session automatically mounts and reconnects watches without a jobs daemon",
-       %{tmp_dir: dir} do
+  defp watched_session(dir, provider) do
     runtime = SessionFixtures.new_runtime()
     {:ok, options} = Options.parse(["--config", "none", "--no-delegate", "--bare"])
-    provider = Scripted.new([])
 
     opts = [
       supervisor: runtime,
@@ -233,6 +232,13 @@ defmodule Lemieux.CLIWatchesTest do
     ]
 
     {:ok, prepared} = Runtime.prepare(options, opts)
+    {runtime, prepared}
+  end
+
+  test "a normal CLI session automatically mounts and reconnects watches without a jobs daemon",
+       %{tmp_dir: dir} do
+    provider = Scripted.new([])
+    {runtime, prepared} = watched_session(dir, provider)
     assert Enum.any?(prepared.harness.tools, &match?(%Tool{}, &1))
     assert Registry.lookup(Lemieux.Supervisor.registry(runtime), {:watches, "none"}) == []
     {:ok, session} = Runtime.start(prepared)
@@ -252,6 +258,63 @@ defmodule Lemieux.CLIWatchesTest do
     assert {:ok, %{"id" => watch_id}} = Watches.get(manager, watch["id"])
     assert watch_id == watch["id"]
     assert Scripted.requests(provider) == []
+  end
+
+  test "closing an idle ACP session keeps the pending watch's continuation", %{tmp_dir: dir} do
+    provider = Scripted.new([Scripted.complete("follow-up")])
+    {id, restored, watch_id} = reopen_watched_session(dir, provider, :idle)
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+    assert {:ok, %{"continuation" => "authorized"}} = Watches.get(restored, watch_id)
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "closing a busy ACP session preserves the watch but revokes automatic continuation",
+       %{tmp_dir: dir} do
+    owner = self()
+
+    provider =
+      Scripted.new([
+        fn _request ->
+          send(owner, :prompt_started)
+          Scripted.delayed(60_000, Scripted.complete("held"))
+        end
+      ])
+
+    {id, restored, watch_id} = reopen_watched_session(dir, provider, :busy)
+
+    assert_receive {:lemieux, ^id,
+                    {:entry,
+                     %{type: :extension_state, payload: %{"namespace" => "lemieux.notification"}}}}
+
+    assert {:ok, %{"continuation" => "notification_only", "follow_up" => false}} =
+             Watches.get(restored, watch_id)
+
+    assert length(Scripted.requests(provider)) == 1
+  end
+
+  defp reopen_watched_session(dir, provider, status) do
+    {runtime, prepared} = watched_session(dir, provider)
+    {:ok, session} = Runtime.start(prepared)
+    id = Session.id(session)
+    context = %{supervisor: runtime, session_id: id}
+
+    if status == :busy do
+      assert :ok = Session.prompt(session, "work")
+      assert_receive :prompt_started
+    end
+
+    assert {:ok, manager} = Lemieux.CLI.Watches.resolve(context)
+    target = %{"run_id" => "pending"}
+    assert {:ok, watch} = Watches.register(manager, "fake", target, follow_up: true)
+    assert_receive {:observing, _observer, ^target}
+    assert watch["follow_up"]
+
+    assert :ok = Sessions.close(%{pid: session, watch: context})
+    assert {:ok, _resumed} = Runtime.start(%{prepared | resume: id})
+    assert {:ok, restored} = Lemieux.CLI.Watches.resolve(context)
+    assert_receive {:observing, observer, ^target}
+    send(observer, {:answer, {:done, %{"outcome" => "success"}}})
+    {id, restored, watch["id"]}
   end
 
   test "model registration cannot grant itself continuation" do

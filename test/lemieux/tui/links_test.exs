@@ -2,8 +2,7 @@ defmodule Lemieux.TUI.LinksTest do
   use ExUnit.Case, async: true
 
   alias ExRatatui.Text.{Line, Span}
-  alias Lemieux.TUI.Links
-  alias Lemieux.TUI.RichText
+  alias Lemieux.TUI.{Blocks, Links, RichText, Theme, Width}
 
   defp view(text), do: %{rows: RichText.lines([{:model, text}], 200), bottom: 0}
 
@@ -20,6 +19,49 @@ defmodule Lemieux.TUI.LinksTest do
     assert Links.target_at(view(text), {0, 9}, nil) == "https://google.com"
     assert Links.target_at(view(text), {0, 23}, nil) == "https://google.com"
     assert Links.target_at(view(text), {0, 0}, nil) == nil
+  end
+
+  test "a wrapped destination stays clickable when its first row has scrolled away" do
+    url = "https://example.com/path/to/doc?line=15#notes"
+
+    for text <- [url, "[doc](<#{url}>)"] do
+      rows = RichText.lines([{:model, text}], 15)
+      assert length(rows) > 2
+      visible = %{rows: [Enum.at(rows, 1)], bottom: 1}
+      assert Links.target_at(visible, {1, 0}, nil, 15) == url
+    end
+  end
+
+  test "each clipped table link retains its own destination through the ellipsis" do
+    left = "https://example.com/projects/long-project-name?q=one#details"
+    right = "https://example.com/projects/long-project-name?q=two#review"
+    text = "| One | Two |\n| --- | --- |\n| [項目](#{left}) | [Project](#{right}) |"
+    rows = text |> Blocks.rows(Theme.default()) |> RichText.lines(76)
+    view = %{rows: rows, bottom: 3}
+    row = Enum.map_join(List.last(rows).spans, & &1.content)
+    assert [first, second] = String.split(row, "  ")
+    assert String.ends_with?(first, "…")
+    assert String.ends_with?(second, "…")
+    edge = Width.of(first)
+
+    for column <- [2, 3, 16, edge - 1] do
+      assert Links.target_at(view, {3, column}, nil, 76) == left
+    end
+
+    for column <- [edge + 4, edge + 22, Width.of(row) - 1] do
+      assert Links.target_at(view, {3, column}, nil, 76) == right
+    end
+
+    for column <- [edge, edge + 1], do: refute(Links.target_at(view, {3, column}, nil, 76))
+  end
+
+  test "a clipped label in a table header retains the URL and still rejects other schemes" do
+    url = "https://example.org/path?a=b#fragment"
+    table = "| [a long heading](#{url}) | [unsafe](other://example.com/path) |\n| ---: | :---: |"
+    rows = table |> Blocks.rows(Theme.default()) |> RichText.lines(26)
+    view = %{rows: rows, bottom: 0}
+    assert Links.target_at(view, {1, 2}, nil, 26) == url
+    refute Links.target_at(view, {1, 17}, nil, 26)
   end
 
   test "only existing local files resolve and other URI schemes are ignored" do

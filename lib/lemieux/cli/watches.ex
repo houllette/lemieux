@@ -128,7 +128,7 @@ defmodule Lemieux.CLI.Watches do
   @doc "Resolves only the manager for this runtime and session."
   @spec resolve(context :: map()) :: {:ok, pid()} | {:error, :watches_unavailable}
   def resolve(%{supervisor: runtime, session_id: id}) do
-    case Registry.lookup(Sup.background_registry(runtime), {:watches, id}) do
+    case lookup(Sup.background_registry(runtime), id) do
       # Registry removal follows its owner's DOWN asynchronously. A closed
       # volatile session must not expose that dead owner as an available host.
       [{pid, _value}] ->
@@ -137,5 +137,13 @@ defmodule Lemieux.CLI.Watches do
       [] ->
         {:error, :watches_unavailable}
     end
+  end
+
+  # An editor can receive a session DOWN after the host has stopped the
+  # entire runtime. Registry.lookup/2 raises when the registry is gone.
+  defp lookup(registry, id) do
+    Registry.lookup(registry, {:watches, id})
+  rescue
+    ArgumentError -> []
   end
 end

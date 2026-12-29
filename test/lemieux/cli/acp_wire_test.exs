@@ -3,6 +3,25 @@ defmodule Lemieux.CLI.ACP.WireTest do
 
   alias Lemieux.CLI.ACP.Wire
 
+  test "approval titles show the command or file even when the editor hides raw input" do
+    for {name, arguments, title} <- [
+          {"bash", %{"command" => "echo one\necho two"}, "echo one\\necho two"},
+          {"write", %{"path" => "a file.txt", "content" => "body"}, "write a file.txt"},
+          {"edit", %{"path" => "a\rb", "old" => "body"}, "edit a\\rb"},
+          {"read", %{"path" => "part.txt"}, "read part.txt"},
+          {"fixture__echo", %{"path" => "other"}, "fixture__echo"},
+          {"bash", %{"command" => nil}, "bash"}
+        ] do
+      call = %{id: "c1", name: name, arguments: arguments}
+
+      assert %{"toolCall" => %{"title" => ^title, "name" => ^name, "rawInput" => ^arguments}} =
+               Wire.permission(1, "session", call)
+
+      assert %{"title" => ^title} = Wire.permission(2, "session", call)
+      assert %{"title" => ^title, "rawInput" => ^arguments} = Wire.tool(1, call)
+    end
+  end
+
   test "v2 diffs carry structured operations and a complete text patch" do
     event = {:diff, "/workspace/a file.txt", "before\n\n", "after"}
     packet = Wire.tool_event("edit", event, 2)

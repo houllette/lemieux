@@ -19,7 +19,9 @@ defmodule LemieuxTest.GitFixture do
 
     git(dir, ["add", "--all"])
 
-    git(dir, ["commit", "--quiet", "-m", "fixture"])
+    # A detached maintenance job can remove .git/objects/maintenance.lock
+    # between File.cp_r!'s directory listing and copy of the seed.
+    git(dir, ["-c", "maintenance.auto=false", "commit", "--quiet", "-m", "fixture"])
 
     %{git_seed: dir}
   end
