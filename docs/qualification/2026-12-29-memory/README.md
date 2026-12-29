@@ -103,3 +103,7 @@ respectively, with zero wrong insertions. Both missed the required 111.
 Use configured search for inspection. Switch to search-only or disable
 the encoder to return to word matching as described in the
 [configuration guide](../../agent-memory.md#search-by-topic).
+
+A [separate reader experiment](reader.md) tested whether a stronger model
+could answer from those excerpts and detect conflicting proposals. It used
+the published questions and did not change the qualification decision.
