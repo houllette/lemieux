@@ -176,6 +176,8 @@ dependencies. This version applies on the next launch.
 
 Existing transcripts stay compatible.
 
+<a id="upgrading-from-130-to-140"></a>
+
 ## Upgrading from 1.3.0 to 1.4.0
 
 Restart on every platform. The agent modules, provider dependencies and
@@ -241,6 +243,8 @@ extension API 1 and supported 1.x contracts remain compatible.
   empty versions select unsupported 0.3), and embedded binary gRPC uses the
   optional `protobuf` dependency.
 
+<a id="upgrading-from-160-to-170"></a>
+
 ## Upgrading from 1.6.0 to 1.7.0
 
 Restart on every platform to load the updated dependencies and initialize
@@ -253,6 +257,8 @@ Existing transcripts need no migration. Standard sessions now include
 [browser tools](browser.md). Blood downloads on first authorized use.
 Use `--no-browser-install` to prevent downloads or `--browser none` to
 disable browsing. Use `/browser` to review the engine and origin limits.
+
+<a id="upgrading-from-170-to-171"></a>
 
 ## Upgrading from 1.7.0 to 1.7.1
 

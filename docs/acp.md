@@ -249,6 +249,8 @@ For the later interactive run and its remaining blockers, see
 Lemieux is available as a custom agent. Registry publication is tracked in
 [issue #199](https://github.com/houllette/lemieux/issues/199).
 
+<a id="signed-v170-qualification"></a>
+
 ### Signed v1.7.0 qualification
 
 The [v1.7.0 release](https://github.com/houllette/lemieux/releases/tag/v1.7.0)

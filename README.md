@@ -64,6 +64,8 @@ from:
   into the library. [First embedded agent](docs/first-embedded-agent.md) runs
   a complete session without an API key.
 
+<a id="new-in-17"></a>
+
 ## New in 1.7
 
 - **Browser verification.** Ask the agent to check a public site or your app,
