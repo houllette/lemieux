@@ -9,6 +9,8 @@ API.
 
 ## Unreleased
 
+- Show the shell command or file path in ACP tool titles so editors
+  can display what a one-time approval will allow. (#198)
 - Create new files through Zed even when it returns an empty buffer
   for a missing path. Existing empty files still require a read before
   replacement. (#198)

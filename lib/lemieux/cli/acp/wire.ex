@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.ACP.Wire do
   @moduledoc false
 
+  alias Lemieux.CLI.Sanitize
   alias Lemieux.Entry
   alias Lemieux.Environment.Local
 
@@ -85,7 +86,7 @@ defmodule Lemieux.CLI.ACP.Wire do
     packet = %{
       "sessionUpdate" => if(version == 2, do: "tool_call_update", else: "tool_call"),
       "toolCallId" => call.id,
-      "title" => call.name,
+      "title" => title(call),
       "name" => call.name,
       "kind" => kind(call.name),
       "status" => "pending",
@@ -103,6 +104,19 @@ defmodule Lemieux.CLI.ACP.Wire do
         packet
     end
   end
+
+  # Zed can show only the title when asking for permission. Keep the
+  # command intact, including its tail, and make control characters visible.
+  # File bodies stay in rawInput and the editor's change review.
+  defp title(%{name: "bash", arguments: %{"command" => command}})
+       when is_binary(command) and command != "",
+       do: Sanitize.visible(command)
+
+  defp title(%{name: name, arguments: %{"path" => path}})
+       when name in ["read", "write", "edit"] and is_binary(path) and path != "",
+       do: name <> " " <> Sanitize.visible(path)
+
+  defp title(call), do: call.name
 
   @doc "Encodes a tool start or file diff for the owning call."
   @spec tool_event(
@@ -202,7 +216,8 @@ defmodule Lemieux.CLI.ACP.Wire do
     base = %{"sessionId" => session_id, "options" => options}
 
     if version == 2,
-      do: Map.merge(base, %{"title" => call.name, "description" => JSON.encode!(call.arguments)}),
+      do:
+        Map.merge(base, %{"title" => title(call), "description" => JSON.encode!(call.arguments)}),
       else: Map.put(base, "toolCall", tool(version, call) |> Map.delete("sessionUpdate"))
   end
 

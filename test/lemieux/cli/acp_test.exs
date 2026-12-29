@@ -183,7 +183,12 @@ defmodule Lemieux.CLI.ACPTest do
                     %{
                       "id" => permission_id,
                       "method" => "session/request_permission",
-                      "params" => %{"toolCall" => %{"toolCallId" => "command"}}
+                      "params" => %{
+                        "toolCall" => %{
+                          "toolCallId" => "command",
+                          "title" => "printf approved > marker"
+                        }
+                      }
                     }}
 
     refute File.exists?(Path.join(dir, "marker"))
