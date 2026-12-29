@@ -1027,6 +1027,14 @@ may behave differently. Use [`/agent-memory suggestion`](#automatic-project-reca
 to inspect a match or [search explicitly](#configure-local-project-search)
 for a decision that did not appear automatically.
 
+A [separate reader experiment](https://github.com/houllette/lemieux/blob/main/docs/qualification/2026-12-29-memory/reader.md)
+reused the second trial's published questions. With the expected excerpt,
+a stronger reader improved exact answers from 96 to 112 of 144. Asked to
+judge withheld excerpts individually, it also accepted conflicting decisions.
+Checking the other decisions in the same project caught those errors in a
+follow-up, at the cost of showing the reader the whole project. This was a
+diagnostic on known examples. Automatic recall sends no such request.
+
 On a warm 640-record journal, all 80 optional lookups completed on macOS
 and in a four-CPU Linux VM. A separate [timing report](https://github.com/houllette/lemieux/blob/main/test/fixtures/memory_recheck/timing.md)
 includes the missed cold deadline and failed builds on Docker Desktop.

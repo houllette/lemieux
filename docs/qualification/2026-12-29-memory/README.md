@@ -100,8 +100,12 @@ irrelevant quotation without improving automatic hits. Both remain deferred.
 In the later decision-search trial, each encoder ranked 143 of 144 targets
 in the first three. Nomic and MiniLM delivered 97 and 96 correct quotes
 respectively, with zero wrong insertions. Both missed the required 111.
-Use configured search for inspection. Switch to search-only or disable
-the encoder to return to word matching as described in the
+In the [shipping policy replay](../../agent-memory.md#qualifying-automatic-quotes)
+on these same questions, words alone supplied 88 correct quotations and
+reviewed aliases supplied 103. Configured `auto` supplied 54 with either
+encoder. All four withheld evidence on all 328 controls. Use configured
+search for inspection. Switch to search-only or disable the encoder to
+return to word matching as described in the
 [configuration guide](../../agent-memory.md#search-by-topic).
 
 A [separate reader experiment](reader.md) tested whether a stronger model

@@ -23,6 +23,15 @@ installation, terminal, provider and embedding paths. The maintainer's
 archive hashes, model/transport and observed results. A passing offline gate
 does not fill an unrun live or human check.
 
+The [1.7.0 memory qualification](qualification/2026-12-29-memory/README.md)
+covers the published Hex dependency. New semantic matches remain available
+for inspection until they meet the automatic delivery criteria.
+
+The [signed Zed checks](acp.md#signed-v170-qualification) found file creation
+and cross-process thread handoff failures. Repeat the editor checks on a
+signed release with the fixes for [#198](https://github.com/houllette/lemieux/issues/198)
+before submitting any platform to the [ACP Registry](https://github.com/houllette/lemieux/issues/199).
+
 Two extension proposals remain open.
 
 | Work | Remaining scope |

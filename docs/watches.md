@@ -208,3 +208,10 @@ nothing. The embedding host mounts `Lemieux.Extensions.Watches.Server` with its
 session, task supervisor, sources and journal. `journal: nil` explicitly selects
 volatile observation; a filesystem or custom `Lemieux.Jobs.Journal` supplies
 persistence. Hosts retain lifecycle, credentials, storage and continuation policy.
+
+To hand a closed session to another runtime, the host can call
+`Lemieux.Extensions.Watches.release(manager, session_pid)` before shutting
+down the session. This stops observation and releases the durable journal.
+The next owner resumes pending watches with their original deadlines.
+A late release from an older session leaves a newer attachment running.
+Existing hosts that keep observing across sessions need no changes.

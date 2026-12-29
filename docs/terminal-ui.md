@@ -1003,8 +1003,8 @@ A rendered Markdown link shows its destination. A narrow table can shorten
 the label or URL. Clicking the visible part, including the ellipsis, opens
 that link's full destination. Dragging still selects the displayed text.
 
-When scrolled back, the
-centred count on the lower transcript rail returns to the latest rows when
+When scrolled back, the centred count on the lower transcript rail returns
+to the latest rows when
 clicked; it uses the notice colour so it stands out from the rail. Submitting
 a message keeps the current scroll position, and the lower rail disappears at
 the bottom.
