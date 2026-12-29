@@ -116,6 +116,31 @@ defmodule Lemieux.CLI.ACP.EnvironmentTest do
     assert {:error, :enoent} = Environment.read_file(environment, dir, "missing.png")
   end
 
+  test "an empty editor response is missing only when there is no local file", %{tmp_dir: dir} do
+    path = Path.join(dir, "new.txt")
+
+    environment =
+      Editor.wrap(
+        Environment.local(),
+        bridge(fn
+          "fs/read_text_file", %{"path" => ^path} -> {:ok, %{"content" => ""}}
+          "fs/write_text_file", %{"path" => ^path, "content" => "created"} -> {:ok, %{}}
+        end)
+      )
+
+    assert {:error, :enoent} = Environment.read_file(environment, dir, "new.txt")
+    assert {:error, :enoent} = Environment.stream_file(environment, dir, "new.txt")
+    assert {:ok, :created} = Environment.write_file(environment, dir, "new.txt", "created")
+    assert_receive {:editor, {:diff, ^path, nil, "created"}}
+    refute File.exists?(path)
+
+    # The editor may also hold an unsaved deletion of the file's contents.
+    File.write!(path, "disk")
+    assert {:ok, ""} = Environment.read_file(environment, dir, "new.txt")
+    File.write!(path, "")
+    assert {:ok, [""]} = Environment.stream_file(environment, dir, "new.txt")
+  end
+
   test "diff-read errors do not abort write_file", %{tmp_dir: dir} do
     path = Paths.file!(dir, "file.txt", "original")
 

@@ -564,6 +564,60 @@ defmodule Lemieux.CLI.ACPTest do
     assert :sys.get_state(server).pending == %{}
   end
 
+  test "an editor returning empty buffers permits creation but protects unread files", %{
+    tmp_dir: dir
+  } do
+    existing = LemieuxTest.Paths.file!(dir, "empty.txt", "")
+    new = Path.join(dir, "new.txt")
+
+    write = fn name ->
+      Scripted.tool_call(name, "write", %{"path" => name, "content" => "new"})
+    end
+
+    {server, _provider, store} =
+      connect(
+        dir,
+        [write.("empty.txt"), write.("new.txt"), Scripted.complete("done")],
+        1,
+        ["--permission-mode", "full_auto"],
+        false,
+        %{"fs" => %{"readTextFile" => true, "writeTextFile" => true}}
+      )
+
+    id = open_and_prompt(server, dir)
+
+    for path <- [existing, new, new] do
+      assert_receive {:wire,
+                      %{
+                        "method" => "fs/read_text_file",
+                        "id" => rpc,
+                        "params" => %{"path" => ^path}
+                      }}
+
+      Server.receive_message(server, %{
+        "jsonrpc" => "2.0",
+        "id" => rpc,
+        "result" => %{"content" => ""}
+      })
+    end
+
+    assert_receive {:wire,
+                    %{
+                      "id" => write_id,
+                      "method" => "fs/write_text_file",
+                      "params" => %{"path" => ^new, "content" => "new"}
+                    }}
+
+    Server.receive_message(server, %{"jsonrpc" => "2.0", "id" => write_id, "result" => %{}})
+    assert_receive {:wire, %{"id" => 3, "result" => %{"stopReason" => "end_turn"}}}
+    assert {:ok, entries} = Store.read(store, id)
+    assert [denied, created] = Enum.filter(entries, &(&1.type == :tool_result))
+    assert denied.payload["output"] =~ "has not been read"
+    assert created.payload["output"] =~ "wrote new.txt"
+    assert File.read!(existing) == ""
+    refute File.exists?(new)
+  end
+
   test "cancelling a pending editor read discards late replies", %{tmp_dir: dir} do
     File.write!(Path.join(dir, "file.txt"), "original")
 
@@ -813,6 +867,16 @@ defmodule Lemieux.CLI.ACPTest do
     GenServer.stop(:sys.get_state(server).sessions[id].pid)
     assert_receive {:DOWN, ^ref, :process, ^manager, :normal}
     assert Process.alive?(server)
+  end
+
+  test "a late close can still clean up after the runtime exits", %{tmp_dir: dir} do
+    {server, runtime} = durable_connection(dir)
+    id = open(server, dir)
+    :ok = :sys.suspend(server)
+    :ok = stop_supervised!(runtime)
+    :ok = :sys.resume(server)
+    assert {:error, :watches_unavailable} = watch_manager(runtime, id)
+    assert :sys.get_state(server).sessions == %{}
   end
 
   defp durable_connection(dir) do

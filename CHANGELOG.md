@@ -9,10 +9,12 @@ API.
 
 ## Unreleased
 
+- Create new files through Zed even when it returns an empty buffer
+  for a missing path. Existing empty files still require a read before
+  replacement. (#198)
 - Release the watch journal when an ACP thread closes. Another editor
   process can then reopen the thread while the first still serves other
   sessions. Pending watches resume with the new owner. (#198)
-
 - Open the original destination when a Markdown table shortens a link.
   The label, visible URL and ellipsis keep the path, query and fragment,
   including when two cells show the same URL prefix. (#320)
