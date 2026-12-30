@@ -130,8 +130,8 @@ defmodule Lemieux.CLI.Runtime do
   Explicit host session constraints (including hooks, environment, tool
   profile and budgets) are reapplied after assembly. Prompts, catalogs, host
   tools, MCP servers and harness context are composition inputs instead.
-  `start/2` overrides are the final authority for every field. This is the
-  same precedence as explicit options beside `harness:` in the library.
+  `start/2` overrides are the final host authority. When Teams is mounted,
+  the lead's inbox and completion checks follow the host's chosen hooks.
 
   On resume an internal, versioned reconstruction record supplies the
   original prompt and module catalog to the currently selected extensions.
@@ -156,6 +156,7 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Runtime.Recipe
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
+  alias Lemieux.CLI.Teams
   alias Lemieux.CLI.Watches
   alias Lemieux.Environment.Credentials
   alias Lemieux.Environment.Sandbox
@@ -388,6 +389,7 @@ defmodule Lemieux.CLI.Runtime do
       opts =
         if options.given[:agent], do: definition_constraints(equipped, harness, opts), else: opts
 
+      opts = Teams.with_delivery(opts, harness)
       harness = constrain(harness, opts)
       memory = extensions[:agent_memory] || extensions[:definition_memory]
       harness = AgentMemory.protect(harness, memory, context)
@@ -452,7 +454,7 @@ defmodule Lemieux.CLI.Runtime do
   @spec start(prepared :: prepared(), overrides :: keyword()) :: {:ok, pid()} | {:error, term()}
   def start(%{harness: harness, options: options, resume: resume} = prepared, overrides \\ [])
       when is_list(overrides) do
-    options = Limits.merge(options, overrides)
+    options = Limits.merge(options, Teams.with_delivery(overrides, harness))
 
     with :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
          {:ok, options} <-

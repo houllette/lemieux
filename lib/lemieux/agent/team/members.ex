@@ -190,7 +190,9 @@ defmodule Lemieux.Agent.Team.Members do
         To reply, address the sender with to, put the answer in text and set reply_to to
         the question id. For shared evidence use topic and omit to. Subscribe to useful topics.
         Read status for other members. In swarm mode claim suitable open tasks by id.
-        A claim queues a separate assignment. Finish this one first. Do not poll or echo.
+        A claim queues a separate assignment. Finish this one first.
+        New messages arrive automatically. Do not poll inbox or wait for a peer.
+        Report as soon as your part is done. A later question or reply can wake you.
         """
       end
 

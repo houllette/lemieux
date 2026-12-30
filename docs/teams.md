@@ -251,6 +251,14 @@ with `workspace: [directory: outside_path]` and can provide a `:checks`
 callback there. Use `:authorize` to apply host policy at start, launch,
 dispatch, reopening, tool use and integration.
 
+Put host hooks on the harness before applying `Lemieux.Extensions.Team`.
+The extension appends the inbox and completion checks. If you pass a
+replacement `:hooks` list alongside `:harness` directly to
+`Lemieux.start_session/1`, wrap it with `Lemieux.Agent.Team.Delivery.hooks/1`
+to retain those checks. Otherwise the journal can contain a report that
+the lead never sees. The `lmx` runtime preserves these checks when a host
+supplies hooks at preparation or startup.
+
 Call `Lemieux.Agent.Team.detach/1` before closing the lead to finish
 cleanup and record any preserved patches. In normal operation a queued
 `Lemieux.Session.follow_up/2` can start when the last active worker finishes.

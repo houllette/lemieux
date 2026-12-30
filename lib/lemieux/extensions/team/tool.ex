@@ -123,7 +123,7 @@ defmodule Lemieux.Extensions.Team.Tool do
       Map.put(
         @string,
         "description",
-        "Member name. Optional for spawn. Use the returned member on later actions."
+        "Set name on spawn if peers will address this member by name. Omit for an automatic name. Use the returned member on later actions."
       ),
     "profile" => @string,
     "reasoning_effort" =>
@@ -132,7 +132,12 @@ defmodule Lemieux.Extensions.Team.Tool do
         "description",
         "Optional on spawn if the profile has no fixed thinking level. Must be supported by its model."
       ),
-    "task_id" => @string,
+    "task_id" =>
+      Map.put(
+        @string,
+        "description",
+        "Omit for automatic assignment on new tasks, including follow-ups. Use an existing id for status or messages."
+      ),
     "task" =>
       Map.put(@string, "description", "Scope, evidence or deliverable, interfaces and checks."),
     "dependencies" => %{"type" => "array", "items" => @string, "maxItems" => 6}
@@ -280,6 +285,20 @@ defmodule Lemieux.Extensions.Team.Tool do
 
     ~s(invalid_message. Include text and exactly one of to or topic. Try {"action":"message",#{target},"text":"Which tests cover this?"})
   end
+
+  defp failure(:unknown_member, :independent),
+    do: "unknown_member. Send direct messages only to lead."
+
+  defp failure(:unknown_member, _role),
+    do:
+      "unknown_member. Call team with action status. Check the assigned member name and profile before retrying. Never guess a recipient."
+
+  defp failure(:invalid_task_id, _role),
+    do: "invalid_task_id. Omit task_id for a new task or use a fresh identifier."
+
+  defp failure(:not_recoverable, _role),
+    do:
+      "not_recoverable. Only reopen settled readers after a restart. Use assign for an available member. Report failed work if it cannot be recovered."
 
   defp failure(:invalid_name, _role),
     do:

@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.Teams do
   @moduledoc false
 
+  alias Lemieux.Agent.Team.Delivery
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Runtime.Provider, as: RuntimeProvider
   alias Lemieux.Conversation.Command
@@ -12,6 +13,7 @@ defmodule Lemieux.CLI.Teams do
   alias Lemieux.Extensions.Permissions.Rule
   alias Lemieux.Extensions.Team
   alias Lemieux.Extensions.Workflow
+  alias Lemieux.Harness
   alias Lemieux.Prompt
   alias Lemieux.Session
   alias Lemieux.Tool
@@ -44,6 +46,20 @@ defmodule Lemieux.CLI.Teams do
   defp disabled?(config) do
     disabled = Config.get(config, "disabled_extensions", [])
     "delegation" in disabled or "teams" in disabled or Config.get(config, "teams") == false
+  end
+
+  @doc "Keeps the mounted team's inbox and completion checks after a host hook override."
+  @spec with_delivery(opts :: keyword(), harness :: Harness.t()) :: keyword()
+  def with_delivery(opts, harness) do
+    # A host can replace the assembled hooks both at preparation and at start.
+    # Losing these two callbacks leaves reports visible in the journal while
+    # the lead can conclude without ever seeing them. Keep host policy first.
+    if Keyword.has_key?(opts, :hooks) and
+         Enum.any?(harness.applied, &(&1["module"] == inspect(Team))) do
+      Keyword.update!(opts, :hooks, &Delivery.hooks/1)
+    else
+      opts
+    end
   end
 
   @doc "Rebuilds live policy from this host. A resume can withhold Teams but never grant it by accident."

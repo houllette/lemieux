@@ -2,6 +2,7 @@ defmodule Lemieux.CLI.TeamRunTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Agent.Team
+  alias Lemieux.Agent.Team.Board
   alias Lemieux.CLI.{Options, ProviderMux, Runtime}
   alias Lemieux.Extensions.A2UI
   alias Lemieux.Extensions.Workspace.Discovery
@@ -102,6 +103,45 @@ defmodule Lemieux.CLI.TeamRunTest do
     for entry <- Session.snapshot(session).entries,
         entry.type == :tool_result,
         do: {entry.payload["error"], entry.payload["output"]}
+  end
+
+  test "host hooks at preparation or start preserve the lead's inbox and acknowledgement", ctx do
+    hook = fn req, _ ->
+      {:ok, %{req | params: Keyword.put(req.params, :temperature, 0.125)}}
+    end
+
+    hooks = [hooks: [prepare_next_turn: hook]]
+
+    {:ok, options} =
+      Options.parse(["--config", config(ctx), "--no-sandbox", "--model", "test:lead"])
+
+    for {early, late} <- [{hooks, []}, {[], hooks}] do
+      lead = Scripted.new([spawn_reader(), wait_for_team(), Scripted.complete("done")])
+      worker = Scripted.new([Scripted.complete("Limit verified")])
+
+      host = [
+        provider: ProviderMux.new([{"worker", worker}], lead),
+        supervisor: ctx.runtime,
+        cwd: ctx.root,
+        store: ctx.store
+      ]
+
+      {:ok, prepared} = Runtime.prepare(options, host ++ early)
+      {:ok, session} = Runtime.start(prepared, late)
+      assert {:ok, %{stop_reason: :stop}} = Session.await(session, "Check the limit")
+      requests = Scripted.requests(lead)
+      assert Enum.all?(requests, &(&1.params[:temperature] == 0.125))
+
+      assert [inbox] =
+               for(req <- requests, e <- req.entries, e.payload["source"] == "team", do: e)
+
+      assert inbox.payload["text"] =~ "Limit verified"
+      assert {:ok, %{"id" => team}} = Team.snapshot(session)
+      board = Board.restore(Session.id(session), team, Session.snapshot(session).entries)
+      assert Board.cursor(board, "lead") == 1
+      assert :ok = Team.stop(session)
+      GenServer.stop(session)
+    end
   end
 
   test "only the lead receives the host's output contract when a teammate uses a different route",

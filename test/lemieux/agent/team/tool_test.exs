@@ -68,6 +68,8 @@ defmodule Lemieux.Agent.Team.ToolTest do
     assert [request] = Scripted.requests(ctx.worker)
     assert request.model == "reasoner:small"
     assert request.params[:reasoning_effort] == "low"
+    assert request.system =~ "Do not poll"
+    assert request.system =~ "wake you"
     assert Enum.map(request.tools, &Lemieux.Tool.name/1) == ["read", "team"]
     assert :ok = Team.stop(ctx.parent)
   end
@@ -118,6 +120,37 @@ defmodule Lemieux.Agent.Team.ToolTest do
     writer = %Tool{role: :writer, policy: policy}
     assert Tool.schema(writer)["properties"]["profile"]["enum"] == ["writer"]
     refute Map.has_key?(Tool.schema(Tool.peer(self(), false))["properties"], "profile")
+  end
+
+  test "a follow-up needs a fresh task id and reopening requires a previous session", ctx do
+    assert {:ok, %{structured_content: %{"member" => name, "task_id" => id}}} =
+             Tool.run(ctx.tool, spawn_args("specialist", "low"), ctx.context)
+
+    assert {:ok, _} = Team.command(ctx.parent, %{"action" => "wait"})
+    next = %{"action" => "assign", "name" => name, "task" => "Follow up"}
+    assert {:error, duplicate} = Tool.run(ctx.tool, Map.put(next, "task_id", id), ctx.context)
+    assert duplicate =~ "Omit task_id"
+    assert {:error, unavailable} = Tool.run(ctx.tool, %{next | "action" => "reopen"}, ctx.context)
+    assert unavailable =~ "assign"
+    assert {:ok, %{"tasks" => [%{"id" => ^id}]}} = Team.snapshot(ctx.parent)
+    assert :ok = Team.stop(ctx.parent)
+  end
+
+  test "an unrecognized recipient points to the roster without delivering to a guessed name",
+       ctx do
+    assert {:ok, %{structured_content: %{"member" => "member1"}}} =
+             Tool.run(ctx.tool, spawn_args("specialist", "low"), ctx.context)
+
+    assert {:ok, _} = Team.command(ctx.parent, %{"action" => "wait"})
+    attrs = %{"action" => "message", "text" => "Check this", "to" => "specialist"}
+    assert {:error, hint} = Tool.run(ctx.tool, attrs, ctx.context)
+    assert hint =~ "unknown_member"
+    assert hint =~ "status"
+
+    assert {:ok, %{"messages" => [%{"from" => "member1", "kind" => "result"}]}} =
+             Team.snapshot(ctx.parent)
+
+    assert :ok = Team.stop(ctx.parent)
   end
 
   test "a direct message with a topic is rejected with a targeted correction", ctx do
