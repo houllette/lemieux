@@ -91,6 +91,11 @@ What you would expect from a coding agent is here too:
 - **Any model.** Anthropic, OpenAI, Google Gemini, any other ReqLLM provider,
   or a local Ollama model that can call tools; `/model` and `/provider`
   switch at any time.
+- **[Lemieux Teams](docs/teams.md).** Start with one agent and read-only
+  scouts. For a larger job, open **F6** or type `/team`. Choose the lead
+  and teammate models, describe the goal and review the lead's plan.
+  Once you approve, the lead manages the specialists, their messages
+  and any isolated patches. Use `/team` again to check in or redirect work.
 - **Cited memory.** After a long task is summarized, `lmx` can recover a
   relevant decision. Type `/agent-memory why` to see its source.
   [Enable project memory](docs/agent-memory.md#remember-work-across-sessions)
@@ -320,7 +325,7 @@ use, or nothing for a local model. The status line shows tokens and, when the
 model's price is known, cost. `--max-cost-usd 2` stops a session before a
 request that could take it past $2 (and outright when the price is unknown),
 and `--max-requests 20` caps its requests. To share one allowance with the
-repository scout and other delegated work, use `--max-total-cost-usd 2` or
+repository scout and team members, use `--max-total-cost-usd 2` or
 `--max-total-requests 20`. See [session limits](docs/cli.md#session-limits).
 
 ### Why "Lemieux"?

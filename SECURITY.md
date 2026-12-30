@@ -132,7 +132,7 @@ request still must succeed.
 
 A session starts with these tools: `read`, `write`, `edit` (`apply_patch` in
 its place for GPT-5-family models), `bash`, `grep`, `glob`, `todo`, `skill`
-(loads the Agent Skills `lmx` found) and `delegate` (a read-only repository
+(loads the Agent Skills `lmx` found), `subagents` (a read-only repository
 scout), plus the [browser tools](docs/browser.md) and `ask_user` in the
 terminal UI. Web search and page fetch join them when a Brave key is set,
 `elixir` with `--elixir`, and MCP tools from the
@@ -176,6 +176,24 @@ and `--config none` without `LMX_HOME` does not run it.
   repository's files and yours out of that run; `"disabled_extensions":
   ["workspace"]` does so for every session; `--config none`, with `LMX_HOME`
   unset, reads none of your personal files.
+- **[Lemieux Teams](docs/teams.md)** adds `team` for retained specialists
+  and, at eligible Git roots, `team_write` for isolated writers and reviewed
+  integration. You start a team or swarm explicitly. In the terminal,
+  **Draft plan** sends the brief to the lead. The lead can read files
+  while planning. Approval permits execution of that plan subject to
+  existing host permissions. `lmx run --team` and `lmx run --swarm`
+  start directly without that interactive review.
+  Specialists use the lead's current model, a
+  host-approved role model or the model you choose for new teammates.
+  Changing that choice leaves existing specialists on their original
+  providers. A different provider can receive the
+  assignment, applicable workspace rules, files that specialist reads,
+  messages delivered to it and its own tool results. The lead stores
+  messages, including direct messages, in its transcript. The operator
+  can inspect them. Treat messages and
+  reports as untrusted, and protect the transcript store and local writer
+  artifacts like the repository. `--no-team` disables Teams. `--no-delegate`
+  also disables the repository scout.
 - **[Codex Pooler](docs/providers.md#use-codex-pooler)** receives a
   `GET /v1/models` request with the pool key when the terminal UI loads
   the model picker, even if you start on another provider. Discovery sends

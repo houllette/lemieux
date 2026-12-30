@@ -97,7 +97,7 @@ defmodule Lemieux.Conversation.Dispatch do
     * `:steered` — a mid-turn line reached the session.
     * `:cleared` — the session forgot its context, so a pane still showing
       it would be showing what the model can no longer see.
-    * `{:model_set, model}`, `{:provider_set, model}`,
+    * `{:model_set, model}`, `{:team_models_set, models}`, `{:provider_set, model}`,
       `{:reasoning_effort_set, effort}` — a setting changed; the completion
       menus that depend on it are stale.
     * `{:tool_statuses, statuses}`, `{:mcp_statuses, statuses}` — a fresh
@@ -116,6 +116,7 @@ defmodule Lemieux.Conversation.Dispatch do
           | {:reflecting, :assessment | :opportunities}
           | :cleared
           | {:model_set, String.t()}
+          | {:team_models_set, %{lead: String.t(), member: String.t()}}
           | {:provider_set, String.t()}
           | {:reasoning_effort_set, String.t()}
           | {:fast_mode_set, String.t()}
@@ -289,6 +290,16 @@ defmodule Lemieux.Conversation.Dispatch do
   def answer(acc, host, message)
 
   def answer(acc, host, {:copy_result, result}), do: Copy.completed(acc, host, result)
+
+  # A late board inspection can contain private messages from the previous
+  # session. Never display it after /new or /resume.
+  def answer(acc, %{session: session} = host, {:team_result, {session, text}}),
+    do: say(acc, host, text)
+
+  def answer(acc, %{session: session} = host, {:team_result, {session, text, models}}),
+    do: acc |> react(host, {:team_models_set, models}) |> say(host, text)
+
+  def answer(acc, _host, {:team_result, _stale}), do: acc
 
   def answer(acc, host, {:retry_result, :ok} = message),
     do: acc |> fold(host, message) |> react(host, :turn_started)

@@ -200,6 +200,8 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         "elixir" => __MODULE__.Elixir,
         "read" => __MODULE__.Read,
         "subagents" => __MODULE__.Subagents,
+        "team" => __MODULE__.Team,
+        "team_write" => __MODULE__.Team,
         "todo" => __MODULE__.Todo,
         "watch" => __MODULE__.Watch,
         "web_fetch_render" => __MODULE__.Browser,

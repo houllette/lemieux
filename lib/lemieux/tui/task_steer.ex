@@ -1,6 +1,6 @@
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.TaskSteer do
-    @moduledoc "Native steering of the selected delegate; the main composer and its draft remain intact."
+    @moduledoc "Guidance to a delegate or team member while preserving the main draft."
     alias ExRatatui.Event.{Key, Mouse, Paste}
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.{Paragraph, Textarea}
@@ -10,7 +10,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec open(state :: TUI.t(), row :: map()) :: TUI.t()
     def open(state, row) do
-      form = %{kind: :steer, id: row.id, name: row.name, input: ExRatatui.textarea_new()}
+      form = %{
+        kind: :steer,
+        id: row.id,
+        name: row.name,
+        team?: row[:agent_type] == :team,
+        input: ExRatatui.textarea_new()
+      }
 
       state
       |> put_in([Access.key!(:modal), :form], form)
@@ -63,13 +69,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
       g = geometry(panes)
       form = state.modal.form
 
-      Takeover.frame(g.area, " Steer #{form.name} ") ++
+      {verb, hint} =
+        if form.team?,
+          do: {"Message", "Delivered to this member's inbox · an idle member may start a turn"},
+          else:
+            {"Steer",
+             "Applied at the next model request · existing permissions and budget still apply"}
+
+      Takeover.frame(g.area, " #{verb} #{form.name} ") ++
         [
-          {%Paragraph{
-             text:
-               state.modal.notice ||
-                 "Applied at the next model request · existing permissions and budget still apply"
-           }, g.label},
+          {%Paragraph{text: state.modal.notice || hint}, g.label},
           {%Textarea{state: form.input, wrap_mode: :word_or_glyph}, g.input},
           {%Paragraph{text: "[Ctrl-Enter Send]"}, g.send},
           {%Paragraph{text: "[Esc Back]"}, g.back}

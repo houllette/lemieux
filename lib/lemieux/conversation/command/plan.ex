@@ -8,6 +8,7 @@ defmodule Lemieux.Conversation.Command.Plan do
   """
   @behaviour Lemieux.Conversation.Command
 
+  alias Lemieux.CLI.TeamPlan
   alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Environment
@@ -38,27 +39,36 @@ defmodule Lemieux.Conversation.Command.Plan do
   end
 
   defp action(session, _cwd, "") do
-    with {:ok, workflow} <- Workflow.read(session), {:ok, plan} <- Planning.read(session) do
-      {:said, "plan: #{workflow.value["phase"]}\n" <> Planning.summary(plan)}
-    else
+    case TeamPlan.review(session) do
+      {:ok, %{summary: ""}} -> waiting_for_draft()
+      {:ok, _} -> {:team_review, session, :open}
+      :none -> inspect_plan(session)
       error -> failed(error)
     end
   end
 
+  # A command can be queued before the lead saves a draft or supplied as
+  # a startup prompt on resume. Only the screen showing the actual draft
+  # can bind approval to the revision the person has seen.
   defp action(session, _cwd, "approve") do
-    with {:ok, _workflow} <- Workflow.approve(session), {:ok, plan} <- Planning.read(session) do
-      {:send_prompt,
-       "Execute this human-approved plan under the current host permissions:\n" <>
-         Planning.summary(plan), "approved plan revision #{plan.revision}"}
-    else
+    case TeamPlan.review(session) do
+      {:ok, %{summary: ""}} -> waiting_for_draft()
+      {:ok, _} -> {:team_review, session, :open}
+      :none -> approve(session)
       error -> failed(error)
     end
   end
 
   defp action(session, _cwd, "end") do
     case Workflow.enter(session, "idle") do
-      {:ok, _document} -> {:said, "planning ended; no plan was approved"}
-      error -> failed(error)
+      {:ok, %{value: %{"required_plan" => _}}} ->
+        {:said, "Planning ended. Use /plan edit with your instructions to draft a new team plan."}
+
+      {:ok, _document} ->
+        {:said, "planning ended; no plan was approved"}
+
+      error ->
+        failed(error)
     end
   end
 
@@ -79,9 +89,44 @@ defmodule Lemieux.Conversation.Command.Plan do
     end
   end
 
-  defp action(session, cwd, "edit " <> topic), do: action(session, cwd, topic)
+  # Wizard feedback is data. Recursively dispatching "edit approve" would
+  # approve the previous draft instead of asking the lead to revise it.
+  defp action(session, cwd, "edit " <> topic),
+    do: propose(session, topic, fn -> action(session, cwd, topic) end)
 
-  defp action(session, _cwd, topic) do
+  defp action(session, _cwd, topic), do: propose(session, topic, fn -> draft(session, topic) end)
+
+  defp propose(session, topic, ordinary) do
+    case TeamPlan.revise(session, topic) do
+      {:ok, prompt} -> {:team_review, session, {:revision_prompt, prompt}}
+      {:error, :not_team_plan} -> ordinary.()
+      error -> failed(error)
+    end
+  end
+
+  defp waiting_for_draft do
+    {:said, "No new team draft to approve. Use /plan edit with instructions for the lead."}
+  end
+
+  defp inspect_plan(session) do
+    with {:ok, workflow} <- Workflow.read(session), {:ok, plan} <- Planning.read(session) do
+      {:said, "plan: #{workflow.value["phase"]}\n" <> Planning.summary(plan)}
+    else
+      error -> failed(error)
+    end
+  end
+
+  defp approve(session) do
+    with {:ok, _workflow} <- Workflow.approve(session), {:ok, plan} <- Planning.read(session) do
+      {:send_prompt,
+       "Execute this human-approved plan under the current host permissions:\n" <>
+         Planning.summary(plan), "approved plan revision #{plan.revision}"}
+    else
+      error -> failed(error)
+    end
+  end
+
+  defp draft(session, topic) do
     case Workflow.enter(session, "planning", %{"topic" => topic}) do
       {:ok, _document} ->
         {:send_prompt,

@@ -294,7 +294,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       if question in held do
         rest = List.delete(held, question)
-        if rest == [] and state.history.queued != [], do: send(self(), :continue_queued)
+
+        if rest == [], do: continue_startup(state)
+
         put_held(state, rest)
       else
         state
@@ -307,6 +309,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp held_for(history), do: Map.get(history, :held_for, [])
     defp put_held(state, held), do: %{state | history: Map.put(state.history, :held_for, held)}
+
+    defp continue_startup(state) do
+      cond do
+        state.history.queued != [] or not is_nil(state.resume[:team_request]) ->
+          send(self(), :continue_queued)
+
+        match?(%{spec: _}, state.session_view.team_review) ->
+          send(self(), {:team_review, state.session, :restore})
+
+        true ->
+          :ok
+      end
+    end
 
     @doc false
     @spec select_queued(ExRatatui.Event.Key.t(), TUI.t()) :: reply()

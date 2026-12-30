@@ -73,8 +73,38 @@ defmodule Lemieux.Session.Recovery do
     end
   end
 
+  # An external owner can be the only work keeping a session busy. In
+  # that case there is no lead turn whose completion can drain the queue.
+  # Cancellation already removed the registration and discarded its queue.
+  @doc "Releases the matching owner and resumes queued work only on a transition to idle."
+  @spec release_work_owner(
+          state :: State.t(),
+          id :: String.t(),
+          owner :: pid(),
+          follow_ups :: :drain | :defer
+        ) :: State.t()
+  def release_work_owner(state, id, owner, follow_ups) do
+    if state.subagent_groups[id] == owner do
+      released = %{state | subagent_groups: Map.delete(state.subagent_groups, id)}
+
+      release_queue(released, follow_ups)
+    else
+      state
+    end
+  end
+
+  # The host can detach while the lead is itself waiting on a stop
+  # hook. Releasing the last owner lets that turn finish. Defer its
+  # usual drain too, leaving input visible to the host until shutdown.
+  defp release_queue(state, :defer),
+    do: %{state | defer_follow_ups?: state.reversed_follow_ups != [] and Core.busy?(state)}
+
+  defp release_queue(state, :drain),
+    do: if(Core.busy?(state), do: state, else: maybe_follow_up(state))
+
   @doc "Starts the next queued follow-up when one is available."
   @spec maybe_follow_up(state :: State.t()) :: State.t()
+  def maybe_follow_up(%{defer_follow_ups?: true} = state), do: %{state | defer_follow_ups?: false}
   def maybe_follow_up(%{reversed_follow_ups: []} = state), do: state
 
   def maybe_follow_up(state) do

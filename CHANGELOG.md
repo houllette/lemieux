@@ -13,6 +13,18 @@ API.
   standard OpenAI tariff are available, a labeled API-equivalent estimate.
   Offer faster service tiers when the pool advertises them, and don’t offer
   persistent reasoning on its public Responses endpoint.
+- Add [Lemieux Teams](docs/teams.md). Both `lmx` and `lmx run` still
+  start an ordinary session with read-only scouts. Open **F6**, type
+  `/team` or start with `--team` or `--swarm`. The terminal wizard
+  collects the goal and model choices, then asks you to review the
+  lead's plan before execution. The lead manages retained specialists,
+  direct messages, topics, claimable work and isolated Git patches.
+  `lmx run --team` and `lmx run --swarm` run without a wizard.
+  `--team-model` sets a preference. `--no-team` withholds Teams and
+  `--no-delegate` also withholds the read-only scout.
+- Keep `lmx run`'s direct `usage` field and report `delegated_usage` and
+  `total_usage` when a prompt records delegated work. A previously shared
+  allowance keeps counting on resume under the current host's limits.
 - Honor `session_summary` and `a2ui` in `disabled_extensions` so you can
   skip automatic session gists or leave out the diagram preview tool.
 - Keep personal settings indented when lmx saves a change. Unknown fields

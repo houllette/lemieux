@@ -19,6 +19,7 @@ defmodule Lemieux.JobBudget do
 
   use GenServer, restart: :temporary
 
+  alias Lemieux.Context
   alias Lemieux.Execution
   alias Lemieux.Provider
   alias Lemieux.Request
@@ -47,19 +48,92 @@ defmodule Lemieux.JobBudget do
   def namespace, do: @namespace
 
   @doc false
+  @spec checkpointed?(reversed_entries :: [Lemieux.Entry.t()]) :: boolean()
+  def checkpointed?(reversed_entries), do: match?({:ok, _}, latest_checkpoint(reversed_entries))
+
+  # A copied checkpoint belongs to the source root. When a fork first opts
+  # in, rebuild from its transcript including any work after the fork.
+  defp latest_checkpoint(reversed_entries) do
+    case Enum.find(reversed_entries, &(&1.type == :fork or checkpoint?(&1))) do
+      %{type: :extension_state} = entry -> read_checkpoint(entry)
+      %{type: :fork} -> :fork
+      _ -> :missing
+    end
+  end
+
+  defp checkpoint?(entry),
+    do: entry.type == :extension_state and entry.payload["namespace"] == @namespace
+
+  defp read_checkpoint(entry) do
+    with {:ok, %{value: value}} <- Document.read([entry], @namespace),
+         %{"requests" => requests, "spent_usd" => spent} <- value,
+         true <- is_nil(requests) or count?(requests),
+         true <- is_nil(spent) or amount?(spent),
+         true <- amount?(value["reserved_usd"]),
+         true <- count?(value["active"]) and count?(value["unmeasured"]) do
+      {:ok, value}
+    else
+      _ -> :invalid
+    end
+  end
+
+  defp count?(value), do: is_integer(value) and value >= 0
+  defp amount?(value), do: is_number(value) and value >= 0
+
+  defp recorded_value(entries) do
+    reversed = Enum.reverse(entries)
+
+    case latest_checkpoint(reversed) do
+      {:ok, value} -> value
+      :missing -> uncheckpointed(entries)
+      :invalid -> unknown()
+      :fork -> fork_value(entries, Enum.find(reversed, &checkpoint?/1))
+    end
+  end
+
+  # The source's last checkpoint already includes its children. Count it
+  # exactly once, then add only work since the first subsequent fork. The
+  # new ledger always belongs to this root and uses this host's limits.
+  defp fork_value(entries, nil), do: uncheckpointed(entries)
+
+  defp fork_value(entries, previous) do
+    case read_checkpoint(previous) do
+      {:ok, value} ->
+        later = Enum.drop_while(entries, &(&1.seq <= previous.seq or &1.type != :fork))
+        charges = uncheckpointed(later)
+        spent = add(micros(value["spent_usd"]), micros(charges["spent_usd"]))
+        requests = add(value["requests"], charges["requests"])
+        %{value | "spent_usd" => dollars(spent), "requests" => requests}
+
+      :invalid ->
+        unknown()
+    end
+  end
+
+  defp uncheckpointed(entries) do
+    if Enum.any?(entries, &(&1.type in [:subagent_spawn, :subagent_result])) or
+         Context.delegated_usages(entries) != [] do
+      unknown()
+    else
+      %{
+        "spent_usd" => Accounting.measured_spend(entries),
+        "requests" => Enum.count(entries, &(&1.type == :request))
+      }
+    end
+  end
+
+  defp unknown, do: %{"requests" => nil, "spent_usd" => nil}
+
+  @doc false
   @spec mount(runtime :: atom(), entries :: [Lemieux.Entry.t()], limits :: keyword()) :: pid()
   def mount(runtime, entries, limits) do
-    {:ok, %{value: value}} = Document.read(Enum.reverse(entries), @namespace)
-    recorded = value || %{}
-    delegated? = Enum.any?(entries, &(&1.type in [:subagent_spawn, :subagent_result]))
-    known = if delegated?, do: nil, else: Accounting.measured_spend(entries)
-    requests = if delegated?, do: nil, else: Enum.count(entries, &(&1.type == :request))
+    recorded = recorded_value(entries)
     interrupted? = (recorded["active"] || 0) > 0
 
     spent =
       if interrupted? or recorded["reserved_usd"] not in [nil, 0, 0.0],
         do: nil,
-        else: Map.get(recorded, "spent_usd", known)
+        else: recorded["spent_usd"]
 
     opts =
       Keyword.merge(limits,
@@ -68,7 +142,7 @@ defmodule Lemieux.JobBudget do
         # reservations. Settled unknown charges must retain their debt count too.
         recorded: Map.take(recorded, ["unmeasured"]),
         spent_usd: spent,
-        requests: if(interrupted?, do: nil, else: Map.get(recorded, "requests", requests))
+        requests: if(interrupted?, do: nil, else: recorded["requests"])
       )
 
     {:ok, pid} =

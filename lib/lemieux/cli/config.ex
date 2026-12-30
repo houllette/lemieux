@@ -132,7 +132,7 @@ defmodule Lemieux.CLI.Config do
              systemone_provider systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
              extension_options scout_model scout_light_model verify continuation input_modalities autocomplete notifications program_status_title rex_tab_name
-             skills capture watches learning agent_memory memory_search)
+             skills capture watches teams learning agent_memory memory_search)
   # A misspelling of one of these is refused rather than ignored: ignoring it
   # could send a request somewhere other than where the file meant, or
   # without the credential it meant to supply.

@@ -225,9 +225,10 @@ defmodule Lemieux.ConfigurationTest do
 
     # `lmx` supplies delegation unless told not to, which the library does not:
     # `Tools.default/0` is still the four. See `Lemieux.CLI.Options`.
-    test "delegation is configured without being asked for", context do
+    test "a Git checkout grants the repository scout by default and leaves Teams inactive",
+         context do
       assert Enum.map(configured(context, []), &Lemieux.Tool.name/1) ==
-               @lmx_tools ++ ["subagents"]
+               @lmx_tools ++ ~w(subagents)
     end
 
     test "--no-delegate leaves lmx's catalog without the scout", context do
@@ -312,7 +313,8 @@ defmodule Lemieux.ConfigurationTest do
     test "--delegate immediately exposes one bounded repository scout", context do
       offered = configured(context, ["--delegate"])
 
-      assert Enum.map(offered, &Lemieux.Tool.name/1) == @lmx_tools ++ ["subagents"]
+      assert Enum.map(offered, &Lemieux.Tool.name/1) ==
+               @lmx_tools ++ ~w(subagents)
 
       delegate = List.last(offered)
       assert Map.keys(delegate.definitions) == ["repository-scout"]

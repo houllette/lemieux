@@ -29,6 +29,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.TeamLaunch
     alias Lemieux.TUI.ToolsPanel
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Turn
@@ -229,6 +230,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:resume_list, :all}), do: ResumePicker.open(state, :all)
 
     defp perform(state, :new), do: Lifecycle.new_session(state)
+
+    defp perform(%{resume: %{team_setup: %{}}} = state, {:team, action, arg} = effect)
+         when action in [:status, :mode] do
+      if TeamLaunch.ordinary?(state),
+        do: TeamLaunch.open(state, arg || state.resume.team_setup.mode, ""),
+        else: Dispatch.perform(state, host(state), effect)
+    end
+
     defp perform(state, {:resume, id}), do: Lifecycle.resume_session(state, id)
     defp perform(state, :quit), do: Lifecycle.stopping(state)
     defp perform(state, :unsteer), do: Submission.unsteer(state)
@@ -361,6 +370,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Choices.selected(selected)
       |> Choices.open_effort_completions()
     end
+
+    defp react(state, {:team_models_set, models}),
+      do: put_in(state.session_view.team_models, models)
 
     defp react(state, {:provider_set, selected}),
       do: state |> Choices.selected(selected) |> Choices.open_model_completions()

@@ -15,6 +15,15 @@ defmodule Lemieux.TutorialTest do
              "Chat added zero bytes. The export received its approved setting.\n"
   end
 
+  test "the offline team claims an assignment and follows up in the same session" do
+    assert capture_io(fn -> Code.eval_file("examples/teams.exs") end) == """
+           QA claimed the boundary task.
+           Docs received the follow-up in its original session.
+           QA received the evidence on its subscribed topic.
+           500 ms passes. 501 ms fails.
+           """
+  end
+
   @tag :capture_log
   test "the episode example verifies real dispatches and stops the host and its providers" do
     {:links, before} = Process.info(self(), :links)

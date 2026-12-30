@@ -735,8 +735,16 @@ defmodule Lemieux.TUI.TestSupport do
         GenServer.reply(from, :allow)
         fake_session_loop(state)
 
-      # What `/elixir` reads before swapping the catalog, so that toggling the
-      # mode off can put back a `delegate` the host never handed in.
+      {:"$gen_call", from, :tool_equipment} ->
+        GenServer.reply(from, %{tools: Map.get(state, :tools, [])})
+        fake_session_loop(state)
+
+      {:"$gen_call", from, {:refresh_tools, _, %{tools: tools, retain: _}}} ->
+        names = Enum.map(tools, &Lemieux.Tool.name/1)
+        send(state.owner, {:set_tools, names})
+        GenServer.reply(from, {:ok, names})
+        fake_session_loop(Map.put(state, :tools, tools))
+
       {:"$gen_call", from, :tools} ->
         GenServer.reply(from, Map.get(state, :tools, []))
         fake_session_loop(state)

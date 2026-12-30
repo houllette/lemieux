@@ -37,10 +37,12 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.RexTab
   alias Lemieux.CLI.Routes
   alias Lemieux.CLI.Runtime
+  alias Lemieux.CLI.Runtime.Recipe
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.Startup.Checks
   alias Lemieux.CLI.Startup.Display
   alias Lemieux.CLI.State
+  alias Lemieux.CLI.Teams
   alias Lemieux.CLI.UpdateCheck
   alias Lemieux.Conversation
   alias Lemieux.Extensions.Workspace.Discovery
@@ -351,7 +353,9 @@ defmodule Lemieux.CLI.TUI do
   message while the session starts, and sends it once the session is up and
   its opening questions — provider setup, the repository's MCP servers —
   are answered (`Lemieux.TUI.History.hold/2`). With `--resume` or `-c` that
-  makes it the resumed session's next message.
+  makes it the resumed session's next message. For an interactive team launch
+  it is instead the editable goal. Putting it on the ordinary queue, even
+  briefly, could send the goal to the startup model before a lead was chosen.
 
   The opening harness is empty but for the palette the person chose:
   `:theme` and `:themes` from `opts`, else `"theme"` and `"themes"` from the
@@ -378,10 +382,13 @@ defmodule Lemieux.CLI.TUI do
   @spec opening_app(options :: Options.t(), opts :: keyword(), runtime :: keyword()) ::
           keyword()
   def opening_app(%Options{} = options, opts, runtime) when is_list(opts) and is_list(runtime) do
+    request = team_request(options)
+
     options
     |> app_options(opts, Keyword.put(runtime, :harness, opening_harness(options, opts)))
     |> Keyword.merge(host_fields(options, opts))
-    |> Keyword.put(:prompt, options.given[:prompt])
+    |> Keyword.put(:team_request, request)
+    |> Keyword.put(:prompt, unless(request, do: options.given[:prompt]))
   end
 
   defp opening_harness(options, opts) do
@@ -653,6 +660,8 @@ defmodule Lemieux.CLI.TUI do
 
   defp prepare_resolved(options, opts, app, tasks, store) do
     list_sessions = fn -> SessionIndex.recent(store) end
+    request = team_request(options)
+    options = Teams.ordinary_options(options)
 
     options =
       step(opts, :model, "Resolve startup model", fn ->
@@ -707,6 +716,8 @@ defmodule Lemieux.CLI.TUI do
             list_resume_sessions: fn -> SessionIndex.recent(store, limit: :infinity) end,
             resume_session: resume_session(options, opts, prepared),
             new_session: new_session(options, opts, prepared),
+            team_setup: team_setup(options, opts, prepared),
+            team_request: request,
             browser_controls: browser_controls(options, opts, prepared, standard_tools),
             standard_tools: standard_tools,
             first_run: first_run,
@@ -766,7 +777,8 @@ defmodule Lemieux.CLI.TUI do
     BrowserControls.new(options, opts, standard_tools, fn selected ->
       %{
         new: new_session(selected, opts, prepared),
-        start: resume_session(selected, opts, prepared)
+        start: resume_session(selected, opts, prepared),
+        team_setup: team_setup(selected, opts, prepared)
       }
     end)
   end
@@ -781,6 +793,26 @@ defmodule Lemieux.CLI.TUI do
       options = %{options | resume: nil}
       result = options |> Runtime.start_session(new_opts) |> started()
       watch_config(result, subscriber, options, new_opts)
+    end
+  end
+
+  defp team_request(options) do
+    if mode = Teams.requested_mode(options), do: {mode, options.given[:prompt] || ""}
+  end
+
+  defp team_setup(options, opts, prepared) do
+    if defaults = Recipe.team_setup(options, opts) do
+      start = fn subscriber, spec ->
+        selected =
+          options
+          |> chosen(spec.lead)
+          |> Teams.launch_options(spec.mode)
+          |> Map.update!(:given, &Keyword.put(&1, :team_model, spec.member))
+
+        new_session(selected, opts, prepared).(subscriber)
+      end
+
+      Map.put(defaults, :start, start)
     end
   end
 

@@ -7,12 +7,13 @@ defmodule Lemieux.Extensions.Checkpoints do
   `Lemieux.Tool.Override` whose `before` saves each target file through
   `Lemieux.Checkpoint.capture/4` and whose `after` records what the tool left,
   and adds a `user_prompt` hook that starts a new turn. With `git: true` it
-  also wraps `bash` and the `elixir` evaluator: a git snapshot of the working
-  directory immediately before each call and immediately after it, so what a
-  command changed can be undone too (see `Lemieux.Checkpoint.Git`). A call
-  that is cancelled or times out is killed before its own after-snapshot can
-  run, so the wrapper asks `Lemieux.Checkpoint.snapshot/4` to watch the tool
-  task and take it when the task exits.
+  also records `bash`, the `elixir` evaluator and Teams integrations. A git
+  snapshot immediately before and after each operation lets undo restore
+  its changes (see `Lemieux.Checkpoint.Git`). The lead's turn records
+  integration only. Preparing and reviewing a writer happen in isolation.
+  Cancellation or a timeout kills the call before it can take its own
+  after-snapshot, so the wrapper asks `Lemieux.Checkpoint.snapshot/4` to
+  watch the tool task and take it when the task exits.
 
   ## What it records as unrecorded
 
@@ -85,8 +86,8 @@ defmodule Lemieux.Extensions.Checkpoints do
 
     * `:dir` (required) — where checkpoints are kept; `lmx` uses
       `~/.lmx/checkpoints`.
-    * `:git` — also snapshot around `bash` and `elixir`, and note what
-      commands it cannot record. Defaults to `false`.
+    * `:git` — also snapshot around `bash`, `elixir` and Teams integrations,
+      and note what commands it cannot record. Defaults to `false`.
     * `:max_file_bytes` — the largest file whose contents are saved.
       Defaults to 10 MB.
     * `:tools` — the file tools to wrap. Defaults to `write`, `edit` and
@@ -131,6 +132,24 @@ defmodule Lemieux.Extensions.Checkpoints do
   def describe(state) do
     %{"dir" => state.dir, "git" => state.git, "tools" => state.tools}
   end
+
+  @doc """
+  Removes one observation layer for hosts checking a tool's execution policy.
+
+  The caller must still check the returned tool. A checkpoint can wrap a
+  restricted tool, and a digest by itself cannot identify our callbacks.
+  """
+  @spec unwrap(tool :: Tool.t()) :: Tool.t()
+  def unwrap(%Override{digest: @digest, name: nil, schema: nil, description: nil} = wrapper) do
+    if observer?(wrapper.before) and observer?(wrapper.after), do: wrapper.tool, else: wrapper
+  end
+
+  def unwrap(tool), do: tool
+
+  defp observer?(fun) when is_function(fun),
+    do: :erlang.fun_info(fun, :module) == {:module, __MODULE__}
+
+  defp observer?(_), do: false
 
   defp dir(dir) when is_binary(dir) and dir != "", do: {:ok, Path.expand(dir)}
   defp dir(_dir), do: {:error, "Lemieux.Extensions.Checkpoints needs :dir, a directory path"}
@@ -182,7 +201,7 @@ defmodule Lemieux.Extensions.Checkpoints do
 
   defp decorate(tools, state) do
     present = MapSet.new(tools, &Tool.name/1)
-    wanted = if state.git, do: @command_tools ++ state.tools, else: state.tools
+    wanted = if state.git, do: ["team_write" | @command_tools] ++ state.tools, else: state.tools
 
     wrappers =
       for name <- wanted, MapSet.member?(present, name), into: %{} do
@@ -191,6 +210,19 @@ defmodule Lemieux.Extensions.Checkpoints do
 
     Tool.decorate(tools, wrappers)
   end
+
+  # Only the integration action changes this checkout. Leave the live
+  # capability visible to callers that check which role the host granted.
+  defp wrap(%Override{tool: tool} = override, "team_write", %{git: true} = state),
+    do: %{override | tool: wrap(tool, "team_write", state)}
+
+  defp wrap(%{__struct__: Lemieux.Extensions.Team.Tool, role: :writer} = tool, "team_write", %{
+         git: true,
+         dir: dir
+       }),
+       do: %{tool | checkpoints: dir}
+
+  defp wrap(tool, "team_write", %{git: true}), do: tool
 
   defp wrap(tool, name, state) when name in @command_tools do
     Override.new!(tool,

@@ -42,7 +42,6 @@ defmodule Lemieux.CLI.Learning.Loop do
   alias Lemieux.RepositoryContext.Worker
   alias Lemieux.Session
   alias Lemieux.Tool
-  alias Lemieux.Transcript
 
   @impl Lemieux.Extension
   def init(opts) do
@@ -296,7 +295,7 @@ defmodule Lemieux.CLI.Learning.Loop do
          {:ok, control} <- Journal.control(root),
          true <- control["enabled"],
          :ok <- capacity(root),
-         %Entry{} = prompt <- Enum.find(Enum.reverse(request.entries), &user?/1),
+         %Entry{} = prompt <- Capture.prompt(request.entries, context),
          binding = binding(request, context, state.permission_spec),
          :ok <-
            Journal.write(root, binding_file(context), %{
@@ -768,5 +767,4 @@ defmodule Lemieux.CLI.Learning.Loop do
   defp binding_file(context), do: "binding-" <> Contract.sha256(context.session_id) <> ".json"
   defp root(home, cwd), do: Path.join([home, "learning", Contract.digest(Storage.scope(cwd))])
   defp store(root, cwd), do: LessonFiles.new(Path.join(root, "lessons"), Storage.scope(cwd))
-  defp user?(entry), do: entry.type == :user and not Transcript.stop_hook?(entry)
 end

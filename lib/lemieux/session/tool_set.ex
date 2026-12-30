@@ -7,6 +7,7 @@ defmodule Lemieux.Session.ToolSet do
   alias Lemieux.Tool
 
   # A full profile switch resets local toggles and discards the old recipe.
+  # A temporary change may retain named toggles across both directions.
   # Editing one extension instead starts from the equipped tools, preserves
   # unrelated choices and supplies updated, inert assembly notes. The host
   # builds the replacement outside the session. Only an idle session with
@@ -21,6 +22,19 @@ defmodule Lemieux.Session.ToolSet do
   def commit(session, previous, change),
     do: GenServer.call(session, {:refresh_tools, previous, change}, :infinity)
 
+  @doc """
+  Prepares the inverse of a temporary profile change for a live host.
+  The restricted profile drops its recipe. Only an exact reversal can
+  restore it, using the same catalog check as any other equipment change.
+  """
+  @spec profile_return(previous :: map(), change :: map()) :: {map(), map()}
+  def profile_return(previous, change) do
+    {assembly, context} = Map.pop(previous.context, "assembly")
+    expected = %{previous | tools: change.tools, context: context}
+    restore = %{tools: previous.tools, retain: change.retain, assembly: assembly}
+    {expected, restore}
+  end
+
   @doc false
   @spec snapshot(state :: State.t()) :: map()
   def snapshot(state) do
@@ -34,7 +48,7 @@ defmodule Lemieux.Session.ToolSet do
 
   @doc false
   @spec replace(state :: State.t(), tools :: [Tool.t()]) :: tuple()
-  def replace(state, tools), do: install(state, tools, :replace)
+  def replace(state, tools), do: install(state, tools, %{retain: []})
 
   @doc false
   @spec refresh(state :: State.t(), previous :: map(), change :: map()) :: tuple()
@@ -44,9 +58,10 @@ defmodule Lemieux.Session.ToolSet do
       else: {:reply, {:error, :stale_catalog}, state}
   end
 
-  defp disabled_tools(state, tools, :replace) do
+  defp disabled_tools(state, tools, %{retain: retain}) do
     names = MapSet.new(state.local_tools ++ tools, &Tool.name/1)
-    MapSet.difference(state.disabled_tools, names)
+    reset = MapSet.difference(names, MapSet.new(retain))
+    MapSet.difference(state.disabled_tools, reset)
   end
 
   defp disabled_tools(state, _tools, _change), do: state.disabled_tools
@@ -90,7 +105,12 @@ defmodule Lemieux.Session.ToolSet do
     end
   end
 
-  defp equipment(state, :replace), do: {:ok, Core.forget_assembly(state)}
+  defp equipment(state, %{retain: _, assembly: assembly}) when is_map(assembly) do
+    context = Map.put(state.evidence.harness_context, "assembly", assembly)
+    {:ok, Core.put_evidence(state, :harness_context, context)}
+  end
+
+  defp equipment(state, %{retain: _}), do: {:ok, Core.forget_assembly(state)}
 
   defp equipment(state, change) do
     # Keep independent hooks, including ones reloaded while the host was

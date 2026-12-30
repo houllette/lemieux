@@ -5,6 +5,18 @@ defmodule Lemieux.TUI.SnippetsTest do
   alias ExRatatui.Text.Span
   alias Lemieux.TUI.{Blocks, RichText, Screen, Selection, Snippets, Theme, Transcript}
 
+  test "resume reserves You blocks and input history for authored text" do
+    text = "Plan this team effort."
+    generated = Lemieux.Entry.new(:user, %{"text" => text}, meta: %{"authored_ranges" => []})
+    typed = Lemieux.Entry.new(:user, %{"text" => text})
+    session = fake_session(snapshot("02PLANNER", [generated, typed]))
+
+    {:ok, state} = Lemieux.TUI.mount(test_mode: {90, 24}, start: fn -> {:ok, session} end)
+    assert state.history.entries == [text]
+    assert Enum.count(state.lines, &(&1 == {:you, text})) == 1
+    assert {:lmx, text} in state.lines
+  end
+
   test "a live and reopened prompt is one literal, word-wrapped block with clean copy" do
     alias Lemieux.TUI.{Renderer, TranscriptPresentation, Width}
     source = "hello **world**\n\n\t  中🙂 text  \n\na-long-unbroken-word"

@@ -40,6 +40,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp current(%{resume: %{startup_status: :failed}}, _fallback), do: :error
     defp current(%{resume: %{down: reason}}, _fallback) when not is_nil(reason), do: :error
 
+    defp current(%{modal: %{kind: :team_setup, launching: _}}, _fallback), do: :working
+    defp current(%{modal: %{kind: :team_review, stage: :saving}}, _fallback), do: :working
+    defp current(%{modal: %{kind: :team_setup}}, _fallback), do: {:blocked, :question}
+    defp current(%{modal: %{kind: :team_review}}, _fallback), do: {:blocked, :permission}
+
     defp current(%{conversation: %{approvals: [_ | _]}}, _fallback),
       do: {:blocked, :permission}
 

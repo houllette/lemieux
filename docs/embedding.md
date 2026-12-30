@@ -398,6 +398,11 @@ beside their parents, which is 16 concurrent streams: the number
 resizes a smaller pool by restarting `:req_llm` (with the start type it had),
 which drops idle connections and reads `.env` again unless loading is off.
 
+For [Lemieux Teams](teams.md#resume-and-embedding), size the pool for
+the leads and the active members across all teams. `max_active` is a
+per-team limit. Use the host's provider limiter for a shared constraint.
+Idle members retain their sessions without holding model streams.
+
 ### 3. Mount the runtime
 
 ```elixir

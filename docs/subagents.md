@@ -1,8 +1,10 @@
 # Delegated investigations
 
-For opt-in implementation sessions with separate workspaces and reviewed
-patch integration, see [Isolated parallel writers](writers.md). The scouts
-described here keep their read-only contract.
+New `lmx` and `lmx run` sessions include read-only scouts by default.
+For specialists that keep their sessions across assignments, exchange
+messages or work in isolated Git snapshots, see [Lemieux Teams](teams.md).
+For the host-managed batch API see [Isolated parallel writers](writers.md).
+The scouts described here keep their read-only contract.
 
 A **subagent** is a temporary session with a fresh context and a separate
 transcript. The parent chooses a question and decides what to do with the

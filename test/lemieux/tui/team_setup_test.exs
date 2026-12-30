@@ -1,0 +1,297 @@
+defmodule Lemieux.TUI.TeamSetupTest do
+  use ExUnit.Case, async: true
+
+  import Lemieux.TUI.TestSupport
+  import Lemieux.TUI.TestSupport.TaskResults, only: [loaded: 1]
+
+  alias ExRatatui.Event.{Mouse, Paste}
+  alias ExRatatui.Frame
+  alias Lemieux.CLI.TeamPlan
+  alias Lemieux.Conversation.Command.Team
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.Session
+  alias Lemieux.TUI
+  alias Lemieux.TUI.{Modal, Screen, TeamSetup}
+  alias LemieuxTest.SessionFixtures
+
+  @moduletag :tmp_dir
+  @other "local:expert:7b"
+  setup {SessionFixtures, :runtime}
+
+  setup ctx do
+    {session, provider} = SessionFixtures.start_session(ctx, [], cwd: ctx.tmp_dir)
+    owner = self()
+
+    setup = %{
+      mode: "orchestrated",
+      member: "auto",
+      start: fn _, spec ->
+        send(owner, {:start, spec})
+        {:error, :test_failure}
+      end
+    }
+
+    state =
+      tui(
+        session: session,
+        id: Session.id(session),
+        clock: fn -> 0 end,
+        commands: [Team],
+        cwd: ctx.tmp_dir,
+        models: ["test:model"],
+        discovered_models: [@other]
+      )
+
+    %{state: put_in(state.resume[:team_setup], setup), provider: provider}
+  end
+
+  test "F6 copies the full paste into the goal and cancellation preserves the compact draft",
+       ctx do
+    goal = String.duplicate("Trace the cold path. ", 60) <> "Include timings."
+    assert {:noreply, pasted} = TUI.handle_event(%Paste{content: goal}, ctx.state)
+    label = typed(pasted)
+    assert label =~ "Characters]"
+
+    wizard = pasted |> press("f6") |> loaded() |> press("g")
+    assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == goal
+    cancelled = press(wizard, "esc")
+    assert typed(cancelled) == label
+    assert TUI.Pastes.text(cancelled) == goal
+    assert Scripted.requests(ctx.provider) == []
+  end
+
+  test "F6 offers guided startup, copies a draft into its own editor and restores the cursor",
+       ctx do
+    state = ctx.state |> type("keep this") |> press("left")
+    panel = state |> press("f6") |> loaded()
+    frame = screen_at(panel, %Frame{width: 64, height: 20})
+    assert frame =~ "[g Start team]"
+    assert frame =~ "[u Start swarm]"
+    refute frame =~ "New teammates"
+    assert press(panel, "m").modal.form == nil
+    assert press(panel, "n").modal.form == nil
+
+    state = panel |> click("[u Start swarm]") |> type(" separate")
+    assert state.modal.kind == :team_setup
+    assert screen(state) =~ "keep this separate"
+    assert screen_at(state, %Frame{width: 38, height: 12}) =~ "Swarm"
+    state = state |> press("esc") |> type("!")
+    assert typed(state) == "keep thi!s"
+    assert press(panel, "g").modal.kind == :team_setup
+    assert Scripted.requests(ctx.provider) == []
+  end
+
+  test "collects a real goal and definition of done and lets the user edit before review", ctx do
+    state = ctx.state |> TeamSetup.open("swarm", "") |> press("enter")
+    assert screen(state) =~ "Enter a goal"
+    state = state |> type("Investigate") |> press("enter", ["shift"]) |> type("time-outs")
+    state = press(state, "tab")
+    assert screen(state) =~ "Leave blank"
+    state = state |> type("Regression test") |> press("enter")
+    assert screen(state) =~ "optional"
+    state = state |> press("back_tab") |> type(" passes") |> press("enter") |> press("enter")
+    assert screen(state) =~ "› Swarm"
+    state = state |> press("up") |> press("enter")
+    assert screen(state) =~ "› test:model"
+
+    state = state |> type("unknown") |> press("enter")
+    assert screen(state) =~ "No matching models"
+    state = Enum.reduce(1..7, state, fn _, state -> press(state, "backspace") end)
+    assert {:noreply, state} = TUI.handle_event(%Paste{content: @other}, state)
+    state = press(state, "enter")
+    assert screen(state) =~ "› auto"
+    state = state |> press("down") |> press("enter")
+    assert screen(state) =~ "Regression test passes"
+    assert screen(state) =~ "read-only plan"
+    assert screen(state) =~ "new session"
+    assert screen(state) =~ "Draft plan"
+    assert screen(state) =~ "Orchestrated"
+    assert screen(state) =~ @other
+    assert Scripted.requests(ctx.provider) == []
+    refute_received {:start, _}
+
+    state = press(state, "enter")
+    assert state.resume.busy?
+
+    assert {:noreply, resized} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 25, height: 10}, state)
+
+    assert resized.modal.launching == state.modal.launching
+    assert resized.terminal.width == 25
+    assert resized.terminal.height == 10
+    assert press(resized, "enter").modal.launching == state.modal.launching
+
+    assert_receive {:start,
+                    %{
+                      goal: "Investigate\ntime-outs",
+                      success: "Regression test passes",
+                      constraints: "",
+                      mode: "orchestrated",
+                      lead: @other,
+                      member: "lead"
+                    }}
+
+    assert_receive {:team_launch, _, {:error, :test_failure}} = error
+    assert {:noreply, retry} = TUI.handle_info(error, state)
+    refute retry.resume.busy?
+    assert screen(retry) =~ "Could not start"
+    assert screen(retry) =~ "Regression test passes"
+  end
+
+  test "mouse navigation, explicit catalog choices and edits in the review", ctx do
+    state = ctx.state |> TeamSetup.open("orchestrated", "fix CI") |> click("[Next]")
+    state = state |> type("CI passes") |> click("[Next]") |> type("offline") |> click("[Next]")
+    state = state |> click("Swarm") |> click("[Next]") |> click("[Next]")
+    state = state |> click(@other) |> click("[Review]")
+    assert screen(state) =~ @other
+    state = state |> click("Goal") |> type(" today")
+    assert screen(state) =~ "fix CI today"
+    assert click(state, "[Cancel]").modal == nil
+    assert Scripted.requests(ctx.provider) == []
+    refute_received {:start, _}
+  end
+
+  test "a narrow review names the handoff and only an explicit action requests a plan", ctx do
+    frame = %Frame{width: 38, height: 12}
+    state = ctx.state
+    state = put_in(state.resume.team_setup.member, "lead")
+    state = put_in(state.terminal, %{state.terminal | width: 38, height: 12})
+    state = TeamSetup.open(state, "swarm", "find the bug")
+    state = Enum.reduce(1..4, state, fn _, state -> press(state, "enter") end)
+    assert screen_at(state, frame) =~ "› test:model"
+    state = press(state, "enter")
+    assert screen_at(state, frame) =~ "› lead"
+    review = press(state, "enter")
+    cells = screen_at(review, frame)
+    assert cells =~ "Goal · find the bug"
+    assert cells =~ "Done · Lead proposes checks"
+    assert cells =~ "Mode · Swarm"
+    assert cells =~ "Members · lead"
+    assert cells =~ "read-only plan"
+    assert cells =~ "prior chat saved"
+    assert cells =~ "Review before members start"
+    assert cells =~ "[Draft plan]"
+
+    tiny = put_in(review.terminal.width, 24)
+    assert screen_at(tiny, %{frame | width: 24}) =~ "Enlarge window"
+    refute press(tiny, "enter").resume.busy?
+    assert {:noreply, ^review} = TUI.handle_event(%{key("enter") | kind: "repeat"}, review)
+    assert review |> press("down") |> press("enter") |> screen() =~ "find the bug"
+    refute_received {:start, _}
+
+    pending = click(review, "[Draft plan]")
+    assert pending.resume.busy?
+
+    assert_receive {:start,
+                    %{
+                      goal: "find the bug",
+                      success: "",
+                      constraints: "",
+                      member: "lead",
+                      mode: "swarm"
+                    }}
+
+    assert_receive {:team_launch, _, {:error, :test_failure}}
+    assert Scripted.requests(ctx.provider) == []
+  end
+
+  test "an oversized Unicode brief stays editable without being silently shortened", ctx do
+    state = TeamSetup.open(ctx.state, "orchestrated", "")
+    full = String.duplicate("é", div(TeamPlan.limit(:goal), 2))
+    assert {:noreply, state} = TUI.handle_event(%Paste{content: full <> "!"}, state)
+    state = press(state, "enter")
+    assert screen(state) =~ "Use at most #{TeamPlan.limit(:goal)} bytes."
+    assert screen(state) =~ full <> "!"
+    state = state |> press("backspace") |> press("enter")
+    assert screen(state) =~ "What will prove"
+    assert state.modal.answers.goal["text"] == full
+  end
+
+  test "a policy, session or catalog change before review cannot submit a different plan", ctx do
+    ready = ctx.state |> TeamSetup.open("swarm", "goal") |> press("enter") |> type("done")
+    ready = Enum.reduce(1..5, ready, fn _, state -> press(state, "enter") end)
+    assert screen(ready) =~ "Draft plan"
+
+    for stale <- [
+          put_in(ready.resume.busy?, true),
+          put_in(ready.resume.down, :lost),
+          put_in(ready.conversation.busy?, true),
+          put_in(ready.resume[:team_setup], nil),
+          put_in(ready.tool_choices.statuses, [%{name: "team", enabled?: false}]),
+          put_in(ready.catalog.team_model_choices, []),
+          %{ready | session: self()}
+        ] do
+      assert press(stale, "enter").modal.kind == :team_setup
+    end
+
+    for denied <- [
+          :new,
+          {:plan, ""},
+          {:plan, "approve"},
+          {:team, :status, nil},
+          {:team, :mode, "swarm"},
+          {:team, :model, "auto"},
+          {:set_model, "test:model"}
+        ] do
+      policy = fn action -> if action == denied, do: {:deny, "locked"}, else: :allow end
+      blocked = put_in(ready.tool_choices.command_policy, policy)
+      assert press(blocked, "enter").modal.kind == :team_setup
+    end
+
+    refute_received {:start, _}
+    assert Scripted.requests(ctx.provider) == []
+  end
+
+  test "only an idle, eligible solo session offers setup and the allowed modes", ctx do
+    state = ctx.state
+
+    for blocked <- [
+          put_in(state.resume.busy?, true),
+          put_in(state.resume.down, :lost),
+          put_in(state.conversation.busy?, true),
+          put_in(state.history[:dispatch], %{}),
+          put_in(state.references[:skill_load], %{}),
+          put_in(state.elixir_mode?, true),
+          put_in(state.turn.compacting, %{}),
+          put_in(state.tools.question_flow, %{}),
+          put_in(state.tools.mcp_flow, %{}),
+          put_in(state.resume[:team_setup], nil),
+          put_in(state.tool_choices.statuses, [%{name: "team", enabled?: false}]),
+          put_in(state.tool_choices.statuses, [%{name: "team", enabled?: true}]),
+          put_in(state.conversation.commands, [])
+        ] do
+      refute TeamSetup.available?(blocked, "orchestrated")
+      refute TeamSetup.available?(blocked, "swarm")
+    end
+
+    policy = fn
+      {:team, :mode, "swarm"} -> {:deny, "disabled"}
+      {:set_provider, "local"} -> {:deny, "locked"}
+      _ -> :allow
+    end
+
+    state = put_in(state.tool_choices.command_policy, policy)
+    refute TeamSetup.available?(state, "swarm")
+    assert TeamSetup.available?(state, "orchestrated")
+    panel = state |> press("f6") |> loaded()
+    refute screen(panel) =~ "Start swarm"
+    assert press(panel, "u").modal.kind == :tasks
+    state = panel |> press("g") |> type("goal") |> press("enter") |> type("done")
+    state = state |> press("enter") |> press("enter")
+    refute screen(state) =~ "Swarm"
+    refute screen(press(state, "enter")) =~ @other
+  end
+
+  defp click(state, label) do
+    {_, rect} =
+      Enum.find(Modal.render(state, Screen.panes(state)), fn
+        {%ExRatatui.Widgets.Paragraph{text: text}, _} when is_binary(text) -> text =~ label
+        _ -> false
+      end)
+
+    assert {:noreply, state} =
+             TUI.handle_event(%Mouse{kind: "down", button: "left", x: rect.x, y: rect.y}, state)
+
+    state
+  end
+end

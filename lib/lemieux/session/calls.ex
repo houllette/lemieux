@@ -51,7 +51,7 @@ defmodule Lemieux.Session.Calls do
       when request in [:compact, :clear, :continue, :refresh, :retry] or
              (is_tuple(request) and
                 elem(request, 0) in ~w(prompt follow_up aside deliver_notification set_model set_standard_model
-                  set_provider set_reasoning_effort set_priority set_fast_mode set_tools
+                  set_provider set_reasoning_effort set_priority set_fast_mode set_tools set_delegation_choice
                   set_tool_access refresh_tools set_request_hooks replace_request_hooks
                   set_mcp_enabled add_mcp_servers
                   remove_mcp_server reconnect_mcp)a) do
@@ -334,6 +334,14 @@ defmodule Lemieux.Session.Calls do
     {:reply, budget, state}
   end
 
+  def call(:share_job_budget, _from, %{job_budget: nil} = state) do
+    budget = Lemieux.JobBudget.mount(state.supervisor, Core.entries(state), [])
+    state = Accounting.checkpoint_job(%{state | job_budget: budget, job_budget_owned?: true})
+    {:reply, budget, state}
+  end
+
+  def call(:share_job_budget, _from, state), do: {:reply, state.job_budget, state}
+
   def call(:checkpoint_job_budget, _from, %{job_budget_owned?: false} = state),
     do: {:reply, :ok, state}
 
@@ -388,9 +396,19 @@ defmodule Lemieux.Session.Calls do
   def call({:assessment, action}, {owner, _tag}, state),
     do: Assessment.handle(state, owner, action)
 
+  # Live route choices belong to the host sitting at this session. A
+  # transcript, fork or shared harness must never select another provider
+  # for a future session. Only the resolved model of actual work is durable.
+  def call({:set_delegation_choice, extension, choice}, _from, state) do
+    if Core.busy?(state),
+      do: {:reply, {:error, :busy}, state},
+      else: {:reply, :ok, put_in(state.delegation_choices[extension], choice)}
+  end
+
   def call(:delegation_context, _from, state) do
     context = %{
       model: state.model,
+      choices: state.delegation_choices,
       id: state.id,
       root_session_id: state.root_session_id,
       delegated?: state.delegated?,
@@ -495,21 +513,17 @@ defmodule Lemieux.Session.Calls do
     {:reply, :ok, state}
   end
 
-  def call({:unregister_work_owner, id, owner}, _from, state)
+  def call({:unregister_work_owner, id, owner, follow_ups}, _from, state)
       when not is_map_key(state.subagent_groups, id) or
              :erlang.map_get(id, state.subagent_groups) == owner do
     {removed, kept} = Enum.split_with(state.work_owner_monitors, fn {_ref, key} -> key == id end)
     Enum.each(removed, fn {ref, _id} -> Process.demonitor(ref, [:flush]) end)
 
-    {:reply, :ok,
-     %{
-       state
-       | subagent_groups: Map.delete(state.subagent_groups, id),
-         work_owner_monitors: Map.new(kept)
-     }}
+    state = %{state | work_owner_monitors: Map.new(kept)}
+    {:reply, :ok, Recovery.release_work_owner(state, id, owner, follow_ups)}
   end
 
-  def call({:unregister_work_owner, _id, _owner}, _from, state),
+  def call({:unregister_work_owner, _id, _owner, _follow_ups}, _from, state),
     do: {:reply, {:error, :owner_changed}, state}
 
   def call({:inspect_mcp, name}, _from, state),

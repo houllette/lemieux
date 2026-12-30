@@ -263,8 +263,9 @@ product boundaries, not documentation footnotes.
 The runtime is broader than the stock CLI. `lmx` exposes ordinary sessions,
 transcripts, models, MCP, command hooks, skills and plugins, the Elixir
 profile, request and dollar limits (`--max-requests`, `--max-cost-usd`), web
-search and page fetch (on when a Brave key is set), the read-only scout it
-adds by default (`--no-delegate` removes it), Ixway routing behind `--ixway`
+search and page fetch (on when a Brave key is set), a read-only scout
+by default, [Lemieux Teams](teams.md) on request (`--no-delegate` removes both),
+Ixway routing behind `--ixway`
 and `--router`, a personal `--config` file, and a repository's learned
 overlay in `.lmx/harness.json`, which it names whenever it applies one. It
 also exposes the experimental learning commands: feedback capture with

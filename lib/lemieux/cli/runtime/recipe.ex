@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   alias Lemieux.CLI.Runtime.Inputs
   alias Lemieux.CLI.SystemOneCompaction
   alias Lemieux.CLI.SystemOneInference
+  alias Lemieux.CLI.Teams
   alias Lemieux.CLI.Watches
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Extensions.ApplyPatch
@@ -135,16 +136,25 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     end
   end
 
+  @doc "The interactive host can offer a new lead session without equipping the current agent."
+  @spec team_setup(options :: Options.t(), opts :: keyword()) :: map() | nil
+  def team_setup(options, opts) do
+    restricted? = profile?(options, opts) or options.elixir or not is_nil(options.given[:agent])
+    Teams.setup(options, opts, restricted?)
+  end
+
+  defp profile?(options, opts),
+    do: Keyword.has_key?(opts, :profile) or options.extension_profile != nil or options.build_ext
+
   defp coding_extensions(options, opts, context, loaded) do
     disabled = disabled(options)
-
-    profile? =
-      Keyword.has_key?(opts, :profile) or options.extension_profile != nil or options.build_ext
+    profile? = profile?(options, opts)
 
     elixir = elixir(options, context)
     restricted? = profile? or elixir_profile?(elixir)
 
-    with {:ok, memory} <-
+    with :ok <- Teams.validate_activation(options, opts, context, restricted?),
+         {:ok, memory} <-
            AgentMemory.spec(options, opts, context, restricted?),
          {:ok, web} <- web_spec(options, context, disabled, profile?),
          {:ok, systemone} <- SystemOneCompaction.spec(options.config, options.ixway),
@@ -155,6 +165,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       {:ok,
        recipe
        |> with_lmx_equipment(options, context, catalog?(context, elixir, profile?), memory)
+       |> insert_after(@equipment_anchors ++ [:search, :planning, :browser, :agent_memory],
+         teams: Teams.spec(options, opts, context, restricted?)
+       )
        |> Enum.concat(a2ui: if(Keyword.get(opts, :a2ui, false), do: Lemieux.Extensions.A2UI))
        |> Enum.concat(learning: learning(options, opts, context, capture, disabled, loaded))
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))

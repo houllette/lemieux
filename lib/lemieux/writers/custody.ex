@@ -20,6 +20,10 @@ defmodule Lemieux.Writers.Custody do
   @doc "Releases the resources belonging to the named lease."
   @spec release(server :: GenServer.server(), id :: String.t()) :: term()
   def release(pid, id), do: GenServer.call(pid, {:release, id}, :infinity)
+  @doc "Retires an owner-held lease, returning any preserved artifact before the owner exits."
+  @spec retire(server :: GenServer.server(), id :: String.t()) ::
+          {:ok | {:error, term()}, String.t() | nil}
+  def retire(pid, id), do: GenServer.call(pid, {:retire, id}, :infinity)
   @doc "Closes admission and releases all remaining leases."
   @spec drain(server :: GenServer.server()) :: term()
   def drain(pid), do: GenServer.call(pid, :drain, :infinity)
@@ -96,6 +100,11 @@ defmodule Lemieux.Writers.Custody do
 
   def handle_call({:release, id}, _from, state), do: reply_release(state, id, :ok)
 
+  def handle_call({:retire, id}, _from, state) do
+    {state, outcome, artifact} = withdraw(state, id)
+    {:reply, {outcome, artifact && artifact.digest}, state}
+  end
+
   def handle_call(:drain, _from, state) do
     {state, errors} = release_all(%{state | closed?: true})
     {:reply, if(errors == [], do: :ok, else: {:error, errors}), state}
@@ -134,30 +143,41 @@ defmodule Lemieux.Writers.Custody do
   end
 
   defp release_one(state, id) do
+    {state, result, artifact} = withdraw(state, id)
+    if artifact, do: send(state.owner, {:writer_preserved, id, artifact})
+    {state, result}
+  end
+
+  defp withdraw(state, id) do
     case state.leases[id] do
       nil ->
-        {state, :ok}
+        {state, :ok, nil}
 
       lease ->
         stop_session(lease.session, state.runtime, lease.session_id)
 
-        outcome =
-          with :ok <- preserve_work(state, id, lease),
-               do: Workspace.call(state.adapter, :release, [lease.workspace])
+        {outcome, artifact} =
+          case preserve_work(state, lease) do
+            {:ok, artifact} ->
+              {Workspace.call(state.adapter, :release, [lease.workspace]), artifact}
+
+            error ->
+              {error, nil}
+          end
 
         if outcome == :ok do
           Process.demonitor(lease.monitor, [:flush])
-          {%{state | leases: Map.delete(state.leases, id)}, :ok}
+          {%{state | leases: Map.delete(state.leases, id)}, :ok, artifact}
         else
-          {state, outcome}
+          {state, outcome, artifact}
         end
     end
   end
 
-  defp preserve_work(_state, _id, %{captured?: true}), do: :ok
-  defp preserve_work(_state, _id, %{session_id: nil}), do: :ok
+  defp preserve_work(_state, %{captured?: true}), do: {:ok, nil}
+  defp preserve_work(_state, %{session_id: nil}), do: {:ok, nil}
 
-  defp preserve_work(state, id, lease) do
+  defp preserve_work(state, lease) do
     entries =
       case Store.read(state.store, lease.session_id) do
         {:ok, entries} -> entries
@@ -178,15 +198,9 @@ defmodule Lemieux.Writers.Custody do
     evidence = %{"status" => "unverified", "check" => "interruption capture"}
 
     case Workspace.call(state.adapter, :export, [lease.workspace, lease.plan, result, evidence]) do
-      {:ok, artifact} ->
-        send(state.owner, {:writer_preserved, id, artifact})
-        :ok
-
-      {:error, :missing_patch} ->
-        :ok
-
-      error ->
-        {:error, {:uncaptured_work, error}}
+      {:ok, artifact} -> {:ok, artifact}
+      {:error, :missing_patch} -> {:ok, nil}
+      error -> {:error, {:uncaptured_work, error}}
     end
   end
 
@@ -216,7 +230,10 @@ defmodule Lemieux.Writers.Custody do
 
   defp release_all(state) do
     Enum.each(state.leases, fn {_id, lease} ->
-      if Process.alive?(lease.worker), do: Process.exit(lease.worker, :kill)
+      # A retained team lease is held directly by its coordinator. That
+      # owner still has to finish closing the remaining members and reply.
+      if lease.worker != state.owner and Process.alive?(lease.worker),
+        do: Process.exit(lease.worker, :kill)
     end)
 
     Enum.reduce(Map.keys(state.leases), {state, []}, fn id, {state, errors} ->

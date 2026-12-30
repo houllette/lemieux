@@ -3,6 +3,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Starts, hydrates, switches and stops the session a `Lemieux.TUI` shows."
 
     alias Lemieux.CLI.Browser.Controls, as: BrowserControls
+    alias Lemieux.CLI.Runtime
+    alias Lemieux.CLI.Teams
     alias Lemieux.Conversation
     alias Lemieux.ID.Shorthand
     alias Lemieux.ModelSpec
@@ -36,6 +38,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.StartupAnimation
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamLaunch
+    alias Lemieux.TUI.TeamReview
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Trust
     alias Lemieux.TUI.Turn
@@ -110,7 +114,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp initial_state(opts), do: opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts)
+    defp initial_state(opts) do
+      opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts) |> TeamLaunch.prefill(nil)
+    end
 
     defp mount_started(opts) do
       # Started here rather than handed in, because this process has to be one
@@ -234,6 +240,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Appearance.detected()
         |> hydrate(details)
         |> carry_queue(state)
+        |> TeamLaunch.prefill(state.resume.team_request)
         |> Appearance.retitle()
         |> Setup.welcome(opts[:welcome])
         |> Setup.notices(opts[:notices])
@@ -295,6 +302,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Policy.banner()
       |> Trust.check()
       |> FirstRun.open()
+      |> TeamLaunch.offer()
+      |> TeamReview.restore()
     end
 
     @doc """
@@ -321,6 +330,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
 
       state
+      |> Pastes.clear()
+      |> TeamLaunch.prefill(nil)
       |> put_in([Access.key!(:resume), :initial_task], task)
       |> put_in([Access.key!(:resume), :startup_status], :loading)
       |> Transcript.say(:lmx, "starting again with #{describe_overrides(overrides)}")
@@ -344,9 +355,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     A key while the session is starting or failed to start.
 
     Everything edits the input box as usual, so a person can type ahead.
-    Enter queues what was typed to be sent when the session is up; after a
-    failure it takes the three commands that still mean something without a
-    session — `/model`, `/provider` and `/quit`.
+    Enter queues an ordinary prompt or leaves a team goal for the setup
+    wizard. After a failure it takes the three commands that still mean
+    something without a session — `/model`, `/provider` and `/quit`.
     """
     @spec starting_key(ExRatatui.Event.Key.t(), TUI.t()) :: reply() | {:stop, TUI.t()}
     def starting_key(event, state) do
@@ -387,6 +398,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
          )}
 
     defp starting_submit(state, ""), do: {:noreply, state}
+
+    # Enter while discovery runs must not queue the proposed team goal as
+    # an ordinary prompt. The wizard takes the editable draft once ready.
+    defp starting_submit(%{resume: %{team_request: {_, _}}} = state, _typed),
+      do: {:noreply, Flash.show(state, "Team setup will open with this draft.")}
 
     defp starting_submit(state, _typed) do
       {:noreply, queued} = History.queue_draft(state)
@@ -583,7 +599,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       if is_pid(previous) and previous != details.session do
         # Stopping a session runs its session_end hooks off the render loop.
-        start_work(state, fn -> stop_session(previous) end)
+        start_work(state, fn -> Runtime.stop_session(previous) end)
       end
 
       switched =
@@ -597,9 +613,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Appearance.retitle()
         |> Updates.start()
 
-      if verb,
-        do: Transcript.say(switched, :lmx, "#{verb} #{Shorthand.of(switched.id)}"),
-        else: switched
+      if verb do
+        switched
+        |> Transcript.say(:lmx, "#{verb} #{Shorthand.of(switched.id)}")
+        |> TeamReview.restore()
+      else
+        switched
+      end
     end
 
     # A stopped session can die before acknowledging the queued head. Its
@@ -671,14 +691,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :ok
     end
 
-    # A session can die before we stop it. Letting that exit escape used
-    # to log a task failure on every test run that switched sessions.
-    defp stop_session(session) do
-      GenServer.stop(session, :normal)
-    catch
-      :exit, _gone -> :ok
-    end
-
     @doc false
     @spec resume_failed(TUI.t(), term()) :: TUI.t()
     def resume_failed(state, reason) do
@@ -707,6 +719,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :exit, reason -> {:error, reason}
     end
 
+    @doc false
+    @spec start_team(state :: TUI.t(), spec :: map()) :: TUI.t()
+    defdelegate start_team(state, spec), to: TeamLaunch, as: :start
+
+    @doc false
+    @spec team_details(session :: pid(), resume :: TUI.resume()) :: {map(), list()}
+    def team_details(session, resume) do
+      details = session_details(session, Session.snapshot(session, :infinity), :timer.seconds(30))
+      {details, refreshed_sessions(resume.list, resume.sessions)}
+    end
+
     defp refreshed_sessions(nil, sessions), do: sessions
 
     defp refreshed_sessions(list_sessions, sessions) do
@@ -728,6 +751,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         fast_modes: Map.get(info, :fast_modes, []),
         priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
+        team_models: if("team" in info.tools, do: Teams.models(session)),
+        team_review: if("team" in info.tools, do: TeamReview.snapshot(session, snapshot.entries)),
         browser:
           if("browser_open" in info.tools, do: BrowserControls.current(Session.tools(session))),
         mcp: info.mcp,
@@ -835,6 +860,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> put_in([Access.key!(:session_view), :outputs], [])
         |> put_in([Access.key!(:session_view), :noticed], [])
+        |> put_in([Access.key!(:session_view), :team_models], details[:team_models])
+        |> put_in([Access.key!(:session_view), :team_review], details[:team_review])
         |> put_in([Access.key!(:session_view), :requests], (info && info.requests) || 0)
         |> put_in(
           [Access.key!(:session_view), :request_cap],
