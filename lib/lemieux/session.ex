@@ -1146,11 +1146,8 @@ defmodule Lemieux.Session do
   def budget(session), do: GenServer.call(session, :budget)
 
   @doc """
-  Joins subsequent work to this session's inclusive ledger.
-
-  An extension may first need shared accounting well into a conversation.
-  Keep an existing host ledger and its limits intact. When none was supplied,
-  mount one on demand without imposing a new ceiling on the conversation.
+  Shares the session's budget with new delegates. Reuses the host's ledger
+  and limits or starts an uncapped ledger from recorded usage.
   """
   @spec share_job_budget(session :: session()) :: pid()
   def share_job_budget(session), do: GenServer.call(session, :share_job_budget)
