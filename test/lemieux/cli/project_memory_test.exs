@@ -8,6 +8,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
 
   import LemieuxTest.ProjectMemoryFixtures
 
+  alias Lemieux.Agent.Team
   alias Lemieux.CLI
   alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Options
@@ -67,6 +68,40 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     defp replace(tool, runner) do
       if Tool.name(tool) == "bash", do: Bash.new(runner: runner), else: tool
     end
+  end
+
+  test "team mail in the same turn preserves the audit of an actual check", c do
+    settings = %{
+      "version" => 1,
+      "capture" => false,
+      "disabled_extensions" => ["environment_context"]
+    }
+
+    File.write!(c.config, JSON.encode!(settings))
+    command(c, ["enable"])
+    c = %{c | runtime: Keyword.put(c.runtime, :extensions, [Checks])}
+    worker = Scripted.new([Scripted.complete("A teammate's report")])
+
+    before_check = fn request ->
+      {:ok, lead} = Lemieux.session(c.runtime[:supervisor], request.context.agent_id)
+      attrs = %{"action" => "spawn", "name" => "qa", "task" => "Check a related issue"}
+      {:ok, _} = Team.command(lead, attrs, providers: %{"researcher" => worker})
+      {:ok, _} = Team.command(lead, %{"action" => "wait"})
+      Scripted.tool_call("check", "bash", %{"command" => "mix test"})
+    end
+
+    {session, provider} =
+      start(c, [before_check, Scripted.complete("OK")], ~w(--team --permission-mode full_auto))
+
+    say(session, "Verify this change")
+    assert [_, checked] = Scripted.requests(provider)
+    assert List.last(checked.entries).payload["source"] == "team"
+
+    assert [%{type: :user}, %{type: :tool_result, payload: %{"name" => "bash"}}] =
+             Session.audited_input_entries(session)
+
+    assert :ok = Team.stop(session)
+    GenServer.stop(session)
   end
 
   test "only an audited successful check saves its exact total and base commit", c do

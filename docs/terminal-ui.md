@@ -960,11 +960,29 @@ typed into the waiting terminal are read by the screen after the editor
 closes, where a Ctrl-C arms quit or cancels a running turn. A resize during
 the edit reaches a terminal editor only when it redraws.
 
+**Starting a team.** Plain `lmx` starts an ordinary coding session with
+read-only scouts. While idle, open **F6** and press **g** for direct
+assignments or **u** for a swarm. The [wizard](teams.md#start-a-team)
+copies any draft into the goal field. Give the lead success criteria
+and scope, choose models and review the brief. **Draft plan** opens a
+new session and lets the lead investigate and write a plan. Press **r**
+to ask for changes, **a** then **Enter** to approve, or **Esc** to read
+the chat. **F5** reopens a pending review. **/new** returns to solo work.
+
+**Team models.** In a team session, press **F6**, then **m** for the
+lead or **n** for new teammates. Type to filter available
+models, **Enter** to select and **Esc** to go back. While the lead is
+idle you can also use `/team lead` and `/team model`. Existing members
+keep their [models and roles](teams.md#models-and-limits).
+
 **Steering and the queue.** While the agent is working, a drafted message
 shows `Enter steer · Tab queue`. Enter sends it into the current turn as a
 steer. The text stays visible under the transcript while it waits for the
 parent's next model request, including while tools and delegates are running.
 Use **Steer agent** in Tasks to send an instruction to an individual child.
+For a [team member](teams.md#inspect-or-direct-the-work), use **Message**
+or `/team message NAME TEXT`. A message goes to the member's inbox and
+can wake an idle member. It is separate from the lead's queued steer.
 Only one steer waits at a time (a second gets `one steer is already waiting ·
 /unsteer takes it back`); `/unsteer` or Alt-Z takes it back until the next
 model request is assembled. A turn that stops first marks the steer `turn stopped

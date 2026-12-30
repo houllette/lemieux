@@ -102,6 +102,8 @@ defmodule Lemieux.TUI.RendererTest do
                  "elixir",
                  "read",
                  "subagents",
+                 "team",
+                 "team_write",
                  "todo",
                  "watch",
                  "web_fetch_render",

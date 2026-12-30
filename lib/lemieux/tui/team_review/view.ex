@@ -1,0 +1,189 @@
+if Code.ensure_loaded?(ExRatatui.App) do
+  defmodule Lemieux.TUI.TeamReview.View do
+    @moduledoc false
+
+    alias ExRatatui.Layout.Rect
+    alias ExRatatui.Style
+    alias ExRatatui.Widgets.{Paragraph, Textarea}
+    alias Lemieux.CLI.Sanitize
+    alias Lemieux.TUI
+    alias Lemieux.TUI.{Responsive, Screen, Takeover, Window}
+    alias Lemieux.TUI.TaskPanel.View, as: Panel
+
+    @doc false
+    @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
+    def render(state, panes) do
+      area = area(panes)
+      title = " Review team plan · r#{state.modal.review.revision} "
+      items = widgets(state, panes)
+
+      Takeover.frame(area, title) ++
+        for {_, widget, rect} <- items, rect.height > 0, do: {widget, rect}
+    end
+
+    @doc false
+    @spec hit(state :: TUI.t(), event :: map()) :: term()
+    def hit(state, event) do
+      Enum.find_value(widgets(state, Screen.panes(state)), fn {action, _, rect} ->
+        if Takeover.inside?(event, rect), do: target(action, rect, event)
+      end)
+    end
+
+    defp target(:editor, rect, event), do: {:editor, rect, event.x - rect.x, event.y - rect.y}
+    defp target(action, _, _), do: action
+
+    @doc false
+    @spec usable?(panes :: map()) :: boolean()
+    def usable?(panes) do
+      inner = Takeover.tray_inner(area(panes))
+      inner.width >= 31 and inner.height >= 5
+    end
+
+    defp area(panes), do: Takeover.area(panes, panes.input.y + panes.input.height)
+    defp inner(state), do: state |> Screen.panes() |> area() |> Takeover.tray_inner()
+
+    @doc false
+    @spec page(state :: TUI.t()) :: pos_integer()
+    def page(state), do: max(inner(state).height - 3, 1)
+
+    @doc false
+    @spec last(state :: TUI.t()) :: non_neg_integer()
+    def last(state) do
+      inner = inner(state)
+      max(length(lines(state, inner.width)) - max(inner.height - 2, 1), 0)
+    end
+
+    defp widgets(state, panes) do
+      inner = Takeover.tray_inner(area(panes))
+
+      if usable?(panes) do
+        accent = %Style{fg: Screen.accent(state), modifiers: [:bold]}
+        body = Takeover.rows(inner, 0, inner.height - 2)
+        {content, hint} = content(state, body, accent)
+        status = Sanitize.visible(state.modal.notice || hint)
+        status_row = row(status, inner, body.height, %Style{fg: :light_yellow})
+        buttons = buttons(state.modal, inner.width)
+
+        controls =
+          for {action, label, rect} <- Panel.place_buttons(buttons, inner, inner.height - 1),
+              do: {action, %Paragraph{text: label, style: accent}, rect}
+
+        content ++ [status_row | controls]
+      else
+        [row("Enlarge to review · Esc back", inner, 0, %Style{})]
+      end
+    end
+
+    defp content(%{modal: %{stage: :revise} = modal}, body, accent) do
+      text = %Textarea{
+        state: modal.editor,
+        wrap_mode: :word_or_glyph,
+        cursor_style: %Style{modifiers: [:reversed]}
+      }
+
+      title = row("What should the lead change?", body, 0, accent)
+      editor = {:editor, text, Takeover.rows(body, 1, body.height - 1)}
+      {[title, editor], "Lead revises the plan only · Shift+Enter newline"}
+    end
+
+    defp content(state, body, accent) do
+      lines = lines(state, body.width)
+      count = length(lines)
+      offset = min(state.modal.offset, max(count - body.height, 0))
+
+      content =
+        lines
+        |> Enum.slice(offset, body.height)
+        |> Enum.with_index()
+        |> Enum.map(fn {{role, text}, n} ->
+          row(text, body, n, if(role == :title, do: accent, else: %Style{}))
+        end)
+
+      range = "#{offset + 1}–#{min(count, offset + body.height)}/#{count}"
+      hint = hint(state.modal, if(count > body.height, do: "↑↓ #{range} · ", else: ""))
+      {content, hint}
+    end
+
+    defp hint(%{stage: :saving}, _), do: "Saving your decision…"
+
+    defp hint(%{stage: :confirm}, _),
+      do: "Start work under current permissions? Teammates use additional tokens."
+
+    defp hint(%{review: %{summary: ""}}, _),
+      do: "No fresh plan · request changes or return to chat"
+
+    defp hint(_, scroll), do: scroll <> "Read-only until you approve · F5 reopens this plan"
+
+    defp buttons(%{stage: :saving}, _), do: []
+    defp buttons(%{stage: :revise}, _), do: [submit: "[Enter Send]", close: "[Esc Back]"]
+
+    defp buttons(%{stage: :confirm}, width) when width < 33,
+      do: [submit: "[Enter Run]", close: "[Esc Back]"]
+
+    defp buttons(%{stage: :confirm}, _),
+      do: [submit: "[Enter Approve & run]", close: "[Esc Back]"]
+
+    defp buttons(%{review: %{summary: summary}}, width) do
+      primary = if summary == "", do: [], else: [approve: "[a Approve…]"]
+
+      if width >= 50,
+        do: primary ++ [revise: "[r Request changes]", close: "[Esc Read chat]"],
+        else: primary ++ [revise: "[r Revise]", close: "[Esc]"]
+    end
+
+    defp lines(state, width) do
+      %{summary: summary, spec: spec} = state.modal.review
+      member = get_in(state.session_view, [:team_models, :member]) || spec.member
+      lead = state.conversation.model || spec.lead
+
+      [
+        title:
+          if(state.modal.review[:interrupted?],
+            do: "Planning interrupted · check the draft or request changes"
+          ),
+        title: "Goal · #{String.capitalize(spec.mode)}",
+        text: spec.goal,
+        title: "Done when",
+        text: success(spec.success),
+        title: if(spec.constraints != "", do: "Scope and limits"),
+        text: if(spec.constraints != "", do: spec.constraints),
+        title: "Lead · #{lead}   Members · #{member}",
+        text: changed("Lead", spec.lead, lead),
+        text: changed("Member", spec.member, member),
+        title: "Proposed assignments",
+        text: assignments(summary),
+        title: if(state.modal.review[:note], do: "Lead's notes"),
+        text: state.modal.review[:note]
+      ]
+      |> Enum.reject(fn {_, text} -> is_nil(text) end)
+      |> Enum.flat_map(&wrapped(&1, max(width, 2)))
+    end
+
+    defp success(""), do: "Check the lead's proposed verification steps."
+    defp success(criteria), do: criteria
+
+    defp changed(_role, model, model), do: nil
+
+    defp changed(role, previous, _),
+      do: "#{role} choice changed from #{previous}. Esc then F6 to adjust."
+
+    defp assignments(""),
+      do:
+        "The lead has not saved a new set of tasks. Ask for a concrete plan with verification steps."
+
+    defp assignments(summary), do: summary
+
+    # Model-generated titles are data. Keep control characters visible and
+    # never interpret them as terminal codes, links or keyboard shortcuts.
+    defp wrapped({role, text}, width) do
+      for line <- String.split(text, "\n"),
+          row <- Window.wrap(Sanitize.visible(line), width),
+          do: {role, row}
+    end
+
+    defp row(text, body, i, style) do
+      {nil, %Paragraph{text: Responsive.fit(text, body.width), style: style},
+       Takeover.rows(body, i, 1)}
+    end
+  end
+end

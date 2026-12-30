@@ -1,6 +1,7 @@
 defmodule Lemieux.Session.DocumentRequestTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Agent.Team.Policy
   alias Lemieux.Providers.Scripted
   alias Lemieux.Request
   alias Lemieux.Session
@@ -89,7 +90,7 @@ defmodule Lemieux.Session.DocumentRequestTest do
     refute Enum.any?(entries, &(&1.type in [:user, :assistant]))
   end
 
-  defp held_request(dir) do
+  defp held_request(dir, opts \\ []) do
     parent = self()
 
     {session, _provider, context} =
@@ -101,16 +102,28 @@ defmodule Lemieux.Session.DocumentRequestTest do
       ])
 
     task =
-      Task.async(fn -> Session.generate_document(session, "label", 0, request(), &build/1) end)
+      Task.async(fn ->
+        Session.generate_document(session, "label", 0, request(), &build/1, opts)
+      end)
 
     assert_receive {:started, provider_pid}
     {session, context, task, provider_pid}
+  end
+
+  test "an explicit member model change preempts a speculative suggestion", %{tmp_dir: dir} do
+    {session, _, task, provider} = held_request(dir, yield_to_input: true)
+    ref = Process.monitor(provider)
+    assert :ok = Session.set_delegation_choice(session, Policy, "test:reader")
+    assert_receive {:DOWN, ^ref, :process, ^provider, _}
+    assert {:ok, %{value: %{"failed" => true}}} = Task.await(task)
+    assert Session.delegation_context(session).choices[Policy] == "test:reader"
   end
 
   test "cancellation kills the request and keeps unknown spend after resume", %{tmp_dir: dir} do
     {session, context, task, provider_pid} = held_request(dir)
     monitor = Process.monitor(provider_pid)
     assert {:error, :busy} = Session.prompt(session, "next")
+    assert {:error, :busy} = Session.set_delegation_choice(session, Policy, "lead")
     assert :ok = Session.cancel(session)
     assert {:ok, %{value: %{"failed" => true}}} = Task.await(task)
     assert_receive {:DOWN, ^monitor, :process, ^provider_pid, _reason}

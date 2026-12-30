@@ -128,6 +128,62 @@ defmodule Lemieux.TUI.InitialPromptTest do
     end
   end
 
+  test "typing ahead during team startup edits the goal without queuing a solo turn" do
+    setup = %{start: fn _, _ -> flunk("unexpected launch") end, member: "auto"}
+    request = {"swarm", "Trace retries"}
+
+    ready = [
+      team_request: request,
+      team_setup: setup,
+      commands: [Lemieux.Conversation.Command.Team]
+    ]
+
+    start = starting(ready, team_request: request)
+    pasted = String.duplicate(" with evidence", 90)
+    ExRatatui.Runtime.inject_event(start.app, %ExRatatui.Event.Paste{content: pasted})
+    inject(start.app, ["enter"])
+    typing = :sys.get_state(start.app).user_state
+    assert typing.history.queued == []
+    assert TUI.Pastes.text(typing) == "Trace retries" <> pasted
+
+    wizard = up(start)
+    assert wizard.modal.kind == :team_setup
+    assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == "Trace retries" <> pasted
+    assert wizard.history.queued == []
+    refute_received {:prompted, _}
+    GenServer.stop(start.app)
+  end
+
+  test "a history lookup during discovery defers team setup until the editor is available" do
+    setup = %{start: fn _, _ -> flunk("unexpected launch") end, member: "auto"}
+    request = {"orchestrated", "Trace retries"}
+
+    ready = [
+      team_request: request,
+      team_setup: setup,
+      commands: [Lemieux.Conversation.Command.Team]
+    ]
+
+    start = starting(ready, team_request: request)
+    ExRatatui.Runtime.inject_event(start.app, key("r", ["ctrl"]))
+    assert :sys.get_state(start.app).user_state.modal.kind == :history_search
+    assert up(start).modal.kind == :history_search
+
+    :ok =
+      LemieuxTest.Sync.state(
+        start.app,
+        &match?(%{user_state: %{modal: %{kind: :team_setup}}}, &1),
+        fn ->
+          inject(start.app, ["esc"])
+        end
+      )
+
+    wizard = :sys.get_state(start.app).user_state
+    assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == "Trace retries"
+    refute_received {:prompted, _}
+    GenServer.stop(start.app)
+  end
+
   test "waits for the provider setup, and goes to the model chosen there" do
     local = %{id: "local", label: "Local", model: "ollama:small", key?: false}
     screen = starting([first_run: %{providers: [local], config_path: nil}], prompt: "hello")

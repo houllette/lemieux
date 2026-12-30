@@ -140,6 +140,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         provider switch so a late daemon reply cannot change a newer selection.
       * `:model_choices` — model metadata prepared when the catalog changes,
         so rendering the menu only filters already ranked choices.
+      * `:team_model_choices` — searchable full specs across available
+        providers, with offered personal choices first.
       * `:model_tabs` — route tabs prepared with those choices, so rendering
         never sorts the gateway catalog.
       * `:model_tab_rows` — one menu height across those tabs, measured before
@@ -167,6 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             choice_model: String.t() | nil,
             discovery_ref: reference() | nil,
             model_choices: [ModelChoices.choice()],
+            team_model_choices: [%{value: String.t(), label: String.t(), search: String.t()}],
             model_tabs: [String.t()],
             model_tab_rows: non_neg_integer(),
             model_metadata: %{optional(String.t()) => map()},
@@ -232,6 +235,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       * `:list_all` — loads the full index when the resume picker opens.
       * `:start` — starts the resumed session. `nil` in a host without one.
       * `:new` — starts a fresh session. `nil` in a host without one.
+      * `:team_setup` — the host's defaults and callback for a dedicated lead session.
+      * `:team_request` — a single launch request held through provider and trust setup.
       * `:busy?` — a switch is in flight, so another is refused rather than raced.
     """
     @type resume :: %{
@@ -240,6 +245,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             list_all: (-> {:ok, [SessionIndex.t()]} | {:error, term()}) | nil,
             start: (String.t(), pid() -> {:ok, pid()} | {:error, term()}) | nil,
             new: (pid() -> {:ok, pid()} | {:error, term()}) | nil,
+            team_setup: map() | nil,
+            team_request: {String.t(), String.t()} | nil,
             busy?: boolean(),
             initial_task: Task.t() | nil,
             startup_status: :idle | :loading | :failed | :ready,
@@ -261,6 +268,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
+            optional(:team_models) => %{lead: String.t(), member: String.t()} | nil,
+            optional(:team_review) => map() | nil,
             suggestion: Lemieux.TUI.Suggestions.t() | nil,
             assistants: %{
               active: String.t() | nil,
@@ -306,6 +315,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     that will appear in a parent request when the session consumes it.
     """
     @type in_flight :: %{
+            optional(:profile_return) => {pid(), {map(), map()}},
             calls: %{optional(String.t()) => map()},
             outputs: %{optional(String.t()) => String.t() | ToolText.preview()},
             approvals: %{optional(String.t()) => [ToolText.row()]},

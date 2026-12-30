@@ -137,6 +137,8 @@ defmodule Lemieux.Session.Boot do
          tools = Catalog.enabled_tools(local_tools, disabled_tools, tool_profile),
          {:ok, evidence_artifacts} <-
            Setup.validate_evidence_artifacts(Keyword.get(opts, :evidence_artifacts, [])),
+         reversed_entries = Enum.reverse(entries),
+         job_budget = job_budget(opts, supervisor, entries, reversed_entries),
          state = %State{
            id: Keyword.fetch!(opts, :id),
            supervisor: supervisor,
@@ -152,8 +154,8 @@ defmodule Lemieux.Session.Boot do
                do: Transcript.unanswered_calls(entries),
                else: []
              ),
-           job_budget: job_budget(opts, supervisor, entries),
-           job_budget_owned?: not is_nil(opts[:job_limits]) and is_nil(opts[:job_budget]),
+           job_budget: job_budget,
+           job_budget_owned?: not is_nil(job_budget) and is_nil(opts[:job_budget]),
            store: Keyword.fetch!(opts, :store),
            request_count: Enum.count(entries, &Accounting.request?/1),
            context_window_fallback:
@@ -264,7 +266,7 @@ defmodule Lemieux.Session.Boot do
            # its head is how every append finds its parent; a session that grows
            # to a thousand entries would otherwise walk the whole transcript twice
            # per entry.
-           reversed_entries: Enum.reverse(entries),
+           reversed_entries: reversed_entries,
            fork_origins: for(%{type: :fork, payload: %{"from" => from}} <- entries, do: from),
            transcript_writer:
              if(Keyword.get(opts, :transcript_dedup, true), do: Dedup.writer(entries)),
@@ -288,11 +290,22 @@ defmodule Lemieux.Session.Boot do
   def contribution_context(state),
     do: %{environment: state.environment, cwd: state.cwd, session_id: state.id}
 
-  defp job_budget(opts, supervisor, entries) do
+  defp job_budget(opts, supervisor, entries, reversed_entries) do
     case {opts[:job_budget], opts[:job_limits]} do
-      {budget, _limits} when not is_nil(budget) -> budget
-      {nil, nil} -> nil
-      {nil, limits} when is_list(limits) -> JobBudget.mount(supervisor, entries, limits)
+      {budget, _limits} when not is_nil(budget) ->
+        budget
+
+      {nil, limits} when is_list(limits) ->
+        JobBudget.mount(supervisor, entries, limits)
+
+      {nil, nil} ->
+        # A later delegation would otherwise pick up the old checkpoint
+        # and miss every request between resume and that delegation.
+        if Keyword.get(opts, :root_session_id, opts[:id]) == opts[:id] and
+             JobBudget.checkpointed?(reversed_entries) and
+             not Transcript.delegated?(entries, opts[:id]) do
+          JobBudget.mount(supervisor, entries, [])
+        end
     end
   end
 

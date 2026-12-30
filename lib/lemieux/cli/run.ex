@@ -27,6 +27,10 @@ defmodule Lemieux.CLI.Run do
   (`Lemieux.CLI.Models`), and both are documented in the CLI guide — they are
   what a script should parse instead of prose.
 
+  `usage` belongs to the lead's prompt. When the prompt also spends tokens
+  on specialists, `delegated_usage` reports those requests and `total_usage`
+  includes both. A resumed prompt excludes usage from earlier prompts.
+
   On a terminal, text mode writes the answer and every stderr line through
   `Lemieux.CLI.Sanitize`: the answer is what a repository file or a fetched
   page may have talked the model into, and escape sequences in it would
@@ -67,6 +71,7 @@ defmodule Lemieux.CLI.Run do
   """
 
   alias Lemieux.Agent.Definition
+  alias Lemieux.Agent.Team
   alias Lemieux.CLI
   alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Config
@@ -78,6 +83,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.CLI.Sanitize
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.Startup.Checks
+  alias Lemieux.Context
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Doctor
   alias Lemieux.Entry
@@ -88,6 +94,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.ModelSpec
   alias Lemieux.Provider.Error, as: ProviderError
   alias Lemieux.Session
+  alias Lemieux.Session.Accounting
   alias Lemieux.StructuredResult
   alias Lemieux.Terminal
   alias Lemieux.Usage
@@ -460,7 +467,7 @@ defmodule Lemieux.CLI.Run do
     program_status(out, :working)
 
     input = Keyword.merge(input, literal: is_binary(out.agent), on_event: &progress(out, &1))
-    result = Session.await(session, prompt, input)
+    result = session |> Session.await(prompt, input) |> settle_delegation(session)
     outcome = Map.put(outcome(id, result), :verification, verification(session))
     outcome = memory_result(outcome, out.memory, result)
     outcome = validate_result(outcome, session, Map.get(out, :contract))
@@ -474,6 +481,32 @@ defmodule Lemieux.CLI.Run do
     program_status(out, completed_status(outcome.category))
     status(outcome.category)
   end
+
+  # The coordinator and the CLI observe :finished independently. At an
+  # abnormal stop the coordinator can still be settling a cancelled request.
+  # Join its shutdown while the lead owns the transcript, then include only
+  # the receipts that arrived after this prompt's private subscription ended.
+  defp settle_delegation(
+         {:ok, %{stop_reason: reason, entries: [_ | _] = entries} = result},
+         session
+       )
+       when reason != :stop do
+    if Enum.any?(entries, &match?(%Entry{payload: %{"namespace" => "lemieux.team"}}, &1)) do
+      Team.stop(session)
+      through = List.last(entries).seq
+
+      late =
+        for %Entry{type: :extension_state, seq: seq} = entry <- Session.snapshot(session).entries,
+            seq > through,
+            do: entry
+
+      {:ok, %{result | entries: entries ++ late}}
+    else
+      {:ok, result}
+    end
+  end
+
+  defp settle_delegation(result, _session), do: result
 
   defp memory_result(outcome, {:off, _}, _result), do: outcome
 
@@ -755,14 +788,49 @@ defmodule Lemieux.CLI.Run do
       text: answer(result, category),
       stop_reason: result.stop_reason,
       error: result.error,
-      usage: result.usage,
+      usage_fields: usage_fields(result),
       category: category,
       loop_stop: loop_stop(result)
     }
   end
 
   defp outcome(id, {:error, reason}),
-    do: %{session_id: id, text: "", stop_reason: nil, error: reason, usage: nil, category: :other}
+    do: %{
+      session_id: id,
+      text: "",
+      stop_reason: nil,
+      error: reason,
+      usage_fields: %{"usage" => nil},
+      category: :other
+    }
+
+  # Session.await returns just this prompt's entries. Its direct usage is
+  # the existing CLI contract. Only durable child receipts count here,
+  # never repeated team status snapshots or a scout group's rollup.
+  defp usage_fields(result) do
+    case Context.delegated_usages(result.entries) do
+      [] ->
+        %{"usage" => result.usage}
+
+      receipts ->
+        delegated = Usage.sum(receipts)
+
+        %{
+          "usage" => result.usage,
+          "delegated_usage" => delegated,
+          "total_usage" => Usage.add(inclusive_lead_usage(result), delegated)
+        }
+    end
+  end
+
+  # Preserve the existing direct usage field. For the combined figure
+  # account for missing provider meters and any priced lead tools too.
+  defp inclusive_lead_usage(result) do
+    case Accounting.receipts(result.entries) do
+      :missing -> Usage.add(result.usage, %{"cost_usd" => nil, "usage_reported" => false})
+      {:complete, cost} -> Map.put(result.usage, "cost_usd", cost)
+    end
+  end
 
   defp loop_stop(%{stop_reason: reason, entries: entries})
        when reason in [:max_turns, :no_progress] do
@@ -808,7 +876,9 @@ defmodule Lemieux.CLI.Run do
     if outcome.text != "",
       do: IO.puts(Sanitize.for_device(outcome.text, :stdio, out.opts[:terminal?]))
 
-    report_usage(out, outcome.usage)
+    report_usage(out, "usage", outcome.usage_fields["usage"])
+    report_usage(out, "delegated usage", outcome.usage_fields["delegated_usage"])
+    report_usage(out, "total usage", outcome.usage_fields["total_usage"])
     complain(out, outcome)
   end
 
@@ -823,24 +893,34 @@ defmodule Lemieux.CLI.Run do
   # What the prompt cost, after the answer, on stderr: the json formats
   # carry it in the result object, and text mode had no way to learn it at
   # all. A prompt that made no request has nothing to say.
-  defp report_usage(out, %{"input_tokens" => input, "output_tokens" => output} = usage)
-       when input + output > 0 do
+  defp report_usage(_out, _label, nil), do: :ok
+  defp report_usage(_out, "usage", %{"input_tokens" => 0, "output_tokens" => 0}), do: :ok
+
+  defp report_usage(out, label, usage) do
+    tokens = if Usage.reported?(usage), do: token_counts(usage), else: "tokens unavailable"
+    say(out, "#{label}: #{tokens} · #{usage_cost(usage)}")
+  end
+
+  defp token_counts(%{"input_tokens" => input, "output_tokens" => output} = usage) do
     cached = Map.get(usage, "cache_read_tokens", 0)
     writes = Map.get(usage, "cache_write_tokens", 0)
 
     cached =
       if cached + writes > 0, do: " (#{cached} cache read, #{writes} cache write)", else: ""
 
-    cost =
-      case Usage.cost_usd(usage) do
-        nil -> "cost unknown"
-        dollars -> "$" <> :erlang.float_to_binary(dollars / 1, decimals: 4)
-      end
-
-    say(out, "usage: #{input} tokens in#{cached} · #{output} out · #{cost}")
+    "#{input} tokens in#{cached} · #{output} out"
   end
 
-  defp report_usage(_out, _usage), do: :ok
+  defp usage_cost(usage) do
+    case Usage.cost_usd(usage) do
+      nil ->
+        "cost unknown"
+
+      dollars ->
+        prefix = if usage["cost_basis"] in ["api_equivalent", "mixed"], do: "~$", else: "$"
+        prefix <> :erlang.float_to_binary(dollars / 1, decimals: 4)
+    end
+  end
 
   defp complain(_out, %{category: :ok}), do: :ok
   defp complain(out, outcome), do: say(out, message(out, outcome))
@@ -885,13 +965,13 @@ defmodule Lemieux.CLI.Run do
       "model" => out.model,
       "text" => outcome.text,
       "stop_reason" => stop_reason_text(outcome.stop_reason),
-      "usage" => outcome.usage,
       "verification" => Map.get(outcome, :verification),
       "structured_result" => Map.get(outcome, :structured_result),
       "error" => error_object(out, outcome),
       "exit_status" => Errors.exit_status(outcome.category)
     }
 
+    result = Map.merge(result, outcome.usage_fields)
     if outcome[:memory], do: Map.put(result, "memory", outcome.memory), else: result
   end
 

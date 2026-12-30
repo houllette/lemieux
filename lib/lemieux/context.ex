@@ -234,12 +234,20 @@ defmodule Lemieux.Context do
   because the rule is subtle enough to drift if written twice: the per-child
   `:subagent_result` envelopes are the record, and the `:subagent_group_result`
   that follows them repeats the same usage — folding both counts a fan-out
-  twice.
+  twice. An independently managed worker may answer many assignments, so
+  the host instead records one `lemieux.delegated_usage` document per request.
+  Neither the worker's latest summary nor its repeated snapshots are charges.
   """
   @spec delegated_usages(entries :: [Entry.t()]) :: [map()]
   def delegated_usages(entries), do: Enum.flat_map(entries, &child_usages/1)
 
   defp child_usages(%Entry{type: :subagent_result, payload: %{"usage" => usage}})
+       when is_map(usage), do: [usage]
+
+  defp child_usages(%Entry{
+         type: :extension_state,
+         payload: %{"namespace" => "lemieux.delegated_usage", "value" => %{"usage" => usage}}
+       })
        when is_map(usage), do: [usage]
 
   defp child_usages(_entry), do: []

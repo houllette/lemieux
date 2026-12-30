@@ -32,6 +32,7 @@ defmodule Lemieux.Writers.Worktree do
   alias Lemieux.Writers.Workspace
 
   @type state :: %{
+          optional(:transaction_id) => String.t(),
           root: Path.t(),
           directory: Path.t(),
           base_revision: String.t(),
@@ -101,7 +102,7 @@ defmodule Lemieux.Writers.Worktree do
     allocate(state, group_id, plan.id, plan.paths)
   end
 
-  defp allocate(state, group_id, writer_id, paths) do
+  defp allocate(state, group_id, writer_id, paths, role \\ :writer) do
     id = group_id <> "-" <> writer_id <> "-" <> Lemieux.ID.generate()
     path = Path.join([state.directory, "worktrees", id])
     key = "lease-" <> id
@@ -115,6 +116,8 @@ defmodule Lemieux.Writers.Worktree do
         environment: Environment.Local.new(credentials: true),
         lease: %{path: path, key: key, lock: lock, owner: self()}
       }
+
+      workspace = protect_candidate(state, workspace, role)
 
       value = %{
         "status" => "preparing",
@@ -141,11 +144,27 @@ defmodule Lemieux.Writers.Worktree do
     end
   end
 
+  # An integration worker is cancellable even while Git populates its
+  # temporary checkout. Waiting to arm the guard until after allocation
+  # left a worktree behind when the worker died at the allocated receipt.
+  # Writer leases already have their own long-lived custody process.
+  defp protect_candidate(state, workspace, :candidate) do
+    pid = guardian(fn -> release(state, workspace) end)
+    put_in(workspace.lease[:guardian], pid)
+  end
+
+  defp protect_candidate(_state, workspace, :writer), do: workspace
+
   defp finish_allocation(_state, _workspace, {:ok, _} = outcome), do: outcome
 
   defp finish_allocation(state, workspace, error) do
-    release(state, workspace)
+    release_allocation(state, workspace)
     error
+  end
+
+  defp release_allocation(state, workspace) do
+    release(state, workspace)
+    if guardian = workspace.lease[:guardian], do: stop_guard(guardian)
   end
 
   defp checkout(path, revision) do
@@ -297,7 +316,18 @@ defmodule Lemieux.Writers.Worktree do
   defp saved_manifest?(_state, _reference), do: {:error, :uncaptured_work}
 
   @impl true
-  def export(state, workspace, plan, result, evidence) do
+  def export(state, workspace, plan, result, evidence),
+    do: export_checked(state, workspace, plan, result, fn _paths -> {:ok, evidence} end)
+
+  @doc false
+  @spec export_checked(
+          state :: state(),
+          workspace :: Workspace.t(),
+          plan :: Plan.t(),
+          result :: map(),
+          verify :: ([Path.t()] -> {:ok, map()} | {:error, term()})
+        ) :: {:ok, Artifact.t()} | {:error, term()}
+  def export_checked(state, workspace, plan, result, verify) do
     with :ok <- valid_report(result.report),
          {:ok, snapshot} <- complete_snapshot(workspace.cwd, plan.paths),
          {:ok, changes} <- Git.changed(state.root, state.base_tree, snapshot.tree),
@@ -317,7 +347,8 @@ defmodule Lemieux.Writers.Worktree do
              "--"
            ]),
          true <- byte_size(patch) <= @max_patch_bytes,
-         :ok <- private_directory(Path.join(state.directory, "artifacts")) do
+         :ok <- private_directory(Path.join(state.directory, "artifacts")),
+         {:ok, evidence} <- verify.(paths) do
       report =
         JSON.encode!(%{
           "report" => result.report,
@@ -391,6 +422,42 @@ defmodule Lemieux.Writers.Worktree do
       else: {:error, {:unauthorized_changes, Enum.reject(paths, &Plan.owns?(plan, &1))}}
   end
 
+  @doc false
+  @spec track_integration(state :: state()) :: state()
+  def track_integration(state), do: Map.put(state, :transaction_id, transaction_id())
+
+  defp transaction_id, do: "transaction-" <> Lemieux.ID.generate()
+
+  # A worker can die after the transaction commits but before returning its
+  # receipt (for example, during candidate cleanup). Only the durable record
+  # can distinguish that case from a rollback. Read it after the guards exit.
+  @doc false
+  @spec integration_outcome(state :: state()) ::
+          :unapplied | {:ok, map()} | {:error, {:unresolved_integration, String.t()}}
+  def integration_outcome(%{transaction_id: key} = state) do
+    case Journal.read(state.journal, key) do
+      {:error, :not_found} ->
+        :unapplied
+
+      {:ok, %{value: %{"status" => "rolled_back"}}} ->
+        :unapplied
+
+      {:ok,
+       %{
+         value: %{
+           "status" => "integrated",
+           "paths" => paths,
+           "staged_checks" => staged,
+           "checks" => checks
+         }
+       }} ->
+        receipt(key, paths, staged, checks)
+
+      _unresolved ->
+        {:error, {:unresolved_integration, key}}
+    end
+  end
+
   @impl true
   def integrate(state, artifacts, checks, authorize) do
     with {:ok, lock} <- Journal.lock(state.journal, "integration") do
@@ -402,8 +469,6 @@ defmodule Lemieux.Writers.Worktree do
              {:ok, original} <- complete_snapshot(state.root, paths),
              :ok <- unchanged(state.root, state.base_tree, paths),
              {:ok, candidate} <- integration_candidate(state, original, artifacts) do
-          guardian = guardian(fn -> release(state, candidate) end)
-
           try do
             with {:ok, staged_checks} <- checked(checks, candidate.cwd),
                  {:ok, staged} <- complete_snapshot(candidate.cwd, paths),
@@ -412,15 +477,20 @@ defmodule Lemieux.Writers.Worktree do
                  {:ok, revision} <- Git.revision(state.root),
                  true <- revision == state.base_revision,
                  :ok <- authorize.(),
-                 :ok <- clean_index(state, paths) do
+                 # A host can wait for interactive approval. Earlier checks
+                 # cannot attest to files edited during that wait.
+                 {:ok, ^revision} <- Git.revision(state.root),
+                 :ok <- clean_index(state, paths),
+                 :ok <- unchanged(state.root, original.tree, paths),
+                 :ok <- unchanged(staged.root, staged.tree, paths) do
               transaction(state, original.tree, staged, paths, checks, staged_checks)
             else
               false -> {:error, :stale_base}
+              {:ok, _changed_revision} -> {:error, :stale_base}
               error -> error
             end
           after
-            release(state, candidate)
-            stop_guard(guardian)
+            release_allocation(state, candidate)
           end
         end
       after
@@ -496,7 +566,7 @@ defmodule Lemieux.Writers.Worktree do
   end
 
   defp integration_candidate(state, original, artifacts) do
-    with {:ok, workspace} <- allocate(state, "review", "integration", ["candidate/"]) do
+    with {:ok, workspace} <- allocate(state, "review", "integration", ["candidate/"], :candidate) do
       outcome =
         with {:ok, changes} <- Git.changed(state.root, state.base_tree, original.tree),
              :ok <- restore_tree(workspace.cwd, original.tree, Enum.map(changes, &elem(&1, 1))),
@@ -509,7 +579,7 @@ defmodule Lemieux.Writers.Worktree do
   end
 
   defp transaction(state, before, staged, paths, checks, staged_checks) do
-    key = "transaction-" <> Lemieux.ID.generate()
+    key = Map.get_lazy(state, :transaction_id, &transaction_id/0)
     later = staged.tree
 
     value = %{
@@ -545,16 +615,13 @@ defmodule Lemieux.Writers.Worktree do
                    Journal.update(
                      state.journal,
                      key,
-                     &Map.merge(&1, %{"status" => "integrated", "checks" => evidence})
+                     &Map.merge(&1, %{
+                       "status" => "integrated",
+                       "checks" => evidence,
+                       "staged_checks" => staged_checks
+                     })
                    ) do
-              {:ok,
-               %{
-                 status: :integrated,
-                 transaction_id: key,
-                 paths: paths,
-                 staged_checks: staged_checks,
-                 checks: evidence
-               }}
+              receipt(key, paths, staged_checks, evidence)
             end
 
           finish_transaction(state, key, outcome)
@@ -570,6 +637,17 @@ defmodule Lemieux.Writers.Worktree do
       stop_guard(guardian)
       outcome
     end
+  end
+
+  defp receipt(key, paths, staged_checks, evidence) do
+    {:ok,
+     %{
+       status: :integrated,
+       transaction_id: key,
+       paths: paths,
+       staged_checks: staged_checks,
+       checks: evidence
+     }}
   end
 
   defp finish_transaction(_state, _key, {:ok, _} = outcome), do: outcome

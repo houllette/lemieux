@@ -638,7 +638,16 @@ defmodule Lemieux.Writers do
     end
   end
 
-  defp successful(%{stop_reason: :stop, error: nil, entries: entries}, tools) do
+  defp successful(%{stop_reason: :stop, error: nil, entries: entries}, tools),
+    do: check_effects(entries, tools)
+
+  defp successful(result, _tools),
+    do: {:error, {:unfinished_writer, result.stop_reason, result.error}}
+
+  @doc false
+  @spec check_effects(entries :: [Lemieux.Entry.t()], tools :: [Tool.t()]) ::
+          :ok | {:error, :failed_effect}
+  def check_effects(entries, tools) do
     # A live CLI writer probed USAGE.md before creating it and passed its
     # tests, but the missing read discarded the entire patch as a failed
     # effect. Read-only observations cannot have a missing write effect.
@@ -660,9 +669,6 @@ defmodule Lemieux.Writers do
        do: {:error, :failed_effect},
        else: :ok
   end
-
-  defp successful(result, _tools),
-    do: {:error, {:unfinished_writer, result.stop_reason, result.error}}
 
   defp no_op_edit?(
          %{
@@ -765,11 +771,21 @@ defmodule Lemieux.Writers do
     reply_waiters(state)
   end
 
-  defp cancel_integration(%{integration: {task, _from}, integration_guards: guards}) do
+  defp cancel_integration(%{integration: {task, _from}, integration_guards: guards}),
+    do: cancel_integration(task, guards)
+
+  @doc false
+  @spec cancel_integration(task :: Task.t(), guards :: [pid()]) :: :ok
+  def cancel_integration(task, guards) do
     guards = collect_guards(guards)
     Task.shutdown(task, 0)
-    guards = guards |> collect_guards() |> Enum.uniq()
-    await_guards(guards, 5_000)
+    await_integration_guards(guards)
+  end
+
+  @doc false
+  @spec await_integration_guards(guards :: [pid()]) :: :ok
+  def await_integration_guards(guards) do
+    guards |> collect_guards() |> Enum.uniq() |> await_guards(5_000)
   end
 
   defp collect_guards(guards) do

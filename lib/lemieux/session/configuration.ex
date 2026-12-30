@@ -75,7 +75,8 @@ defmodule Lemieux.Session.Configuration do
         validated final results. This executable host choice is not restored.
       * `:job_limits` — optional `max_requests:` and `max_cost_usd:` ceilings
         shared by this root, its children, auxiliary requests and paid tools.
-        Accounting is checkpointed; current host limits must be supplied on resume.
+        A root continues checkpointing an existing ledger when resumed, even
+        without limits. Only ceilings supplied by the current host apply.
       * `:job_budget` — a host-owned `Lemieux.JobBudget` ledger shared with this
         session. Children inherit it; executable ledger references are never restored.
       * `:reasoning_effort` — an explicit reasoning effort, as a string, or nil

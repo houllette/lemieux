@@ -31,6 +31,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.Screen
+    alias Lemieux.TUI.TeamReview
     alias Lemieux.TUI.TodoText
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Width
@@ -70,6 +71,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec open(state :: TUI.t()) :: TUI.t()
+    def open(
+          %{session_view: %{team_review: %{summary: _}}, conversation: %{busy?: false}} = state
+        ),
+        do: TeamReview.open(state)
+
     def open(%{session_view: %{plan: [_ | _]}} = state),
       do: %{state | modal: %{kind: :plan, offset: 0}}
 

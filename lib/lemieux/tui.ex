@@ -171,6 +171,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamLaunch
+    alias Lemieux.TUI.TeamReview
+    alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.ToolsPanel
     alias Lemieux.TUI.Turn
@@ -460,7 +463,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
               statuses: [Session.tool_status()],
               command_policy: Conversation.command_policy(),
               elixir: :allow | {:deny, Lemieux.Tool.Profile.denial()},
-              delegation: Lemieux.Tool.t() | nil,
               permissions: term() | nil,
               checkpoints: Path.t() | nil
             },
@@ -546,6 +548,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 choice_model: nil,
                 discovery_ref: nil,
                 model_choices: [],
+                team_model_choices: [],
                 model_tabs: [],
                 model_tab_rows: 0,
                 model_metadata: %{},
@@ -567,7 +570,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 statuses: [],
                 command_policy: nil,
                 elixir: :allow,
-                delegation: nil,
                 # The host's `Lemieux.Extensions.Permissions` handle and
                 # checkpoint directory, or nil when the feature is off.
                 permissions: nil,
@@ -581,6 +583,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 list_all: nil,
                 start: nil,
                 new: nil,
+                team_setup: nil,
+                team_request: nil,
                 busy?: false,
                 initial_task: nil,
                 startup_status: :idle,
@@ -688,6 +692,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # `t:session_view/0`.
               session_view: %{
                 assistants: %{active: nil, ids: %{}},
+                team_models: nil,
+                team_review: nil,
                 suggestion: nil,
                 requested_access_program: nil,
                 confirmed_access_program: nil,
@@ -784,6 +790,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when kind in [ExRatatui.Event.Key, ExRatatui.Event.Paste],
          do: route_event(event, %{state | overlay: nil})
 
+    # Keep learning the real terminal size during slow provider discovery.
+    # The review uses the last resize to decide whether approval is visible.
+    defp route_event(event, %{modal: %{kind: :team_setup, launching: _}} = state)
+         when not is_struct(event, ExRatatui.Event.Resize),
+         do: TeamLaunch.waiting(event, state)
+
     defp route_event(%ExRatatui.Event.Key{} = event, %__MODULE__{modal: %{}} = state),
       do: Modal.key(event, state)
 
@@ -838,6 +850,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tasks}} = state),
       do: TaskPanel.mouse(event, state)
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_setup}} = state),
+      do: TeamSetup.mouse(event, state)
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_review}} = state),
+      do: TeamReview.mouse(event, state)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tools}} = state),
       do: ToolsPanel.mouse(event, state)
@@ -905,6 +923,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :copy_result,
       :doctor_result,
       :extension_result,
+      :team_result,
       :undo_result,
       :rewind_result,
       :mcp_prompts_result,
@@ -994,6 +1013,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:tasks_tick, session, token}, state),
       do: TaskPanel.tick_reply(state, session, token)
+
+    defp route_info({:team_launch, session, result}, state),
+      do: TeamLaunch.answer(state, session, result)
+
+    defp route_info({:team_review, session, result}, state),
+      do: TeamReview.answer(state, session, result)
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}

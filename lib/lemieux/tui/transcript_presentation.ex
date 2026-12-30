@@ -281,6 +281,10 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       %{replay | rows: rows, calls: Map.put(replay.calls, call["id"] || "tool", {call, slot})}
     end
 
+    # The wizard submits host instructions on the user's behalf. Keep them
+    # visible without giving them a copyable You frame on resume.
+    defp user_rows(%{meta: %{"authored_ranges" => []}}, text), do: split_lines(:lmx, text)
+
     # The TUI sends shell results and undo notes ahead of the prompt. Keep
     # them visible on replay, outside the block a click copies. Only split
     # the exact suffix recorded by Effects.prompt_options/2.

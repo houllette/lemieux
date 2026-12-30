@@ -23,6 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Widgets.{Block, Clear, Paragraph}
     alias Lemieux.TUI
     alias Lemieux.TUI.FirstRun
+    alias Lemieux.TUI.History
     alias Lemieux.TUI.HistorySearch
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.Pager
@@ -66,11 +67,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec close(TUI.t()) :: TUI.t()
-    def close(state), do: Notices.resume(%{state | modal: nil})
+    def close(state) do
+      # A history search can own the keyboard when discovery finishes.
+      # Let its last edit land before the wizard copies the draft. Trust
+      # and provider questions already resume startup through History.
+      if state.resume.startup_status == :ready and not is_nil(state.resume.team_request) and
+           not History.held?(state.history),
+         do: send(self(), :continue_queued)
+
+      Notices.resume(%{state | modal: nil})
+    end
 
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager
     defp module(:tasks), do: Lemieux.TUI.TaskPanel
+    defp module(:team_setup), do: Lemieux.TUI.TeamSetup
+    defp module(:team_review), do: Lemieux.TUI.TeamReview
     defp module(:tools), do: Lemieux.TUI.ToolsPanel
     defp module(:browser), do: Lemieux.TUI.BrowserPanel
     defp module(:diff), do: Lemieux.TUI.DiffPanel

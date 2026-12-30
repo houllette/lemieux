@@ -29,6 +29,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamReview
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
@@ -102,6 +103,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sync_event(state, {:model_changed, _old, model}) do
       state
+      |> update_in([Access.key!(:session_view), :team_models], fn
+        nil -> nil
+        models -> %{models | lead: model}
+      end)
       |> Suggestions.clear()
       |> reset_access_program()
       |> Choices.selected(model)
@@ -377,7 +382,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp finish_attention(state, reason, elapsed) do
       state = Notify.finished(state, elapsed)
-      if reason in [:stop, :ok], do: Submission.continue_queued(state), else: {:noreply, state}
+
+      if reason in [:stop, :ok],
+        do: state |> TeamReview.refresh() |> Submission.continue_queued(),
+        else: {:noreply, TeamReview.refresh(state, :interrupted)}
     end
 
     # A call is announced once. The event can arrive twice — a host that
@@ -645,6 +653,35 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows = TranscriptPresentation.verification_rows(entry, state.lines)
       {Handoff.verify(state, entry, rows), effects}
     end
+
+    defp present_event(
+           state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{"namespace" => "lemieux.workflow", "value" => value}
+            }},
+           effects
+         ),
+         do: {TeamReview.observe(state, value), effects}
+
+    # F5 can reopen a pending draft after /team swarm or /team orchestrate.
+    # Leave an already displayed draft alone. Confirmation checks the mode
+    # the person saw, and a late change requires another review.
+    defp present_event(
+           %{session_view: %{team_review: %{spec: _}}} = state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{
+                "namespace" => "lemieux.team",
+                "value" => %{"mode" => mode, "status" => status}
+              }
+            }},
+           effects
+         )
+         when mode in ~w(orchestrated swarm) and status in ~w(running paused),
+         do: {put_in(state.session_view.team_review.spec.mode, mode), effects}
 
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),
       do: {PlanPanel.observe(state, entry), effects}
@@ -993,8 +1030,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp resolved_question_flow(state, _event), do: state
 
-    # Re-arm task polling when background work, watches, subagents, writers,
-    # or verification begin while the task panel is closed and idle.
+    # Re-arm polling when a member wakes or other background work begins
+    # while the task panel is closed and idle.
     defp maybe_refresh_tasks(state, {:subagent, _path, {:child_started, _payload}}),
       do: TaskPanel.maybe_refresh(state)
 
@@ -1006,6 +1043,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 "lemieux.verify",
                 "lemieux.notification",
                 "lemieux.watches",
+                "lemieux.team",
+                "lemieux.team.board",
                 "lemieux.writers"
               ],
          do: TaskPanel.maybe_refresh(state)
@@ -1029,8 +1068,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp task_starting_tool?("bash", %{"background" => true}), do: true
     defp task_starting_tool?("bash", %{background: true}), do: true
 
-    defp task_starting_tool?(name, _args) when name in ~w(watch delegate subagents writers),
-      do: true
+    defp task_starting_tool?(name, _args)
+         when name in ~w(watch delegate subagents writers team team_write),
+         do: true
 
     defp task_starting_tool?(_name, _args), do: false
   end

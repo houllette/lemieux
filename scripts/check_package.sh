@@ -18,6 +18,7 @@ test -f "$package/LICENSE"
 test -f "$package/NOTICE"
 test -s "$package/docs/memory-adoption.md"
 test -s "$package/docs/browser.md"
+test -s "$package/docs/teams.md"
 test -s "$package/priv/browser/browser.js"
 test -s "$package/priv/browser/fetch.js"
 
@@ -30,6 +31,7 @@ mix run agent_definition.exs "$root/examples/agents/pr-review" "$scratch/reviewe
 # Execute the same offline host as the guide with only the unpacked
 # library on the consumer's load path. It owns its temporary stores.
 mix run "$root/examples/episodic_memory.exs"
+mix run "$root/examples/teams.exs"
 # The phases share one transcript store. It lives in the scratch directory,
 # not the consumer's tree: the transcripts record this machine's hostname and
 # paths, and a store left in the checkout is one `git add -A` from a commit.

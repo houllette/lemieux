@@ -28,6 +28,7 @@ To author a reusable agent or compare model answers on known inputs, try
 | Example | What it shows | Offline check | Live use needs |
 | --- | --- | --- | --- |
 | [`first_session.exs`](first_session.exs) | A complete embedded session with a scripted model | `mix run examples/first_session.exs` | Nothing; see [First embedded agent](../docs/first-embedded-agent.md) for a real provider |
+| [`teams.exs`](teams.exs) | A lead, a claimed task and a direct question that wakes a retained specialist | `mix run examples/teams.exs` | Nothing |
 | [`knowledge.exs`](knowledge.exs) | Cited search and a revision-checked fetch from a small in-memory handbook | `mix run examples/knowledge.exs` | Nothing |
 | [`source_memory.exs`](source_memory.exs) | A registered export gets a prior decision in a fresh session, with a check against the provider request | `mix run examples/source_memory.exs` | Nothing |
 | [`episodic_memory.exs`](episodic_memory.exs) | [Capture, correct and withdraw](../docs/memory-adoption.md) a job setting across sessions and restarts on Unix | `mix run examples/episodic_memory.exs` | Nothing |

@@ -2,12 +2,11 @@
 
 `Lemieux.Writers` splits independent implementation briefs among isolated
 top-level sessions, collects reviewable patches, and integrates accepted
-patches through one coordinator. This is an opt-in embedding API. It does
-not enable writers in ordinary `lmx` or broaden the read-only `subagents`
-tool. A host can expose writers to its model through the optional
-`Lemieux.Extensions.Writers` extension described below. No separate job server
-is required: start a batch from an existing
-parent session.
+patches through one coordinator. This page covers the opt-in batch API
+and its `Lemieux.Extensions.Writers` extension. In `lmx`, choose
+[Lemieux Teams](teams.md) from **F6**. Its retained writers use the
+same worktree and artifact machinery and a separate `team_write` tool.
+The `subagents` tool remains read-only.
 
 The parent must already have an inclusive `:job_limits` allowance or
 host-owned `:job_budget`. Writers share that exact ledger, including

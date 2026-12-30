@@ -284,7 +284,20 @@ defmodule Lemieux.Conversation do
           | :mcp_prompts
           | {:mcp_prompt, String.t(), String.t()}
           | {:resume_list, :all}
-          | {:tasks, :open | :add | :link | :cancel | :clear | :stop | :watch | :follow_up}
+          | {:team,
+             :status
+             | :members
+             | :tasks
+             | :board
+             | :message
+             | :mode
+             | :pause
+             | :resume
+             | :stop
+             | :model
+             | :lead, nil | map() | String.t() | {String.t(), String.t()}}
+          | {:tasks,
+             :open | :add | :link | :cancel | :clear | :stop | :watch | :follow_up | :steer}
 
   @type t :: %__MODULE__{
           model: String.t() | nil,

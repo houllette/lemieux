@@ -34,6 +34,8 @@ defmodule Lemieux.CLI.Runtime do
       (unfinished plans and cut-off answers are sent back), `verify` and
       `budget` (what is left of `--max-requests`),
       `Lemieux.Extensions.Delegation` unless `--no-delegate`, then
+      `Lemieux.Extensions.Team` for ordinary coding sessions unless
+      `--no-team` or `--no-delegate` was supplied,
       `Lemieux.Extensions.Search` (`grep`, `glob`),
       `Lemieux.Extensions.ApplyPatch` (for GPT-5-family models) and, last
       among the catalog shapers, `Lemieux.Extensions.Checkpoints`, which
@@ -128,8 +130,8 @@ defmodule Lemieux.CLI.Runtime do
   Explicit host session constraints (including hooks, environment, tool
   profile and budgets) are reapplied after assembly. Prompts, catalogs, host
   tools, MCP servers and harness context are composition inputs instead.
-  `start/2` overrides are the final authority for every field. This is the
-  same precedence as explicit options beside `harness:` in the library.
+  `start/2` overrides are the final host authority. When Teams is mounted,
+  the lead's inbox and completion checks follow the host's chosen hooks.
 
   On resume an internal, versioned reconstruction record supplies the
   original prompt and module catalog to the currently selected extensions.
@@ -140,6 +142,7 @@ defmodule Lemieux.CLI.Runtime do
   loaded because a transcript names them.
   """
 
+  alias Lemieux.Agent.Team
   alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Limits
@@ -153,10 +156,13 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Runtime.Recipe
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
+  alias Lemieux.CLI.TeamPlan
+  alias Lemieux.CLI.Teams
   alias Lemieux.CLI.Watches
   alias Lemieux.Environment.Credentials
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Permissions
+  alias Lemieux.Extensions.Planning
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Harness
@@ -171,7 +177,8 @@ defmodule Lemieux.CLI.Runtime do
   # includes checkpoints even without a workspace (lmx run --bare).
   # A transcript can restore tool names, so it must record them before
   # wrapping and reapply the wrappers once per resume.
-  @composition [:agent_memory, :workspace, :loaded, :checkpoints, :watches, :host]
+  @composition [:agent_memory, :teams, :workspace, :loaded, :checkpoints, :watches, :host]
+  @no_team %{recorded?: false, plan?: false, mode: nil}
 
   # Long enough for a command hook at its default 60s timeout plus whatever
   # an Elixir observer does with the transcript; a stop that outlives it
@@ -188,6 +195,7 @@ defmodule Lemieux.CLI.Runtime do
           harness: Harness.t(),
           options: keyword(),
           resume: String.t() | nil,
+          team_plan?: boolean(),
           model: String.t(),
           routes: [String.t()],
           permissions: Permissions.Handle.t() | nil,
@@ -217,6 +225,7 @@ defmodule Lemieux.CLI.Runtime do
       environment: opts[:environment],
       new?: true,
       recorded: %{},
+      team_history: @no_team,
       interactive?: interactive?(opts),
       provider: nil,
       model: options.model,
@@ -227,9 +236,11 @@ defmodule Lemieux.CLI.Runtime do
 
     # Include both loaded and host extensions so their tools survive the
     # first /elixir toggle.
+    standard = Teams.ordinary_options(%{options | elixir: false, delegate: false})
+
     with {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
          {:ok, extensions} <-
-           Recipe.extensions(%{options | elixir: false, delegate: false}, opts, context, loaded),
+           Recipe.extensions(standard, opts, context, loaded),
          catalog =
            Keyword.take(extensions, [
              :profile,
@@ -343,7 +354,7 @@ defmodule Lemieux.CLI.Runtime do
       put_in(options.host.state_dir, Keyword.get(opts, :state_dir, options.host.state_dir))
 
     with :ok <- experience_boundary(options, opts),
-         {:ok, {resume, recorded, revision}} <- snapshot(store, options.resume, opts),
+         {:ok, {resume, recorded, revision, team}} <- snapshot(store, options.resume, opts),
          {:ok, permissions} <- permissions(options, opts),
          {:ok, environment} <-
            RuntimeEnvironment.build(options, Keyword.put(opts, :permissions, permissions), store),
@@ -358,6 +369,7 @@ defmodule Lemieux.CLI.Runtime do
          context = %{
            new?: is_nil(resume),
            recorded: recorded,
+           team_history: team,
            provider: provider,
            store: store,
            model: model,
@@ -380,11 +392,13 @@ defmodule Lemieux.CLI.Runtime do
              Keyword.values(equipment),
              opts
            ),
+         equipped = restore_plan(equipped, team.plan?, options),
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
       opts =
         if options.given[:agent], do: definition_constraints(equipped, harness, opts), else: opts
 
+      opts = Teams.with_delivery(opts, harness)
       harness = constrain(harness, opts)
       memory = extensions[:agent_memory] || extensions[:definition_memory]
       harness = AgentMemory.protect(harness, memory, context)
@@ -405,6 +419,7 @@ defmodule Lemieux.CLI.Runtime do
          harness: harness,
          model: model,
          resume: resume,
+         team_plan?: team.plan?,
          routes: Routes.names(routes),
          permissions: permissions,
          sandbox: Sandbox.describe(harness.environment),
@@ -425,6 +440,20 @@ defmodule Lemieux.CLI.Runtime do
        }}
     end
   end
+
+  # On resume the catalog already contains todo. Running Planning.apply/2
+  # again would duplicate it. Restore only the projection the wizard needs
+  # for an approved plan to remain visible after compaction.
+  defp restore_plan(harness, true, options) do
+    hook = {:prepare_next_turn, &Planning.prepare/2}
+    disabled = Config.get(options.config, "disabled_extensions", [])
+
+    if "planning" in disabled or hook in (harness.hooks || []),
+      do: harness,
+      else: Harness.append_hooks(harness, [hook])
+  end
+
+  defp restore_plan(harness, false, _options), do: harness
 
   defp assembly_tools(opts, _recorded, nil, _extensions, _loaded),
     do: {:ok, Keyword.get(opts, :tools)}
@@ -449,9 +478,10 @@ defmodule Lemieux.CLI.Runtime do
   @spec start(prepared :: prepared(), overrides :: keyword()) :: {:ok, pid()} | {:error, term()}
   def start(%{harness: harness, options: options, resume: resume} = prepared, overrides \\ [])
       when is_list(overrides) do
-    options = Limits.merge(options, overrides)
+    options = Limits.merge(options, Teams.with_delivery(overrides, harness))
 
-    with :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
+    with :ok <- check_plan(prepared, options),
+         :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
          {:ok, options} <-
            AgentMemory.runtime_options(options, harness.environment, prepared[:agent_memory_root]),
          {:ok, _supervisor} <- mount(options) do
@@ -466,6 +496,16 @@ defmodule Lemieux.CLI.Runtime do
       start_watches(result, session_opts)
     end
   end
+
+  # A host may replace hooks at either stage. Withholding Teams must not
+  # give the lead ordinary write access before its plan has been approved.
+  defp check_plan(%{team_plan?: true, harness: harness}, options) do
+    if TeamPlan.workflow_hooks?(Keyword.get(options, :hooks, harness.hooks)),
+      do: :ok,
+      else: {:error, "Enable planning and keep the workflow hooks to resume this team session."}
+  end
+
+  defp check_plan(_prepared, _options), do: :ok
 
   defp start_watches({:ok, session}, opts) do
     case Watches.start(session, opts) do
@@ -548,7 +588,7 @@ defmodule Lemieux.CLI.Runtime do
     snapshot = snapshot(store, options.resume, opts)
     opts = Keyword.put(opts, :resume_snapshot, {store, options.resume, snapshot})
 
-    with {:ok, {_id, recorded, _revision}} <- snapshot,
+    with {:ok, {_id, recorded, _revision, _team}} <- snapshot,
          true <- Discovery.composed?(recorded["system"]) do
       discover(options, opts)
     else
@@ -705,12 +745,17 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec resume_options(options :: Options.t(), id :: String.t()) :: Options.t()
   def resume_options(%Options{} = options, id) when is_binary(id) do
+    # Withholding Teams applies to the whole sitting. A positive request
+    # belongs to the initial conversation and cannot equip other history.
+    flags = Options.memory_flags()
+    retained = if options.given[:team] == false, do: [:team | flags], else: flags
+
     %{
       options
       | resume: id,
         system: nil,
         mcp_config: nil,
-        given: Keyword.take(options.given, Options.memory_flags())
+        given: Keyword.take(options.given, retained)
     }
   end
 
@@ -837,7 +882,7 @@ defmodule Lemieux.CLI.Runtime do
   # configuration and the session registry both address the transcript by id, and
   # a shorthand reaching either reads as a session with no recorded configuration
   # — which silently resumes on this build's default model.
-  defp snapshot(_store, nil, _opts), do: {:ok, {nil, %{}, nil}}
+  defp snapshot(_store, nil, _opts), do: {:ok, {nil, %{}, nil, @no_team}}
 
   defp snapshot(store, reference, opts) do
     case opts[:resume_snapshot] do
@@ -849,13 +894,52 @@ defmodule Lemieux.CLI.Runtime do
   defp read_snapshot(store, reference) do
     with {:ok, id} <- Shorthand.resolve(store, reference),
          {:ok, entries} <- Lemieux.Store.read(store, id) do
-      recorded =
-        Enum.reduce(entries, %{}, fn
-          %{type: :session, payload: config}, _previous -> config
-          _entry, previous -> previous
-        end)
+      # A sitting with --no-team records a reduced catalog. Keep the earlier
+      # mount separate from today's grants, or the next resume strands a
+      # pending plan. A workflow document alone cannot grant team tools.
+      {recorded, team} = Enum.reduce(entries, {%{}, @no_team}, &snapshot_entry(&1, &2, id))
 
-      {:ok, {id, recorded, Lemieux.Transcript.revision(entries)}}
+      {:ok, {id, recorded, Lemieux.Transcript.revision(entries), team}}
+    end
+  end
+
+  defp snapshot_entry(%{type: :session, payload: config}, {_, team}, _id),
+    do: {config, %{team | recorded?: team.recorded? or Teams.recorded?(config)}}
+
+  defp snapshot_entry(
+         %{type: :extension_state} = entry,
+         {config, %{plan?: false} = team} = previous,
+         _id
+       ) do
+    if TeamPlan.required_entry?(entry),
+      do: {config, %{team | plan?: true, mode: recorded_mode(entry)}},
+      else: previous
+  end
+
+  # An operator can change how the team assigns work after launch. Only
+  # the current lead's own checkpoints can supersede its original brief.
+  defp snapshot_entry(
+         %{
+           type: :extension_state,
+           payload: %{
+             "namespace" => "lemieux.team",
+             "value" => %{"lead_id" => id, "mode" => mode}
+           }
+         },
+         {config, %{plan?: true} = team},
+         id
+       )
+       when mode in ~w(orchestrated swarm),
+       do: {config, %{team | mode: mode}}
+
+  defp snapshot_entry(_entry, previous, _id), do: previous
+
+  # A wizard can close before the first coordinator exists. Recover the
+  # chosen mode from its brief. Model routes remain current host decisions.
+  defp recorded_mode(entry) do
+    case entry.payload["value"]["required_plan"]["brief"] do
+      %{"mode" => mode} when mode in ~w(orchestrated swarm) -> mode
+      _ -> nil
     end
   end
 
@@ -904,6 +988,13 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec stop_session(session :: pid()) :: :ok
   def stop_session(session) when is_pid(session) do
+    # A DOWN message alone cannot preserve a writer's manifest on a
+    # transcript that has already closed. The VM may also halt immediately.
+    Team.detach(session)
+    stop_process(session)
+  end
+
+  defp stop_process(session) do
     GenServer.stop(session, :normal, @stop_timeout)
   catch
     :exit, _reason -> :ok
@@ -917,9 +1008,15 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec stop_sessions(supervisor :: atom()) :: :ok
   def stop_sessions(supervisor) when is_atom(supervisor) do
-    supervisor
-    |> Lemieux.sessions()
-    |> Enum.each(fn {_id, session} -> stop_session(session) end)
+    sessions = Lemieux.sessions(supervisor)
+
+    # Registry order may put a member ahead of its lead. Give the team
+    # ownership of every child's final receipt before stopping either.
+    for {id, session} <- sessions, {:ok, _} <- [Team.lookup(supervisor, id)] do
+      Team.detach(session)
+    end
+
+    Enum.each(sessions, fn {_id, session} -> stop_process(session) end)
   end
 
   defp maybe_put(opts, _key, nil), do: opts

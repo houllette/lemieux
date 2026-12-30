@@ -37,6 +37,12 @@ defmodule Lemieux.Writers.Artifact do
   @doc "Checks manifest identity and both complete files before integration."
   @spec verify(artifact :: t()) :: :ok | {:error, term()}
   def verify(%__MODULE__{} = artifact) do
+    with {:ok, _patch, _report} <- read_verified(artifact), do: :ok
+  end
+
+  @doc false
+  @spec read_verified(artifact :: t()) :: {:ok, binary(), binary()} | {:error, :artifact_changed}
+  def read_verified(%__MODULE__{} = artifact) do
     with true <- valid_shape?(artifact),
          true <- artifact.digest == digest(artifact),
          {:ok, patch} <- File.read(artifact.patch_path),
@@ -46,7 +52,7 @@ defmodule Lemieux.Writers.Artifact do
          {:ok, stored} <- File.read(manifest_path(artifact)),
          {:ok, decoded} <- JSON.decode(stored),
          true <- decoded == manifest(artifact) do
-      :ok
+      {:ok, patch, report}
     else
       _invalid -> {:error, :artifact_changed}
     end

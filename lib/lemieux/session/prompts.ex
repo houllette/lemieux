@@ -350,15 +350,11 @@ defmodule Lemieux.Session.Prompts do
   def finish_hook(state, {:notification, id, original, turns}, {:ok, text}),
     do: accept_notification(Input.transformed(state, original, text), id, text, turns)
 
-  def finish_hook(state, {:notification, _id, _text, _turns}, {:deny, reason}),
-    do: finish_hook(state, {:follow_up, ""}, {:deny, reason})
+  def finish_hook(state, {:notification, id, _text, _turns}, {:deny, reason}),
+    do: reject_follow_up(state, id, "follow-up denied: #{inspect(reason)}")
 
-  def finish_hook(state, {:follow_up, _original}, {:deny, reason}) do
-    state
-    |> Input.clear()
-    |> Core.append({:error, %{"reason" => "follow-up denied: #{inspect(reason)}"}, nil})
-    |> Recovery.maybe_follow_up()
-  end
+  def finish_hook(state, {:follow_up, _original}, {:deny, reason}),
+    do: reject_follow_up(state, nil, "follow-up denied: #{inspect(reason)}")
 
   def finish_hook(state, {:prepare_next_turn, original}, {:ok, %Request{} = request}) do
     # A held preparation hook owns its request copy. A service-mode change
@@ -472,7 +468,9 @@ defmodule Lemieux.Session.Prompts do
     if follow_ups == :drain, do: Recovery.maybe_follow_up(state), else: state
   end
 
-  defp drop_or_keep_follow_ups(state, :drop), do: %{state | reversed_follow_ups: []}
+  defp drop_or_keep_follow_ups(state, :drop),
+    do: %{state | reversed_follow_ups: [], defer_follow_ups?: false}
+
   defp drop_or_keep_follow_ups(state, _keep), do: state
 
   @doc "Settles the interrupted hook action and reports the failure to its caller."
@@ -505,17 +503,11 @@ defmodule Lemieux.Session.Prompts do
     Input.clear(%{state | aside: nil})
   end
 
-  defp finish_crashed_hook(state, {:follow_up, _text}, reason) do
-    Logger.warning("lemieux: follow-up hook failed: #{Exception.format_exit(reason)}")
+  defp finish_crashed_hook(state, {:follow_up, _text}, reason),
+    do: crashed_follow_up(state, nil, reason)
 
-    state
-    |> Input.clear()
-    |> Core.append({:error, %{"reason" => "follow-up hook failed"}, nil})
-    |> Recovery.maybe_follow_up()
-  end
-
-  defp finish_crashed_hook(state, {:notification, _id, _text, _turns}, reason),
-    do: finish_crashed_hook(state, {:follow_up, ""}, reason)
+  defp finish_crashed_hook(state, {:notification, id, _text, _turns}, reason),
+    do: crashed_follow_up(state, id, reason)
 
   defp finish_crashed_hook(state, {:prepare_next_turn, _request}, reason) do
     Requests.request_hook_failed(state, {:crashed, reason})
@@ -524,6 +516,22 @@ defmodule Lemieux.Session.Prompts do
   defp finish_crashed_hook(state, {:stop, stop_reason}, reason) do
     Logger.warning("lemieux: stop hook failed: #{Exception.format_exit(reason)}")
     finish_stop(state, stop_reason)
+  end
+
+  defp crashed_follow_up(state, id, reason) do
+    Logger.warning("lemieux: follow-up hook failed: #{Exception.format_exit(reason)}")
+    reject_follow_up(state, id, "follow-up hook failed")
+  end
+
+  # Rejection precedes begin_run/1, so there is no :finished event. Link the
+  # error to its notification so the owner can release a reserved work slot.
+  defp reject_follow_up(state, id, reason) do
+    payload = if id, do: %{"source" => "notification", "notification_id" => id}, else: %{}
+
+    state
+    |> Input.clear()
+    |> Core.append({:error, Map.put(payload, "reason", reason), nil})
+    |> Recovery.maybe_follow_up()
   end
 
   defp reply_cancelled_hook(%{action: {:prompt, from, _text, _literal?}}),

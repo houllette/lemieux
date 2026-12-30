@@ -332,19 +332,14 @@ defmodule Lemieux.Session.Mailbox do
   end
 
   def message(
-        {:DOWN, ref, :process, _owner, _reason},
+        {:DOWN, ref, :process, owner, _reason},
         %{work_owner_monitors: monitors} = state
       )
       when is_map_key(monitors, ref) do
     {id, monitors} = Map.pop(monitors, ref)
     state = Delegation.reconcile(state, id)
-
-    {:noreply,
-     %{
-       state
-       | work_owner_monitors: monitors,
-         subagent_groups: Map.delete(state.subagent_groups, id)
-     }}
+    state = %{state | work_owner_monitors: monitors}
+    {:noreply, Recovery.release_work_owner(state, id, owner, :drain)}
   end
 
   def message({{:waiter_down, tag}, _ref, :process, _pid, _reason}, state),

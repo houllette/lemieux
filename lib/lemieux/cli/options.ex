@@ -97,6 +97,7 @@ defmodule Lemieux.CLI.Options do
   alias Lemieux.CLI.Extensions
   alias Lemieux.CLI.Limits
   alias Lemieux.CLI.OAuth
+  alias Lemieux.CLI.Teams
 
   # The first row of `Lemieux.CLI.Models.recommended/0`, which a test keeps
   # equal (a module attribute computed from that table would make this
@@ -282,6 +283,9 @@ defmodule Lemieux.CLI.Options do
              oauth_client_id: [:string, :keep],
              elixir: :boolean,
              delegate: :boolean,
+             team: :boolean,
+             team_model: :string,
+             swarm: :boolean,
              extension: [:string, :keep],
              user_extensions: :boolean,
              extension_dir: [:string, :keep],
@@ -323,7 +327,7 @@ defmodule Lemieux.CLI.Options do
     tui: @common ++ @agent ++ @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string],
     run: [agent: [:string, :keep]] ++ @memory ++ @run_switches,
     jobs: @run_switches,
-    acp: @common ++ @agent,
+    acp: @common ++ Keyword.drop(@agent, [:team, :team_model, :swarm]),
     status: @common ++ @agent,
     browser:
       @common ++
@@ -351,6 +355,7 @@ defmodule Lemieux.CLI.Options do
     with {parsed, rest, []} <- OptionParser.parse(argv, strict: switches, aliases: @aliases),
          :ok <- check_caching(parsed[:prompt_caching]),
          {:ok, config} <- Config.from_cli(parsed, @default_model),
+         :ok <- Teams.validate(parsed, config, delegate(parsed, config)),
          :ok <- BrowserSettings.validate(parsed, config),
          {:ok, limits} <- Limits.parse(parsed, config),
          {:ok, clients} <- oauth_clients(parsed),
