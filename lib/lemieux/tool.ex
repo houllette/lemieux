@@ -175,6 +175,7 @@ defmodule Lemieux.Tool do
           optional(:tool_descriptor) => map(),
           optional(:tool_output_bytes) => pos_integer(),
           optional(:deadline_ms) => pos_integer(),
+          optional(:clock) => Lemieux.Clock.t(),
           optional(:hooks) => Lemieux.Hooks.t(),
           optional(:execution) => Lemieux.Execution.t(),
           optional(:root_session_id) => String.t(),

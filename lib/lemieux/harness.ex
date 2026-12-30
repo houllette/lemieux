@@ -125,6 +125,7 @@ defmodule Lemieux.Harness do
           max_cost_usd: number() | nil,
           max_requests: pos_integer() | nil,
           deadline_ms: pos_integer() | nil,
+          time_limit_at_ms: integer() | nil,
           job_limits: keyword() | nil,
           tool_timeout_ms: pos_integer() | nil,
           tool_output_bytes: pos_integer() | nil,
@@ -183,7 +184,7 @@ defmodule Lemieux.Harness do
   @session_fields ~w(system tools host_tools disabled_tools tool_profile hooks compaction messages
                      guard environment contributions mcp_servers mcp_transports mcp_auth
                      mcp_stdio_launcher mcp_grace_ms provider_retry max_turns max_cost_usd
-                     max_requests deadline_ms job_limits tool_timeout_ms tool_output_bytes
+                     max_requests deadline_ms time_limit_at_ms job_limits tool_timeout_ms tool_output_bytes
                      approval_timeout approval_mode approval_ttl_ms approval_context ingress
                      input_capture_bytes input_capture_ttl_ms context_window
                      context_window_fallback auto_compaction compact_at compaction_window_cap

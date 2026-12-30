@@ -9,6 +9,14 @@ API.
 
 ## Unreleased
 
+- Show Codex Pooler’s reported response cost or, when usage and an exact
+  standard OpenAI tariff are available, a labeled API-equivalent estimate.
+  Offer faster service tiers when the pool advertises them, and don’t offer
+  persistent reasoning on its public Responses endpoint.
+- Add an optional [session time limit](docs/cli.md#session-time-limit)
+  to `lmx` and `lmx run`. Use `--time-limit 15m` to set a cutoff that
+  survives restarts. After a provider failure, `lmx run --resume SESSION
+  --retry` reuses recorded tool results and the remaining allowance.
 - Add [Lemieux Teams](docs/teams.md). Both `lmx` and `lmx run` still
   start an ordinary session with read-only scouts. Open **F6**, type
   `/team` or start with `--team` or `--swarm`. The terminal wizard

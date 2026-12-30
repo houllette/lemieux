@@ -324,15 +324,22 @@ defmodule Lemieux.CLI.Options do
     # Credo caps it at. The terminal UI's alone, so `lmx run --prompt` is
     # named as not applying rather than dropped: `run` takes its prompt as
     # an argument.
-    tui: @common ++ @agent ++ @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string],
-    run: [agent: [:string, :keep]] ++ @memory ++ @run_switches,
+    tui:
+      @common ++
+        @agent ++
+        @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string, time_limit: :string],
+    run:
+      [agent: [:string, :keep], time_limit: :string, retry: :boolean] ++ @memory ++ @run_switches,
     jobs: @run_switches,
     acp: @common ++ Keyword.drop(@agent, [:team, :team_model, :swarm]),
     status: @common ++ @agent,
     browser:
       @common ++
         @browser ++ [permission_mode: :string, sandbox: :boolean, hooks: :string, json: :boolean],
-    explain: @common ++ @agent ++ @memory ++ [agent: [:string, :keep], explain_against: :string],
+    explain:
+      @common ++
+        @agent ++
+        @memory ++ [agent: [:string, :keep], explain_against: :string, time_limit: :string],
     log: @common ++ [jsonl: :boolean],
     request: @common,
     fork: @common ++ [at: :string, at_seq: :integer, at_turn: :integer, unsafe: :boolean]

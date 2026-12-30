@@ -25,6 +25,8 @@ defmodule Lemieux.Conversation.Messages do
 
   @doc "Explains a session or provider failure in a form suitable for display."
   @spec describe(reason :: term()) :: String.t()
+  def describe(:deadline_exceeded), do: Errors.describe(:deadline_exceeded)
+
   def describe({:missing_api_key, provider, hint}),
     do: "no API key for #{provider} · set #{key_variable(hint)}"
 

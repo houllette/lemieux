@@ -401,6 +401,7 @@ defmodule Lemieux.Session.Requests do
     %{
       id: state.id,
       input_bytes: bytes,
+      time_limited?: not is_nil(Map.get(state, :time_limit)),
       execution: state.execution,
       limiter: state.provider_limiter,
       limit_key: Accounting.provider_limit_key(state),

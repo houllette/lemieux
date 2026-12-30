@@ -818,6 +818,11 @@ no stored session, is a usage error. A resumed session takes its configuration f
 that recorded a workspace layer, today's workspace replaces it, as in the
 terminal UI.
 
+If the last provider request failed, `lmx run --resume SESSION --retry`
+uses the saved conversation without adding another prompt. Pass the session
+id or name explicitly. See [Session time limit](#session-time-limit) for
+what happens to a timed session during recovery.
+
 ### Output formats
 
 `--output-format text` is the default: the answer on standard output,
@@ -874,7 +879,7 @@ writes its sentence there.
 | 1 | anything else: an unexpected error, a session open in another `lmx`, an answer cut short (`length`) |
 | 2 | usage: a flag, an argument, a missing prompt, a model specification, a `--resume` that names no stored session, or the configuration was wrong |
 | 3 | credentials: no API key, or the provider refused the one given |
-| 4 | a limit stopped the work: requests, spend, turns, or no progress |
+| 4 | a limit on time, requests, spend, turns or lack of progress stopped the work |
 | 5 | the work was cancelled |
 | 6 | the provider failed or refused, after the session's own retries |
 
@@ -929,11 +934,13 @@ flags are in `lmx help mcp` and the builder flags in `lmx help learning`.
 | `-C, --cwd DIR` | Run as if started in `DIR` |
 | `-c, --continue` | Resume the newest session that ran in this directory |
 | `--resume SESSION` | Continue a stored session, by id or name |
+| `--retry` | With `lmx run --resume SESSION`, repeat the last failed provider request without a prompt |
 | `--prompt TEXT` | In the [terminal UI](#terminal-ui), send `TEXT` as the first message or prefill the goal with `--team` or `--swarm` |
 | `--permission-mode MODE` | Ask before tools change things: `ask`, `accept_edits`, `auto`, `full_auto` or `read_only`. Default `auto`: workspace edits run automatically; commands do so only in an available sandbox (`lmx help permissions`) |
 | `--sandbox` | Run commands in macOS Seatbelt or Linux bubblewrap (`lmx help sandbox`) |
 | `--config PATH` | The personal JSON configuration; default `~/.lmx/config.json`. `none` reads no config file and, unless `LMX_HOME` is set, keeps no state (no history, checkpoints, log or remembered model); transcripts, MCP tokens and crash dumps still go under `~/.lmx` unless their own options move them ([Running with no configuration](configuration.md#running-with-no-configuration)) |
 | `--max-turns N`, `--max-requests N`, `--max-cost-usd N` | [Session limits](#session-limits) |
+| `--time-limit DURATION` | Set a [session time limit](#session-time-limit), for example `15m` |
 | `--router direct\|ixway\|NAME` | Select direct, Ixway, [Codex Pooler](providers.md#use-codex-pooler), or a [model route an extension registers](extensions.md#adding-a-model-route) |
 | `--ixway URL` | Use the [Ixway inference pipeline](ixway.md) with an instance origin |
 | `--base-url URL` | Use a provider-compatible API gateway (not an HTTP proxy) |
@@ -1064,11 +1071,51 @@ value applies.
   runtime enforces, not a limit the provider enforces on your bill; use a
   request limit when a route cannot price requests.
 
-On resume, the limits you give now replace the recorded ones, limits you omit
-keep their recorded values, and requests and spend already made still count.
+On resume, requests and spend already made still count. Limits you omit
+keep their recorded values. New limits replace recorded ones except for
+the cutoff and request caps of a [timed session](#session-time-limit).
 For example, `lmx --resume SESSION --max-total-requests 50` keeps any
 recorded total dollar ceiling when no current setting supplies one.
 An embedding host sets its own limits through its session options.
+
+### Session time limit
+
+There is no session time limit by default. To set one, pass a positive
+whole number followed by `ms`, `s`, `m` or `h`.
+
+```sh
+lmx --time-limit 2h
+lmx run --time-limit 15m --max-requests 40 "Review the pending changes"
+```
+
+The clock starts during session setup. It runs across prompts, tool calls,
+approval waits and retries. Time offline counts. `/doctor` shows the UTC
+cutoff. In `lmx run`, the session banner shows it on standard error and the
+JSON result includes `time_limit_at`. The first `stream-json` session event
+includes the same timestamp.
+
+With the default budget extension, the model sees the cutoff and can call
+`curr_time` to read UTC. The session can finish early. The limit leaves
+reasoning effort unchanged. Disabling the budget extension removes these
+prompts and the clock tool while keeping the time limit in force.
+
+After a recorded provider failure, retry from the saved conversation.
+
+```sh
+lmx run --resume SESSION --retry
+```
+
+In the terminal UI, open `lmx --resume SESSION` and type `/retry`. The
+retry includes completed tool results without executing those calls again.
+The failed attempt counts toward the request allowance. Resuming a timed
+session can shorten its remaining time or lower `--max-requests` and
+`--max-total-requests`. A longer duration or higher request cap cannot
+extend the original allowance.
+
+At the cutoff, Lemieux cancels active work, drops queued input and keeps
+the transcript available for inspection. `lmx run` exits 4 with the stop
+reason `deadline_exceeded`. Start a new session for more time. A retry
+requires a provider failure and cannot reopen an expired session.
 
 ## Environment variables
 

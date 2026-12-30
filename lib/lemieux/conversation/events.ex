@@ -506,6 +506,9 @@ defmodule Lemieux.Conversation.Events do
   def event(conversation, {:finished, :cancelled}),
     do: finished(conversation, [{:say, "cancelled"}], :cancelled)
 
+  def event(conversation, {:finished, :deadline_exceeded}),
+    do: finished(conversation, [{:say, Messages.describe(:deadline_exceeded)}], :budget)
+
   def event(conversation, {:finished, {:budget, %{spent: spent, estimate: estimate, cap: cap}}}),
     do:
       finished(

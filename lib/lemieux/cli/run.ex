@@ -83,6 +83,7 @@ defmodule Lemieux.CLI.Run do
   alias Lemieux.CLI.Sanitize
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.Startup.Checks
+  alias Lemieux.Clock
   alias Lemieux.Context
   alias Lemieux.Conversation
   alias Lemieux.Conversation.Doctor
@@ -151,7 +152,7 @@ defmodule Lemieux.CLI.Run do
          {:ok, contract, opts} <- usage(result_contract(contract, options, opts)),
          {:ok, options, opts} <- usage(ExtensionExperience.prepare(options, opts)),
          :ok <- usage(Checks.one_of_continue_or_resume(options)),
-         {:ok, prompt} <- usage(prompt(options.argv, opts)) do
+         {:ok, prompt} <- usage(submission(options, opts)) do
       opts = Keyword.drop(opts, [:stdin, :stdin_terminal?])
 
       start(
@@ -255,6 +256,15 @@ defmodule Lemieux.CLI.Run do
   defp with_contract(contract, opts) do
     extensions = Keyword.get(opts, :extensions, []) ++ [{FinalResult, schema: contract.schema}]
     {:ok, contract, Keyword.put(opts, :extensions, extensions)}
+  end
+
+  defp submission(options, opts) do
+    cond do
+      not Keyword.get(options.given, :retry, false) -> prompt(options.argv, opts)
+      not is_binary(options.resume) -> {:error, "--retry requires --resume SESSION"}
+      options.argv != [] -> {:error, "--retry reuses the saved request and takes no prompt"}
+      true -> {:ok, {:retry, []}}
+    end
   end
 
   defp prompt(argv, opts) do
@@ -461,13 +471,14 @@ defmodule Lemieux.CLI.Run do
   defp converse(session, {prompt, input}, out, startup_notices) do
     id = Session.id(session)
     info = info(session)
+    out = Map.put(out, :time_limit, time_limit(info))
     announce(out, info, id, startup_notices)
     out = Map.put(out, :undo, undo_watch(out.checkpoints, info))
 
     program_status(out, :working)
 
     input = Keyword.merge(input, literal: is_binary(out.agent), on_event: &progress(out, &1))
-    result = session |> Session.await(prompt, input) |> settle_delegation(session)
+    result = session |> submit(prompt, input) |> settle_delegation(session)
     outcome = Map.put(outcome(id, result), :verification, verification(session))
     outcome = memory_result(outcome, out.memory, result)
     outcome = validate_result(outcome, session, Map.get(out, :contract))
@@ -481,6 +492,9 @@ defmodule Lemieux.CLI.Run do
     program_status(out, completed_status(outcome.category))
     status(outcome.category)
   end
+
+  defp submit(session, :retry, input), do: Session.Await.retry(session, input)
+  defp submit(session, prompt, input), do: Session.await(session, prompt, input)
 
   # The coordinator and the CLI observe :finished independently. At an
   # abnormal stop the coordinator can still be settling a cancelled request.
@@ -552,14 +566,15 @@ defmodule Lemieux.CLI.Run do
   defp announce(%{format: :stream_json} = out, info, id, startup_notices) do
     # A stream consumer needs the session identity before any of its notices.
     # The automatic-policy fallback exposed the reverse ordering on Linux.
-    emit(out, %{
+    event = %{
       "type" => "session",
       "session_id" => id,
       "name" => Shorthand.of(id),
       "model" => out.model,
       "context_window" => window(info)
-    })
+    }
 
+    emit(out, Map.merge(event, out.time_limit))
     notices(out, startup_notices)
   end
 
@@ -576,7 +591,14 @@ defmodule Lemieux.CLI.Run do
           "session #{id} · #{Shorthand.of(id)} · #{out.model} (#{thousands(tokens)} window)"
         )
     end
+
+    if cutoff = out.time_limit["time_limit_at"], do: say(out, "Session time limit is #{cutoff}.")
   end
+
+  defp time_limit(%{time_limit_at_ms: ms}) when is_integer(ms),
+    do: %{"time_limit_at" => Clock.utc_iso8601(ms)}
+
+  defp time_limit(_), do: %{}
 
   defp thousands(tokens) when tokens >= 10_000, do: "#{div(tokens, 1000)}k-token"
   defp thousands(tokens), do: "#{tokens}-token"
@@ -798,11 +820,15 @@ defmodule Lemieux.CLI.Run do
     do: %{
       session_id: id,
       text: "",
-      stop_reason: nil,
+      stop_reason: if(reason == :deadline_exceeded, do: reason),
       error: reason,
       usage_fields: %{"usage" => nil},
-      category: :other
+      category: admission_category(reason)
     }
+
+  defp admission_category(:deadline_exceeded), do: :limit
+  defp admission_category(:nothing_to_retry), do: :usage
+  defp admission_category(_), do: :other
 
   # Session.await returns just this prompt's entries. Its direct usage is
   # the existing CLI contract. Only durable child receipts count here,
@@ -953,6 +979,8 @@ defmodule Lemieux.CLI.Run do
 
   defp message(_out, %{loop_stop: %{} = limit}), do: Conversation.loop_stop_message(limit)
 
+  defp message(_out, %{stop_reason: :deadline_exceeded}), do: Errors.describe(:deadline_exceeded)
+
   defp message(_out, %{error: nil, stop_reason: reason}),
     do: "session did not complete: #{inspect(reason)}"
 
@@ -971,7 +999,7 @@ defmodule Lemieux.CLI.Run do
       "exit_status" => Errors.exit_status(outcome.category)
     }
 
-    result = Map.merge(result, outcome.usage_fields)
+    result = result |> Map.merge(outcome.usage_fields) |> Map.merge(out.time_limit)
     if outcome[:memory], do: Map.put(result, "memory", outcome.memory), else: result
   end
 

@@ -231,6 +231,7 @@ defmodule Lemieux.Session do
   alias Lemieux.Session.MCPQuery
   alias Lemieux.Session.Notification
   alias Lemieux.Session.Prompts
+  alias Lemieux.Session.TimeLimit
   alias Lemieux.Session.Window
   alias Lemieux.Supervisor, as: Sup
   alias Lemieux.Tool
@@ -317,7 +318,8 @@ defmodule Lemieux.Session do
   `requests` counts direct provider requests so far, which is what
   `max_requests` bounds. `ready?` is false while startup MCP connections are
   still running; `mcp` is where each stands. `context_window_known?` is false
-  when compaction is sizing itself against the fallback.
+  when compaction is sizing itself against the fallback. `time_limit_at_ms`
+  is the enforced UTC cutoff in Unix milliseconds, or `nil`.
   """
   @type info :: %{
           id: String.t(),
@@ -340,6 +342,7 @@ defmodule Lemieux.Session do
           max_turns: pos_integer(),
           requests: non_neg_integer(),
           max_requests: pos_integer() | nil,
+          time_limit_at_ms: integer() | nil,
           spent_usd: number() | nil,
           max_cost_usd: number() | nil,
           usage: %{direct: Usage.t(), delegated: Usage.t(), total: Usage.t()},
@@ -425,14 +428,13 @@ defmodule Lemieux.Session do
   @doc """
   Sends a prompt, starting a turn.
 
-  Returns as soon as the turn has started; the answer arrives at the
-  subscriber. Returns `{:error, :busy}` when a turn is already running: a
-  second prompt would be folded into a request that has already been sent, and
-  silently dropped. `steer/2` is how you speak to a session that is working.
+  The answer arrives at the subscriber. A running turn returns
+  `{:error, :busy}` to another prompt. Use `steer/2` while it is working.
+  A session past its time limit returns `{:error, :deadline_exceeded}`.
   """
   @spec prompt(session :: session(), text :: String.t()) ::
           :ok
-          | {:error, :busy | :cancelled}
+          | {:error, :busy | :cancelled | :deadline_exceeded}
           | {:error, {:hook_denied, String.t()} | {:hook_failed, term()}}
   def prompt(session, text) when is_binary(text),
     do: submit_prompt(session, text, :infinity)
@@ -510,7 +512,7 @@ defmodule Lemieux.Session do
   """
   @spec aside(session :: session(), aside :: Aside.t()) ::
           :ok
-          | {:error, :busy | :cancelled}
+          | {:error, :busy | :cancelled | :deadline_exceeded}
           | {:error, {:hook_denied, String.t()} | {:hook_failed, term()}}
   def aside(session, %Aside{} = aside) do
     GenServer.call(session, {:aside, aside, OpenTelemetry.capture_contexts()}, :infinity)
@@ -530,7 +532,8 @@ defmodule Lemieux.Session do
   something did.
   """
   @spec refresh(session :: session()) ::
-          {:ok, non_neg_integer()} | {:error, :busy | :cancelled | {:refresh_failed, term()}}
+          {:ok, non_neg_integer()}
+          | {:error, :busy | :cancelled | :deadline_exceeded | {:refresh_failed, term()}}
   def refresh(session), do: GenServer.call(session, :refresh, :infinity)
 
   @doc """
@@ -902,23 +905,17 @@ defmodule Lemieux.Session do
   @doc """
   Sends the request that just failed again, keeping everything before it.
 
-  A provider failure ends the turn with an `:error` entry and leaves the
-  session idle, which is honest and also where a person's afternoon of tool
-  results sat behind one gateway hiccup with no way back but a new prompt.
-  This is the way back: the next request is built from the transcript as
-  it stands — the tool results already recorded, the error entry left in
-  place as history — and the model answers the request again. Whatever it had
-  said before the failure is on the transcript as a partial entry, for the
-  record, and is not sent: continuing someone's half-sentence as though it
-  were a finished answer is what a provider calls a prefill, and one refuses
-  it outright when the model was thinking.
+  Rebuilds the request from the transcript, including completed tool results
+  even after a resume. The error and any partial answer stay in history.
+  Sending a partial answer as a completed message would ask the provider to
+  continue a prefill, which some providers reject during reasoning.
 
-  Only a turn that ended in a provider failure can be retried. A turn that
-  stopped at its turn budget, or one that was cancelled, was not cut off by
-  anything a retry would change. Returns `{:error, :busy}` while a turn is
-  running and `{:error, :nothing_to_retry}` otherwise.
+  Only a provider failure can be retried. Returns `{:error, :busy}` during
+  work, `{:error, :deadline_exceeded}` after the session time limit and
+  `{:error, :nothing_to_retry}` when there is no failed request.
   """
-  @spec retry(session :: session()) :: :ok | {:error, :busy | :nothing_to_retry}
+  @spec retry(session :: session()) ::
+          :ok | {:error, :busy | :nothing_to_retry | :deadline_exceeded}
   def retry(session), do: GenServer.call(session, :retry)
 
   @doc """
@@ -1128,9 +1125,9 @@ defmodule Lemieux.Session do
   What the session has used of the bounds its host set, and what they are.
 
   `spent_usd` against `max_cost_usd`, for a bounded external operation;
-  `requests` against `max_requests`, counted as `info/1` counts them; and the
-  `:deadline_ms` the host gave, with `time_left_ms` of it on the session's
-  clock (`0` once it has passed). A bound the host did not set is `nil`.
+  `requests` against `max_requests`, counted as `info/1` counts them. The
+  earlier of the advisory deadline and the time limit supplies `deadline_ms`
+  and `time_left_ms` (`0` once reached). An absent bound is `nil`.
   `job` is the inclusive shared ledger snapshot, or `nil` without one.
   `Lemieux.Extensions.Budget` reads this to tell the model what it has left.
   """
@@ -1370,7 +1367,7 @@ defmodule Lemieux.Session do
   middle of one.
   """
   @spec compact(session :: session(), timeout :: timeout()) ::
-          {:ok, map()} | {:error, :busy | :nothing_to_do | String.t()}
+          {:ok, map()} | {:error, :busy | :deadline_exceeded | :nothing_to_do | String.t()}
   def compact(session, timeout \\ :timer.minutes(2)),
     do: GenServer.call(session, :compact, timeout)
 
@@ -1473,16 +1470,17 @@ defmodule Lemieux.Session do
   def handle_continue(continuation, state), do: Boot.continue_with(continuation, state)
 
   @impl GenServer
-  def handle_call(request, from, state), do: Calls.call(request, from, state)
+  def handle_call(request, from, state), do: Calls.call(request, from, TimeLimit.enforce(state))
 
   @impl GenServer
   def handle_cast(request, state), do: Calls.cast(request, state)
 
   @impl GenServer
-  def handle_info(message, state), do: Mailbox.message(message, state)
+  def handle_info(message, state), do: Mailbox.message(message, TimeLimit.enforce(state))
 
   @impl GenServer
   def terminate(reason, state) do
+    TimeLimit.disarm(state)
     ContributionRuntime.close(state.contribution_runtime)
     Window.cancel_lookup(state)
     DocumentRequest.cancel(state, :cancelled)

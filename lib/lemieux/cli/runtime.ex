@@ -359,6 +359,7 @@ defmodule Lemieux.CLI.Runtime do
          {:ok, environment} <-
            RuntimeEnvironment.build(options, Keyword.put(opts, :permissions, permissions), store),
          {requested, opts} = Inputs.resolve(options, recorded, opts),
+         :ok <- Limits.validate_cutoff(opts[:time_limit_at_ms]),
          {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
          {:ok, routes} <- RuntimeProvider.routes(options, opts, loaded),
          provider = Keyword.get_lazy(opts, :provider, fn -> provider(options, routes) end),
@@ -659,7 +660,7 @@ defmodule Lemieux.CLI.Runtime do
       store: store,
       subscriber: Keyword.get(opts, :subscriber, self())
     ]
-    |> Keyword.merge(Keyword.take(opts, [:cwd]))
+    |> Keyword.merge(Keyword.take(opts, [:cwd, :clock]))
     |> Keyword.merge(host_constraints(opts))
     |> maybe_put(:model, Inputs.session_model(options, model, recorded, resume))
   end

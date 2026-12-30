@@ -1025,6 +1025,31 @@ Synchronous host callbacks and cleanup can add time to the call. On a
 successful run or an inactivity timeout, `:keep_session` still retains the
 session as requested.
 
+### A session with a fixed cutoff
+
+For a session that can span several prompts or process restarts, save a
+UTC cutoff and the request cap alongside the session id. Pass the same
+values when mounting the session again. Compute the cutoff once.
+
+```elixir
+cutoff = System.system_time(:millisecond) + :timer.minutes(15)
+base = Lemieux.Harness.new(time_limit_at_ms: cutoff, max_requests: 40)
+{:ok, harness} = Lemieux.Harness.assemble(base, [Lemieux.Extensions.Budget])
+```
+
+Pass `harness: harness` with the provider, model and store to
+`Lemieux.start_session/1`. Rebuild it from the saved values for
+`Lemieux.resume_session/1`. The session measures elapsed time on its
+monotonic clock once mounted. Time offline reduces the allowance.
+The session stops active work with `:deadline_exceeded` and refuses new
+prompts after expiry. Cleanup can take additional time.
+
+`:deadline_ms` alone supplies advisory guidance to `Lemieux.Session.budget/1`.
+The optional budget extension also tells the model the fixed cutoff and
+offers the local `curr_time` function. After a recorded provider failure,
+`Lemieux.Session.retry/1` reuses completed tool results. Both the failed
+attempt and its retry count against `:max_requests`.
+
 ## Where policy attaches
 
 Tools run with the full permissions of whoever launched the host. The session

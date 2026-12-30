@@ -19,6 +19,7 @@ defmodule Lemieux.Session.Mailbox do
   alias Lemieux.Session.Requests
   alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
+  alias Lemieux.Session.TimeLimit
   alias Lemieux.Session.ToolWave
   alias Lemieux.Session.Window
   alias Lemieux.Usage
@@ -26,6 +27,7 @@ defmodule Lemieux.Session.Mailbox do
   @doc "Dispatches timer, monitor, task and provider messages in the session process."
   @spec message(message :: term(), state :: State.t()) ::
           {:noreply, State.t()} | {:stop, term(), State.t()}
+  def message({:time_limit, ref}, state), do: {:noreply, TimeLimit.elapsed(state, ref)}
   def message({:input_expired, id, token}, state), do: {:noreply, Input.expire(state, id, token)}
 
   def message({:DOWN, ref, :process, _pid, _reason}, %{assessment: %{monitor: ref}} = state),

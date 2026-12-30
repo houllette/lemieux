@@ -239,7 +239,8 @@ defmodule Lemieux.Extensions.Watches.Server do
     {:noreply, state |> schedule() |> deliver()}
   end
 
-  def handle_info({:lemieux, id, {:finished, :cancelled}}, %{session_id: id} = state) do
+  def handle_info({:lemieux, id, {:finished, reason}}, %{session_id: id} = state)
+      when reason in [:cancelled, :deadline_exceeded] do
     state =
       Enum.reduce(state.records, state, fn {id, record}, state ->
         if record.value["delivery"] == "pending" and record.value["follow_up"],
@@ -642,7 +643,7 @@ defmodule Lemieux.Extensions.Watches.Server do
       result when result in [:ok, :duplicate] ->
         Enum.reduce(watches, state, &delivered(&1, &2, result, true))
 
-      {:error, :partial_duplicate} ->
+      {:error, reason} when reason in [:partial_duplicate, :deadline_exceeded] ->
         Enum.reduce(watches, state, &deliver_one/2)
 
       _retry ->
@@ -659,6 +660,11 @@ defmodule Lemieux.Extensions.Watches.Server do
     case notify(state.session, event, authorized?) do
       result when result in [:ok, :duplicate] ->
         delivered(watch, state, result, authorized?)
+
+      # An idle session can expire without a turn finishing. Keep its receipt
+      # available for inspection without scheduling another model request.
+      {:error, :deadline_exceeded} when authorized? ->
+        deliver_one(Map.put(watch, "follow_up", false), state)
 
       _retry ->
         state

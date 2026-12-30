@@ -243,11 +243,12 @@ defmodule Lemieux.Session.State do
     max_turns: nil,
     max_cost_usd: nil,
     max_requests: nil,
-    # The host's deadline for this session, as it was given and as the
-    # monotonic instant on `clock` it falls at. Information only: see
-    # `:deadline_ms` in `Lemieux.Session`.
+    # Budget guidance may be earlier than the enforced limit. Keep the UTC
+    # cutoff for inspection even after retiring its monotonic timer.
     deadline_ms: nil,
     deadline_at: nil,
+    time_limit_at_ms: nil,
+    time_limit: nil,
     spent_usd: nil,
     external_charges: %{},
     request_cost_pending?: false,

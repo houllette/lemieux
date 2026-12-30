@@ -168,9 +168,40 @@ The route checks `GET /v1/models` with the pool key, uses each model's
 `context_length` when supplied and excludes models marked as unable to
 stream or use the session's tools. ReqLLM streams `POST /v1/responses`
 with `store: false` and replays tool calls and results from the transcript.
-Automatic prompt caching sends an opaque session key. Token usage is
-recorded. The pool supplies no price estimate, so use request limits or
-pool quotas when a dollar budget would block an unpriced request.
+Automatic prompt caching sends an opaque session key.
+
+Lemieux keeps any per-response cost the pool reports. If the response
+only reports token usage, Lemieux shows an **API-equivalent estimate**
+when the exact requested model has a matching standard OpenAI API tariff
+and enough usage is reported to apply it. That comparison includes known
+cache rates and context bands, but not Pooler charges or fast-tier premiums.
+A model alias without a matching tariff stays unpriced. The estimate is
+available after the response, not as a budget reservation. Use request
+limits or pool quotas when a local dollar cap would block the request.
+
+Lemieux also checks `/backend-api/codex/models` with the same pool key at
+discovery. When the native catalogue advertises a faster tier for the
+exact model ID, `/fast on` requests `priority` and `/fast ultrafast`
+requests `ultrafast`. `/priority` lists the available choices. Missing
+native metadata leaves standard service usable; an advertised tier doesn't
+guarantee that an eligible account is available for the request.
+
+On `gpt-6.3-astra`, Pooler's public Responses endpoint
+[rejects native persistent reasoning and the hosted clock](https://github.com/icoretech/codex-pooler/issues/743).
+Use an ordinary supported effort and an optional
+[session time limit](cli.md#session-time-limit) instead.
+
+```sh
+lmx run --model codex_pooler:gpt-6.3-astra --time-limit 15m --max-requests 40 "Review the pending changes"
+```
+
+Lemieux enforces the cutoff locally. The default budget extension offers
+`curr_time` as an ordinary function. Pooler requests keep `store: false`
+and carry prior inputs, including the saved UTC reading, in order. During
+a timed session Lemieux manages Pooler retries so each attempt counts.
+The [maintainer's recovery test](https://github.com/icoretech/codex-pooler/issues/743#issuecomment-8225934492)
+showed that a client could resume after a disconnect. It found no evidence
+that time reminders increased reasoning effort.
 
 For an embedded session, pass the prepared provider and resolved model
 to `Lemieux.start_session/1`.

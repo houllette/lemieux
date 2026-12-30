@@ -44,13 +44,20 @@ defmodule Lemieux.Session.Calls do
   @doc "Dispatches a synchronous session request, allowing a deferred reply."
   @spec call(request :: term(), from :: GenServer.from(), state :: State.t()) ::
           {:reply, term(), State.t()} | {:noreply, State.t()}
+  # Leave history, inspection and teardown available after expiry.
+  def call(request, _from, %{time_limit: :expired} = state)
+      when request in [:retry, :continue, :compact] or
+             (is_tuple(request) and
+                elem(request, 0) in ~w(prompt retry follow_up aside generate_document)a),
+      do: {:reply, {:error, :deadline_exceeded}, state}
+
   # A speculative annotation cannot take priority over a prompt. Resolve
   # its reservation in this same mailbox turn. Asking a host to cancel first
   # would race the next dispatch and could cancel the wrong work.
   def call(request, from, %{document_request: %{yield_to_input?: true}} = state)
       when request in [:compact, :clear, :continue, :refresh, :retry] or
              (is_tuple(request) and
-                elem(request, 0) in ~w(prompt follow_up aside deliver_notification set_model set_standard_model
+                elem(request, 0) in ~w(prompt retry follow_up aside deliver_notification set_model set_standard_model
                   set_provider set_reasoning_effort set_priority set_fast_mode set_tools set_delegation_choice
                   set_tool_access refresh_tools set_request_hooks replace_request_hooks
                   set_mcp_enabled add_mcp_servers
@@ -309,6 +316,7 @@ defmodule Lemieux.Session.Calls do
         max_turns: state.max_turns,
         requests: state.request_count,
         max_requests: state.max_requests,
+        time_limit_at_ms: state.time_limit_at_ms,
         job: Lemieux.JobBudget.snapshot(state.job_budget),
         context_window_known?: is_integer(state.context_window),
         ready?: state.mcp_ready?,
@@ -795,7 +803,9 @@ defmodule Lemieux.Session.Calls do
       else: {:reply, :ok, Questions.cancel(state)}
   end
 
-  def call(:retry, _from, state) do
+  def call(:retry, from, state), do: call({:retry, nil}, from, state)
+
+  def call({:retry, waiter}, {caller, _tag}, state) do
     cond do
       Core.busy?(state) ->
         {:reply, {:error, :busy}, state}
@@ -804,6 +814,8 @@ defmodule Lemieux.Session.Calls do
         {:reply, {:error, :nothing_to_retry}, state}
 
       true ->
+        state = %{state | subscribers: Subscribers.watch(state.subscribers, caller, waiter)}
+
         state =
           state
           |> Prompts.begin_run()

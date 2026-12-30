@@ -67,6 +67,19 @@ defmodule Lemieux.Clock do
   def now_ms(clock) when is_pid(clock), do: Manual.now_ms(clock)
 
   @doc """
+  Reads Unix milliseconds for a deadline that must survive a process restart.
+  A manual clock uses its configured `:now` as the starting Unix timestamp.
+  Measure elapsed time with `now_ms/1` once the deadline has been mounted.
+  """
+  @spec utc_ms(clock :: t()) :: integer()
+  def utc_ms(clock) when clock in [nil, SystemClock], do: System.system_time(:millisecond)
+  def utc_ms(clock) when is_pid(clock), do: Manual.now_ms(clock)
+
+  @doc "Formats a Unix timestamp in milliseconds as an ISO 8601 UTC timestamp."
+  @spec utc_iso8601(ms :: integer()) :: String.t()
+  def utc_iso8601(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
+
+  @doc """
   Sends `message` to `destination` after `ms` milliseconds of this clock's time.
 
   Returns a reference for `cancel/2`. As with `Process.send_after/3`, a

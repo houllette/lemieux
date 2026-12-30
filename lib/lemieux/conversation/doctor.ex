@@ -41,6 +41,7 @@ defmodule Lemieux.Conversation.Doctor do
   """
 
   alias Lemieux.Checkpoint.Git
+  alias Lemieux.Clock
   alias Lemieux.Conversation.Dispatch
   alias Lemieux.Environment
   alias Lemieux.Environment.Local.ExCmd
@@ -311,6 +312,7 @@ defmodule Lemieux.Conversation.Doctor do
           key_rows(facts[:key]),
           context_rows(facts[:info]),
           limit_rows(facts[:info]),
+          cutoff_row(facts[:info]),
           tool_rows(facts[:info]),
           mcp_rows(facts[:info]),
           permission_rows(facts),
@@ -372,6 +374,11 @@ defmodule Lemieux.Conversation.Doctor do
   end
 
   defp limit_rows(_info), do: nil
+
+  defp cutoff_row(%{time_limit_at_ms: ms}) when is_integer(ms),
+    do: row("time limit", Clock.utc_iso8601(ms))
+
+  defp cutoff_row(_info), do: nil
 
   defp tool_rows(%{tools: [_ | _] = tools}), do: row("tools", Enum.join(tools, ", "))
   defp tool_rows(%{tools: []}), do: row("tools", "none")
