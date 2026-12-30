@@ -122,6 +122,34 @@ defmodule Lemieux.TUI.TeamModelChoicesTest do
     end
   end
 
+  test "losing a provider-qualified model never substitutes a matching gateway" do
+    for verb <- ["lead", "model"] do
+      state = type(screen(), "/team #{verb} openai:gpt-6-sol")
+      assert suggestions(state).items == ["openai:gpt-6-sol"]
+      assert {:noreply, refreshed} = TUI.handle_info({:model_catalog, "openai", [], nil}, state)
+      refute suggestions(refreshed)
+    end
+  end
+
+  test "partial qualified names complete on Enter before changing a model" do
+    for verb <- ["lead", "model"] do
+      state = screen() |> type("/team #{verb} ollama:qwen") |> press("enter")
+      assert typed(state) == "/team #{verb} #{@local}"
+      assert state.history.entries == []
+    end
+  end
+
+  test "the host can lock the lead to its provider and keep same-provider models" do
+    policy = fn
+      {:set_provider, _} -> {:deny, "stay on the current provider"}
+      _ -> :allow
+    end
+
+    state = screen(command_policy: policy)
+    state = put_in(state.conversation.model, "test:model")
+    assert suggestions(type(state, "/team lead ")).items == ["test:model"]
+  end
+
   test "preferences promote available models without adding stale routes" do
     preferred = %{"ollama" => @local, "missing" => "missing:stale"}
     state = screen(preferred_models: preferred)

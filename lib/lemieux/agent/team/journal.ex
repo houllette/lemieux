@@ -262,9 +262,13 @@ defmodule Lemieux.Agent.Team.Journal do
     value = Map.delete(view(state), "peer_messages")
 
     if state.members[name]["independent"] do
+      # A self-check consumes a request. Returning that counter here
+      # would make every identical status poll look like new evidence.
+      member = Map.take(state.members[name], ~w(name status profile))
+
       %{
         value
-        | "members" => [state.members[name]],
+        | "members" => [member],
           "tasks" => Enum.filter(value["tasks"], &(&1["owner"] == name))
       }
     else

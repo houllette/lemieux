@@ -154,6 +154,31 @@ defmodule Lemieux.TUI.TaskModelsTest do
     assert typed(refreshed) == "keep this draft"
   end
 
+  test "neither a typed lead switch nor F6 can override a provider lock", ctx do
+    policy = fn
+      {:set_provider, "local"} -> {:deny, "Provider is locked"}
+      _ -> :allow
+    end
+
+    state = ctx.state
+    locked = put_in(state.tool_choices.command_policy, policy)
+    refute screen(press(locked, "m")) =~ @other
+
+    state =
+      tui(
+        session: ctx.session,
+        id: Session.id(ctx.session),
+        commands: [Command],
+        command_policy: policy,
+        discovered_models: [@other]
+      )
+
+    state = put_in(state.conversation.model, "test:model")
+    state = command(state, "/team lead " <> @other)
+    assert lmx_text(state) =~ "Provider is locked"
+    assert Session.info(ctx.session).model == "test:model"
+  end
+
   test "busy, stale and policy-denied selections do not launch work", ctx do
     picker = ctx.state |> press("m") |> type("expert")
 

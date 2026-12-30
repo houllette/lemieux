@@ -37,6 +37,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
         {:set_fast_mode, _mode} when state.catalog.fast_modes == [] ->
           {:deny, "fast mode is not supported by this model and provider"}
 
+        {:set_model, spec} = action ->
+          # Team selectors can choose an exact model on a different provider
+          # in one step. Preserve the host's separate /provider permission.
+          with :allow <- provider_change(policy, state.conversation.model, spec),
+               do: Conversation.command_decision(policy, action)
+
         action ->
           Conversation.command_decision(policy, action)
       end
@@ -53,6 +59,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
             action -> Conversation.command_decision(host, action)
           end
       end
+    end
+
+    defp provider_change(policy, current, spec) do
+      target = ModelSpec.provider(spec)
+
+      if target && target != ModelSpec.provider(current),
+        do: Conversation.command_decision(policy, {:set_provider, String.downcase(target)}),
+        else: :allow
     end
 
     @doc false

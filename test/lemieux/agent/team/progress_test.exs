@@ -17,7 +17,8 @@ defmodule Lemieux.Agent.Team.ProgressTest do
 
   defp start(ctx, script, worker, opts \\ []) do
     providers = %{"researcher" => Scripted.new([worker])}
-    {:ok, policy} = Policy.new(providers: providers)
+    {settings, opts} = Keyword.pop(opts, :settings, %{})
+    {:ok, policy} = Policy.new(providers: providers, settings: settings)
     tool = %Tool{role: :lead, policy: policy}
 
     {lead, _} =
@@ -30,6 +31,31 @@ defmodule Lemieux.Agent.Team.ProgressTest do
 
   defp polls(attrs) do
     for i <- 1..4, do: Scripted.tool_call("check-#{i}", "team", attrs)
+  end
+
+  test "narrow status preserves progress while the selected member waits for an active slot",
+       ctx do
+    {lead, tool} = start(ctx, [], held(), settings: %{"max_active" => 1})
+    assert {:ok, _} = Tool.run(tool, @spawn, %{session: lead})
+    second = Map.merge(@spawn, %{"name" => "queued", "task_id" => "next"})
+    assert {:ok, _} = Tool.run(tool, second, %{session: lead})
+
+    for filter <- [%{"name" => "queued"}, %{"task_id" => "next"}] do
+      args = Map.merge(@status, filter)
+      assert {:ok, result} = Tool.run(tool, args, %{session: lead})
+
+      assert %{"status" => "running", "tasks" => [%{"status" => "queued"}]} =
+               result.structured_content
+
+      assert result.metadata["in_progress"]
+    end
+
+    assert :ok = Team.pause(lead)
+    args = Map.put(@status, "task_id", "next")
+    assert {:ok, paused} = Tool.run(tool, args, %{session: lead})
+    assert paused.structured_content["status"] == "paused"
+    refute paused.metadata["in_progress"]
+    assert :ok = Team.stop(lead)
   end
 
   test "compact checks preserve an active wait even while a paused team drains", ctx do
@@ -109,10 +135,16 @@ defmodule Lemieux.Agent.Team.ProgressTest do
     end
   end
 
-  test "a member polling its own running assignment still trips the guard", ctx do
+  test "members and independent reviewers cannot count polling themselves as work", ctx do
+    for profile <- ~w(researcher reviewer) do
+      check_polling(ctx, profile)
+    end
+  end
+
+  defp check_polling(ctx, profile) do
     script = polls(@status) ++ [Scripted.complete("too late")]
     {lead, provider} = SessionFixtures.start_session(ctx, script, cwd: ctx.tmp_dir)
-    assert {:ok, _} = Team.command(lead, @spawn)
+    assert {:ok, _} = Team.command(lead, Map.put(@spawn, "profile", profile))
     assert {:ok, %{"members" => [member]}} = Team.command(lead, %{"action" => "wait"})
     assert member["usage"]["requests"] == 3
     assert member["status"] == "failed"

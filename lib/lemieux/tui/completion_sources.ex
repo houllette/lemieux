@@ -130,9 +130,24 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       if TeamModelChoices.available?(state, target) do
         state.catalog
         |> TeamModelChoices.matches(target, query, state.command_policy)
-        |> Enum.map(&%{&1 | value: prefix <> &1.value})
+        |> team_rows(query, prefix)
       else
         []
+      end
+    end
+
+    # A qualified name pins the provider. If a route disappears mid-entry,
+    # a gateway with that name as a suffix must not receive the next task.
+    # Fill partial IDs first so the user sees the exact model before applying it.
+    defp team_rows(choices, query, prefix) do
+      typed = query |> String.trim() |> String.downcase()
+      qualified? = String.contains?(typed, ":")
+
+      for choice <- choices, not qualified? or String.starts_with?(choice.search, typed) do
+        Map.merge(choice, %{
+          value: prefix <> choice.value,
+          submit?: not qualified? or typed == choice.search
+        })
       end
     end
 
