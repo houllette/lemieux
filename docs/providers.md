@@ -168,9 +168,25 @@ The route checks `GET /v1/models` with the pool key, uses each model's
 `context_length` when supplied and excludes models marked as unable to
 stream or use the session's tools. ReqLLM streams `POST /v1/responses`
 with `store: false` and replays tool calls and results from the transcript.
-Automatic prompt caching sends an opaque session key. Token usage is
-recorded. The pool supplies no price estimate, so use request limits or
-pool quotas when a dollar budget would block an unpriced request.
+Automatic prompt caching sends an opaque session key.
+
+Lemieux keeps any per-response cost the pool reports. If the response
+only reports token usage, Lemieux shows an **API-equivalent estimate**
+when the exact requested model has a matching standard OpenAI API tariff
+and enough usage is reported to apply it. That comparison includes known
+cache rates and context bands, but not Pooler charges or fast-tier premiums.
+A model alias without a matching tariff stays unpriced. The estimate is
+available after the response, not as a budget reservation. Use request
+limits or pool quotas when a local dollar cap would block the request.
+
+Lemieux also checks `/backend-api/codex/models` with the same pool key at
+discovery. When the native catalogue advertises a faster tier for the
+exact model ID, `/fast on` requests `priority` and `/fast ultrafast`
+requests `ultrafast`. `/priority` lists the available choices. Missing
+native metadata leaves standard service usable; an advertised tier doesn't
+guarantee that an eligible account is available for the request.
+Persistent reasoning is not supported on this route, including on
+`gpt-6.3-astra`: Pooler's public Responses API rejects `reasoning.experimental`.
 
 For an embedded session, pass the prepared provider and resolved model
 to `Lemieux.start_session/1`.

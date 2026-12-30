@@ -7,6 +7,13 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Show Codex Pooler’s reported response cost or, when usage and an exact
+  standard OpenAI tariff are available, a labeled API-equivalent estimate.
+  Offer faster service tiers when the pool advertises them, and don’t offer
+  persistent reasoning on its public Responses endpoint.
+
 ## 1.7.1 — 2026-12-29
 
 - Show the shell command or file path in ACP tool titles so editors

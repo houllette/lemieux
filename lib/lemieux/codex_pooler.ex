@@ -11,15 +11,23 @@ defmodule Lemieux.CodexPooler do
   ReqLLM encodes tools, streams Responses and replays the transcript.
   A previous response ID only works on the upstream WebSocket that created
   it, so HTTP requests must carry the history with storage disabled.
-  The pool publishes no tariff. Use request limits or pool-side quotas
-  when a local dollar budget would require a price estimate.
+  The native catalog supplies optional faster-service metadata, not model
+  admission or a different Responses transport.
+
+  Keep any charge reported with the response. Otherwise, compare measured
+  usage at the exact requested ID's standard OpenAI API tariff, if known.
+  That is not the pool's charge or a reservation for a local dollar budget.
   """
   @behaviour Lemieux.Provider.Route
 
   alias Lemieux.ModelSpec
   alias Lemieux.Provider
+  alias Lemieux.Provider.Priority
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Request
+  alias Lemieux.Usage
+
+  @wire_tiers %{"standard" => "default", "fast" => "priority", "ultrafast" => "ultrafast"}
 
   defmodule DiscoveryFailure do
     @moduledoc "Discovery or selection failed before a model request was sent."
@@ -78,21 +86,22 @@ defmodule Lemieux.CodexPooler do
 
   def ready(%__MODULE__{api_key: key} = connection) do
     if is_binary(key) and String.trim(key) != "" and not String.contains?(key, ["\r", "\n"]) do
-      response =
-        Req.get(connection.base_url <> "/models",
-          auth: {:bearer, key},
-          retry: false,
-          redirect: false,
-          connect_options: [timeout: 2_000],
-          receive_timeout: 5_000
-        )
-
-      catalog(response, connection)
+      catalog(get(connection.base_url <> "/models", key), connection)
     else
       {:error,
        {:missing_api_key, "codex_pooler",
         "Codex Pooler needs a pool key. Set CODEX_POOLER_API_KEY or providers.codex_pooler.api_key."}}
     end
+  end
+
+  defp get(url, key) do
+    Req.get(url,
+      auth: {:bearer, key},
+      retry: false,
+      redirect: false,
+      connect_options: [timeout: 2_000],
+      receive_timeout: 5_000
+    )
   end
 
   defp catalog({:ok, %{status: 200, body: %{"data" => entries}}}, connection)
@@ -106,8 +115,12 @@ defmodule Lemieux.CodexPooler do
       end
 
     case models do
-      [] -> error(:no_models, "lists no usable streaming models for this key.")
-      _ -> {:ok, %{connection | models: Enum.uniq_by(models, & &1["id"])}}
+      [] ->
+        error(:no_models, "lists no usable streaming models for this key.")
+
+      _ ->
+        {:ok,
+         %{connection | models: with_fast_modes(Enum.uniq_by(models, & &1["id"]), connection)}}
     end
   end
 
@@ -128,6 +141,36 @@ defmodule Lemieux.CodexPooler do
         :connection_failed,
         "model discovery failed. Check the base URL and network connection."
       )
+
+  # The public catalog decides which models we can select. The native one
+  # only augments the matching IDs and may be unavailable behind a proxy.
+  defp with_fast_modes(models, connection) do
+    url = String.replace_suffix(connection.base_url, "/v1", "/backend-api/codex/models")
+    tiers = native_tiers(get(url, connection.api_key))
+    Enum.map(models, &Map.put(&1, "fast_modes", Map.get(tiers, &1["id"], [])))
+  end
+
+  defp native_tiers({:ok, %{status: 200, body: %{"models" => models}}}) when is_list(models) do
+    Map.new(for %{"slug" => slug} = model <- models, do: {slug, advertised_modes(model)})
+  end
+
+  defp native_tiers(_response), do: %{}
+
+  defp advertised_modes(model) do
+    tiers =
+      for field <- ~w(service_tiers additional_speed_tiers),
+          values = model[field],
+          is_list(values),
+          value <- values,
+          do: tier_id(value)
+
+    for {mode, aliases} <- [{"fast", ~w(fast priority)}, {"ultrafast", ~w(ultrafast)}],
+        Enum.any?(aliases, &(&1 in tiers)),
+        do: mode
+  end
+
+  defp tier_id(%{"id" => id}), do: id
+  defp tier_id(value), do: value
 
   @impl true
   @spec available_models(connection :: t(), options :: keyword()) :: [String.t()]
@@ -175,11 +218,13 @@ defmodule Lemieux.CodexPooler do
   @spec validate_model(connection :: t(), spec :: String.t(), tools :: [term()]) ::
           :ok | {:error, term()}
   def validate_model(connection, spec, tools) do
-    with {:ok, entry} <- entry(connection, spec) do
-      if tools != [] and unsupported?(entry, :tools),
-        do: error(:tools_unsupported, "reports that this model cannot use tools."),
-        else: :ok
-    end
+    with {:ok, entry} <- entry(connection, spec), do: validate_tools(entry, tools)
+  end
+
+  defp validate_tools(entry, tools) do
+    if tools != [] and unsupported?(entry, :tools),
+      do: error(:tools_unsupported, "reports that this model cannot use tools."),
+      else: :ok
   end
 
   defp entry(connection, "codex_pooler:" <> id) do
@@ -210,10 +255,24 @@ defmodule Lemieux.CodexPooler do
   def reasoning_efforts(connection, spec) do
     # The pool advertises reasoning support, but no levels. Only offer
     # levels known for the exact Codex ID. Aliases can still take --effort.
-    with {:ok, model} <- entry(connection, spec),
-         false <- unsupported?(model, :reasoning) do
-      Adapter.reasoning_efforts([], "openai_codex:" <> model["id"]) -- ["default"]
-    else
+    case entry(connection, spec) do
+      {:ok, model} -> efforts(model)
+      _ -> []
+    end
+  end
+
+  defp efforts(model) do
+    if unsupported?(model, :reasoning),
+      do: [],
+      else:
+        Adapter.reasoning_efforts([], "openai_codex:" <> model["id"]) -- ["default", "persistent"]
+  end
+
+  @impl true
+  @spec fast_modes(connection :: t(), spec :: String.t()) :: [String.t()]
+  def fast_modes(connection, spec) do
+    case entry(connection, spec) do
+      {:ok, %{"fast_modes" => modes}} -> modes
       _ -> []
     end
   end
@@ -226,7 +285,10 @@ defmodule Lemieux.CodexPooler do
   @spec target(connection :: t(), request :: Request.t(), options :: keyword()) ::
           {:ok, Provider.Route.target()} | {:error, term()}
   def target(connection, request, options) do
-    with :ok <- validate_model(connection, request.model, request.tools),
+    with {:ok, entry} <- entry(connection, request.model),
+         :ok <- validate_tools(entry, request.tools),
+         :ok <- validate_effort(entry, request.model, options[:reasoning_effort]),
+         {:ok, tier} <- service_tier(entry, request.model, options),
          {:ok, model} <-
            ReqLLM.model(%{
              provider: :openai,
@@ -254,10 +316,75 @@ defmodule Lemieux.CodexPooler do
           [
             base_url: connection.base_url,
             api_key: connection.api_key,
-            provider_options: [store: false]
+            provider_options: provider_options(tier)
           ]}}
     end
   end
+
+  # Public Responses rejects the experimental payload needed by persistent
+  # reasoning even when the OpenAI catalog supports it for the same ID.
+  defp validate_effort(entry, spec, effort) when effort in ["persistent", :persistent],
+    do:
+      {:error, {:reasoning_effort_unsupported, spec, "persistent", ["default" | efforts(entry)]}}
+
+  defp validate_effort(_entry, _spec, _effort), do: :ok
+
+  defp service_tier(entry, spec, options) do
+    modes = Map.get(entry, "fast_modes", [])
+
+    case Priority.requested(options) do
+      nil ->
+        {:ok, nil}
+
+      "standard" ->
+        {:ok, @wire_tiers["standard"]}
+
+      mode ->
+        if mode in modes,
+          do: {:ok, Map.fetch!(@wire_tiers, mode)},
+          else: {:error, {:fast_mode_unsupported, spec, mode, modes}}
+    end
+  end
+
+  defp provider_options(nil), do: [store: false]
+  defp provider_options(tier), do: [store: false, service_tier: tier]
+
+  @impl true
+  @spec finish_stream(
+          connection :: t(),
+          result :: Provider.Route.result(),
+          reference :: reference()
+        ) ::
+          Provider.Route.result()
+  def finish_stream(
+        _connection,
+        {:ok, %ReqLLM.Response{model: id, usage: usage} = response},
+        _ref
+      )
+      when is_binary(id) and is_map(usage) do
+    # `id` is the transport's requested model, not attestation of what served
+    # the request. Price standard API service independently of the pool's tier.
+    context = %{api: "realtime", service_tier: "default", regional_processing: false}
+
+    with nil <- Usage.cost_usd(usage),
+         {:ok, catalog} <- LLMDB.model(:openai, id, match: :exact),
+         {:ok, %{currency: "USD", total: total}} when total >= 0 <-
+           ReqLLM.Billing.calculate(usage, catalog, context) do
+      usage =
+        Map.merge(usage, %{
+          cost_usd: total,
+          cost_basis: "api_equivalent",
+          cost_reference: "openai:" <> id,
+          pricing: %{status: "api_equivalent", currency: "USD", total: total}
+        })
+
+      {:ok, %{response | usage: usage}}
+    else
+      _ -> {:ok, response}
+    end
+  end
+
+  def finish_stream(_connection, result, _ref), do: result
 
   defp error(reason, message, status \\ nil),
     do:
