@@ -347,10 +347,10 @@ defmodule Lemieux.CLI.Help do
                             (default false)
       watches               false, or {follow_up, sources}: observe existing
                             jobs; notification only unless authorized
-      teams                 true (default), false or settings for mode, writers,
-                            profiles, member_model, max_members, max_active,
-                            max_tasks, max_turns, max_requests, timeout_ms
-                            and max_wakes
+      teams                 true (allow setup, the default), false or settings
+                            for mode, writers, profiles, member_model,
+                            max_members, max_active, max_tasks, max_turns,
+                            max_requests, timeout_ms and max_wakes
       disabled_extensions   shipped extensions to leave out: planning, verify,
                             continuation, budget, search, apply_patch,
                             checkpoints, environment_context, mcp_discovery,
@@ -878,13 +878,14 @@ defmodule Lemieux.CLI.Help do
                            tool, on a separate BEAM node. Explicit MCP tools
                            and delegation still compose. Off by default: it is
                            a wider bargain.
-          --team           Ask the lead to manage persistent specialist sessions.
-          --team-model SPEC Choose a provider:model for new members. Use lead to
-                           follow --model or auto for the configured role models.
-          --swarm          Enable peer claims alongside lead assignments.
+          --team           Open team setup. Choose models and review the lead's
+                           plan. In lmx run, start directly without a wizard.
+          --swarm          Start with peer claims alongside lead assignments.
+          --team-model SPEC Prefer provider:model, lead or auto for new members.
+                           This alone leaves you in an ordinary session.
           --no-team        Withhold Teams, including isolated Git writers.
-                           Teams are available by default. Use /team to inspect
-                           or redirect work. Team members consume extra tokens.
+                           By default, F6 or /team opens setup. Once started,
+                           /team inspects work. Members consume extra tokens.
           --no-delegate    Withhold Teams and the read-only repository scout,
                            which is supplied by default (also
                            $LMX_DELEGATE=0, or "delegate": false). The scout

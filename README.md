@@ -91,11 +91,11 @@ What you would expect from a coding agent is here too:
 - **Any model.** Anthropic, OpenAI, Google Gemini, any other ReqLLM provider,
   or a local Ollama model that can call tools; `/model` and `/provider`
   switch at any time.
-- **[Lemieux Teams](docs/teams.md).** For larger tasks the lead can keep
-  specialists working in parallel, route each to a configured model and
-  review isolated patches. In **F6**, choose models for the lead and new
-  teammates. Use `/team` to see their assignments and messages.
-  Use `--no-team` to work without them.
+- **[Lemieux Teams](docs/teams.md).** Start with one agent and read-only
+  scouts. For a larger job, open **F6** or type `/team`. Choose the lead
+  and teammate models, describe the goal and review the lead's plan.
+  Once you approve, the lead manages the specialists, their messages
+  and any isolated patches. Use `/team` again to check in or redirect work.
 - **Cited memory.** After a long task is summarized, `lmx` can recover a
   relevant decision. Type `/agent-memory why` to see its source.
   [Enable project memory](docs/agent-memory.md#remember-work-across-sessions)

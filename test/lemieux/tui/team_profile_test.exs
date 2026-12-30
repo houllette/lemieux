@@ -66,7 +66,7 @@ defmodule Lemieux.TUI.TeamProfileTest do
       interactive?: true
     ]
 
-    state = cli(host, ~w(--model test:lead))
+    state = cli(host, ~w(--team --model test:lead))
     session = state.session
     original = recorded(session)
     catalog = Session.tools(session)

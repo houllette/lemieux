@@ -148,7 +148,6 @@ defmodule Lemieux.CLI.RuntimeTest do
              "Lemieux.Extensions.ApplyPatch",
              "Lemieux.Extensions.Planning",
              "Lemieux.Extensions.Browser",
-             "Lemieux.Extensions.Team",
              "Lemieux.Extensions.Continuation",
              "Lemieux.Extensions.Budget",
              "Lemieux.Extensions.Delegation",

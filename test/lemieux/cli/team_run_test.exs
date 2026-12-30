@@ -44,7 +44,7 @@ defmodule Lemieux.CLI.TeamRunTest do
 
   defp start(ctx, leader, worker, interactive? \\ false) do
     {:ok, options} =
-      Options.parse(["--config", config(ctx), "--no-sandbox", "--model", "test:lead"])
+      Options.parse(["--config", config(ctx), "--no-sandbox", "--team", "--model", "test:lead"])
 
     {Scripted, agent} = worker
     provider = ProviderMux.new([{"worker", {ReasoningProvider, agent}}], leader)
@@ -113,7 +113,7 @@ defmodule Lemieux.CLI.TeamRunTest do
     hooks = [hooks: [prepare_next_turn: hook]]
 
     {:ok, options} =
-      Options.parse(["--config", config(ctx), "--no-sandbox", "--model", "test:lead"])
+      Options.parse(["--config", config(ctx), "--no-sandbox", "--team", "--model", "test:lead"])
 
     for {early, late} <- [{hooks, []}, {[], hooks}] do
       lead = Scripted.new([spawn_reader(), wait_for_team(), Scripted.complete("done")])
@@ -162,6 +162,7 @@ defmodule Lemieux.CLI.TeamRunTest do
 
     args = [
       "run",
+      "--team",
       "--config",
       config(ctx),
       "--model",
@@ -302,7 +303,7 @@ defmodule Lemieux.CLI.TeamRunTest do
     GenServer.stop(session)
   end
 
-  test "a default lead dispatches a different provider, reviews bytes and accepts an exact digest",
+  test "a team lead dispatches a different provider, reviews bytes and accepts an exact digest",
        ctx do
     leader =
       Scripted.new([

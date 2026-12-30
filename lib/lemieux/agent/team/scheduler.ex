@@ -21,40 +21,66 @@ defmodule Lemieux.Agent.Team.Scheduler do
     end
   end
 
-  defp run(state, task) do
-    name = task["owner"]
+  @doc "Check all queued owners before releasing the hold, including those waiting for a slot."
+  @spec authorize_resume(state :: map()) :: :ok | {:error, :not_authorized}
+  def authorize_resume(state) do
+    owners = for task <- state.tasks, task["status"] == "queued", uniq: true, do: task["owner"]
+
+    if Enum.all?(owners, &(authorize_dispatch(state, &1) == :ok)),
+      do: :ok,
+      else: {:error, :not_authorized}
+  end
+
+  defp authorize_dispatch(state, name) do
     member = state.members[name]
 
-    state =
-      state
-      |> Tasks.put(%{task | "status" => "running"})
-      |> update_in([:members, name], fn m ->
-        m
-        |> Map.drop(["receipt", "reviewed"])
-        |> Map.merge(%{
-          "status" => "running",
-          "task" => Tasks.summary(task["task"]),
-          "task_id" => task["id"],
-          "result" => nil
-        })
-      end)
-      |> ownership()
-      |> Journal.save()
-
-    context = %{
+    Policy.authorize(state.policy, :dispatch, %{
       parent: state.parent,
       name: name,
       profile: member["profile"],
       paths: member["paths"],
       tools: state.grants[name]
-    }
+    })
+  end
 
-    with :ok <- Policy.authorize(state.policy, :dispatch, context),
-         :ok <- dispatch(state, task) do
-      state
-    else
-      _error -> finish(state, name, :dispatch_failed)
+  defp run(state, task) do
+    name = task["owner"]
+    member = state.members[name]
+
+    # A queued follow-up may outlive the grant that admitted it. Keep
+    # the last report, reader receipt and patch review until dispatch.
+    case authorize_dispatch(state, name) do
+      {:error, _} when is_map_key(member, "task_id") ->
+        %{state | status: "paused"}
+
+      grant ->
+        state = start_task(state, task)
+
+        with :ok <- grant,
+             true <- Policy.remaining(state.policy) != 0,
+             :ok <- dispatch(state, task) do
+          state
+        else
+          _error -> finish(state, name, :dispatch_failed)
+        end
     end
+  end
+
+  defp start_task(state, task) do
+    state
+    |> Tasks.put(%{task | "status" => "running"})
+    |> update_in([:members, task["owner"]], fn m ->
+      m
+      |> Map.drop(["receipt", "reviewed"])
+      |> Map.merge(%{
+        "status" => "running",
+        "task" => Tasks.summary(task["task"]),
+        "task_id" => task["id"],
+        "result" => nil
+      })
+    end)
+    |> ownership()
+    |> Journal.save()
   end
 
   @doc "Correlates a rejected notification with the assignment that currently holds the slot."
@@ -201,12 +227,13 @@ defmodule Lemieux.Agent.Team.Scheduler do
         "task" => "Read your new direct messages and respond to the request within your scope."
       }
 
-      case Tasks.build(state, attrs, name) do
-        {:ok, task} ->
-          state |> Tasks.put(task) |> put_in([:wakes, name], count + 1)
-
-        _ ->
-          state
+      # The message is already in the inbox. A refused automatic wake
+      # must not consume an assignment or retire the previous session.
+      with {:ok, task} <- Tasks.build(state, attrs, name),
+           :ok <- authorize_dispatch(state, name) do
+        state |> Tasks.put(task) |> put_in([:wakes, name], count + 1)
+      else
+        _ -> state
       end
     else
       state

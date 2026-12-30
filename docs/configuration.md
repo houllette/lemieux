@@ -77,7 +77,7 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `verify` | on | The project's check after a turn that edited files: `false`, or a command or named browser plan with continuation and time limits ([Checks after edits](#checks-after-edits)) |
 | `continuation` | on | Send the model back to its unfinished plan, or past an answer cut off at the output limit: `false`, or `{"max_continuations", "max_output_continuations", "completion_check"}` ([Continuing unfinished work](#continuing-unfinished-work)) |
 | `delegate` | `true` | `false` withholds both the repository scout and Teams |
-| `teams` | `true` | Set to `false` to withhold [Teams](teams.md), or configure the member model, profiles, writers, concurrency and limits |
+| `teams` | `true` | Allow [team setup](teams.md#start-a-team), or set to `false` to withhold it. Settings alone never start a team |
 | `web_search` | on when a Brave key is set | `"brave"`, or `"none"` to turn search off ([Web search](#web-search)) |
 | `web_search_providers` | none | Search keys by provider: `{"brave": {"api_key": "…"}}` |
 | `browser` | Blood, public web | [Browser tools](browser.md#restrict-origins-and-capabilities), optional exact `origins`, `auto_install`, input, rendering and limits. Use [`/browser`](browser.md#configure-the-browser-in-the-terminal) to edit these in the terminal |
@@ -1843,10 +1843,11 @@ investigations](subagents.md).
 
 ## Teams
 
-New coding sessions can retain specialists across assignments. The lead
-chooses who to start and what to send. No teammate starts at launch.
-`--team` asks the lead to use a team and `--swarm` also allows members
-to claim open work. `--no-team` leaves the scout available.
+Both `lmx` and `lmx run` start ordinary sessions with read-only scouts.
+These settings apply when you explicitly start a team. Open **F6** or
+choose `--team` for the [wizard](teams.md#start-a-team). `--swarm`
+selects peer claims. `lmx run` with either flag starts directly.
+`--no-team` hides setup and leaves the scout available.
 
 This configuration leaves the lead in charge, allows two active
 specialists and routes independent reviews to a configured local model.

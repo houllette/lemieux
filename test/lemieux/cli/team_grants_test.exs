@@ -2,9 +2,8 @@ defmodule Lemieux.CLI.TeamGrantsTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Agent.Team
-  alias Lemieux.CLI.{Diagnostics, Options, Runtime}
-  alias Lemieux.Extensions.Permissions
-  alias Lemieux.Extensions.Workflow
+  alias Lemieux.CLI.{Diagnostics, Options, Runtime, TeamPlan}
+  alias Lemieux.Extensions.{Permissions, Planning, Workflow}
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Tool
@@ -28,7 +27,9 @@ defmodule Lemieux.CLI.TeamGrantsTest do
     File.write!(config, JSON.encode!(settings))
     File.chmod!(config, 0o600)
     {model, opts} = Keyword.pop(opts, :model, "test:lead")
-    {:ok, options} = Options.parse(["--config", config, "--no-sandbox", "--model", model])
+
+    {:ok, options} =
+      Options.parse(["--config", config, "--no-sandbox", "--team", "--model", model])
 
     host = [
       cwd: ctx.root,
@@ -119,7 +120,7 @@ defmodule Lemieux.CLI.TeamGrantsTest do
   end
 
   test "the explanation uses the same live equipment and write permission as dispatch", ctx do
-    {:ok, options} = Options.parse(~w(--config none --model test:lead))
+    {:ok, options} = Options.parse(~w(--config none --team --model test:lead))
     {:ok, permissions} = Permissions.new(mode: :auto)
     {:ok, prepared} = prepare(ctx, %{}, permissions: permissions)
     assert Diagnostics.report(options, prepared)["teams"]["writers"]
@@ -141,29 +142,95 @@ defmodule Lemieux.CLI.TeamGrantsTest do
     no_work(pid, prepared)
   end
 
-  test "a retained writer cannot wake after the lead enters planning or review", ctx do
+  test "planning and review defer handoffs without consuming a wake or retiring a reviewed writer",
+       ctx do
     for phase <- ~w(planning review) do
       provider =
         Scripted.new([
-          Scripted.complete("Draft ready"),
           Scripted.tool_call("edit", "write", %{"path" => "new.md", "content" => "new"}),
+          Scripted.complete("Draft ready"),
           Scripted.complete("Updated the draft")
         ])
 
-      {:ok, prepared} = prepare(ctx, %{}, provider: provider)
+      {:ok, prepared} = prepare(ctx, %{"teams" => %{"max_wakes" => 1}}, provider: provider)
       {:ok, lead} = Runtime.start(prepared)
       assert {:ok, _} = invoke(lead, "team_write", %{"name" => "docs", "paths" => ["new.md"]})
 
       assert {:ok, %{"members" => [%{"status" => "idle"}]}} =
                Team.command(lead, %{"action" => "wait"})
 
+      review = %{"action" => "review", "name" => "docs"}
+      assert {:ok, %{"digest" => digest}} = Team.command(lead, review)
+      assert {:ok, %{"members" => [writer], "tasks" => tasks}} = Team.roster(lead)
+      assert %{"reviewed" => true, "session_id" => id} = writer
       assert {:ok, _} = Workflow.enter(lead, phase)
-      assert :ok = Team.message(lead, "docs", "Update the draft")
+      assert :ok = Team.message(lead, "docs", "Update the draft", id)
+      assert {:ok, %{"members" => [^writer], "tasks" => ^tasks}} = Team.roster(lead)
+      assert {:ok, %{"digest" => ^digest}} = Team.command(lead, review)
+      assert [_, _] = Scripted.requests(provider)
+
+      assert {:ok, _} = Workflow.enter(lead, "idle")
+      assert :ok = Team.message(lead, "docs", "Proceed", id)
       assert {:ok, _} = Team.command(lead, %{"action" => "wait"})
-      assert length(Scripted.requests(provider)) == 1
+      assert [_, _, handoff] = Scripted.requests(provider)
+      assert handoff.context.agent_id == id
+
+      assert Enum.any?(handoff.entries, fn
+               %{type: :user, payload: %{"source" => "team", "text" => text}} ->
+                 text =~ "Update the draft" and text =~ "Proceed"
+
+               _ ->
+                 false
+             end)
+
       assert :ok = Team.stop(lead)
       GenServer.stop(lead)
     end
+  end
+
+  test "a paused team keeps queued readers until the revised plan is approved", ctx do
+    provider = Scripted.new([Scripted.complete("Initial"), Scripted.complete("Verified")])
+    {:ok, prepared} = prepare(ctx, %{}, provider: provider)
+    {:ok, lead} = Runtime.start(prepared)
+
+    spec = %{
+      mode: "orchestrated",
+      lead: "test:lead",
+      member: "auto",
+      goal: "Check the draft",
+      success: "",
+      constraints: ""
+    }
+
+    assert {:ok, _} = TeamPlan.begin(lead, spec)
+    assert {:ok, _} = Planning.new(lead, [%{"title" => "Read", "status" => "pending"}])
+    assert {:ok, _} = TeamPlan.approve(lead, 1)
+    assert {:ok, _} = invoke(lead, "team", %{"name" => "reader"})
+
+    assert {:ok, %{"members" => [%{"session_id" => id}]}} =
+             Team.command(lead, %{"action" => "wait"})
+
+    assert :ok = Team.pause(lead)
+    assert :ok = Team.message(lead, "reader", "Check again", id)
+
+    assert {:ok, %{"status" => "paused", "tasks" => [_, %{"status" => "queued"}]} = before} =
+             Team.roster(lead)
+
+    assert {:ok, _} = TeamPlan.revise(lead, "Verify the evidence")
+    assert {:error, :not_authorized} = Team.resume(lead)
+    assert {:error, :stale_member} = Team.cancel_member(lead, "reader", "stale")
+    assert {:ok, ^before} = Team.roster(lead)
+    assert [_] = Scripted.requests(provider)
+    assert {:ok, _} = Planning.new(lead, [%{"title" => "Verify", "status" => "pending"}])
+    assert {:ok, _} = TeamPlan.approve(lead, 2)
+    assert :ok = Team.resume(lead)
+
+    assert {:ok, %{"members" => [%{"session_id" => ^id, "result" => "Verified"}]}} =
+             Team.command(lead, %{"action" => "wait"})
+
+    assert [_, _] = Scripted.requests(provider)
+    assert :ok = Team.stop(lead)
+    GenServer.stop(lead)
   end
 
   test "malformed permission rules return configuration diagnostics", ctx do

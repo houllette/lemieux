@@ -139,6 +139,47 @@ defmodule Lemieux.Agent.Team.LifecycleTest do
     assert Enum.all?(history, &(&1["status"] == "closed"))
   end
 
+  test "a wake that loses its grant while waiting for a slot leaves the reader cancellable",
+       ctx do
+    provider = Scripted.new([Scripted.complete("Evidence"), held(self())])
+    grant = start_supervised!({Agent, fn -> :ok end})
+
+    authorize = fn
+      :dispatch, %{name: "reader"} -> Agent.get(grant, & &1)
+      _, _ -> :ok
+    end
+
+    opts = [
+      providers: %{"researcher" => provider},
+      settings: %{"max_active" => 1},
+      authorize: authorize
+    ]
+
+    assert {:ok, %{"session_id" => id}} = start(ctx, "reader", opts)
+    assert %{"members" => [%{"receipt" => receipt}]} = wait(ctx)
+    assert {:ok, _} = start(ctx, "busy")
+    assert_receive {:responding, busy, _}
+    assert :ok = Team.message(ctx.parent, "reader", "Check again", id)
+    assert {:ok, %{"tasks" => [_, _, %{"status" => "queued"}]}} = Team.roster(ctx.parent)
+    Agent.update(grant, fn _ -> :deny end)
+    send(busy, {:answer, "Finished"})
+
+    assert %{
+             "status" => "paused",
+             "members" => [
+               _,
+               %{"receipt" => ^receipt, "status" => "queued", "result" => "Evidence"}
+             ],
+             "tasks" => [_, _, %{"status" => "queued"}]
+           } = wait(ctx)
+
+    assert {:error, :stale_member} = Team.cancel_member(ctx.parent, "reader", "old")
+    assert :ok = Team.cancel_member(ctx.parent, "reader", id)
+    assert %{"tasks" => [_, _, %{"status" => "cancelled"}]} = wait(ctx)
+    assert [_, _] = Scripted.requests(provider)
+    assert :ok = Team.stop(ctx.parent)
+  end
+
   test "assigning a follow-up reports its queued status separately from the active member", ctx do
     provider = Scripted.new([held(self()), Scripted.complete("follow-up")])
     assert {:ok, _} = start(ctx, "reader", providers: %{"researcher" => provider})

@@ -936,8 +936,17 @@ typed into the waiting terminal are read by the screen after the editor
 closes, where a Ctrl-C arms quit or cancels a running turn. A resize during
 the edit reaches a terminal editor only when it redraws.
 
-**Team models.** In **F6**, press **m** for the lead or **n** for new
-teammates, even before the lead starts a team. Type to filter available
+**Starting a team.** Plain `lmx` starts an ordinary coding session with
+read-only scouts. While idle, open **F6** and press **g** for direct
+assignments or **u** for a swarm. The [wizard](teams.md#start-a-team)
+copies any draft into the goal field. Give the lead success criteria
+and scope, choose models and review the brief. **Draft plan** opens a
+new session and lets the lead investigate and write a plan. Press **r**
+to ask for changes, **a** then **Enter** to approve, or **Esc** to read
+the chat. **F5** reopens a pending review. **/new** returns to solo work.
+
+**Team models.** In a team session, press **F6**, then **m** for the
+lead or **n** for new teammates. Type to filter available
 models, **Enter** to select and **Esc** to go back. While the lead is
 idle you can also use `/team lead` and `/team model`. Existing members
 keep their [models and roles](teams.md#models-and-limits).

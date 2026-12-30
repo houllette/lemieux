@@ -170,6 +170,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamLaunch
+    alias Lemieux.TUI.TeamReview
+    alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.ToolsPanel
     alias Lemieux.TUI.Turn
@@ -573,6 +576,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 list_all: nil,
                 start: nil,
                 new: nil,
+                team_setup: nil,
+                team_request: nil,
                 busy?: false,
                 initial_task: nil,
                 startup_status: :idle,
@@ -677,6 +682,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               session_view: %{
                 assistants: %{active: nil, ids: %{}},
                 team_models: nil,
+                team_review: nil,
                 requested_access_program: nil,
                 confirmed_access_program: nil,
                 access_request_id: nil,
@@ -775,6 +781,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when status != :loading,
          do: handle_event(event, %{state | overlay: nil})
 
+    defp route_event(event, %{modal: %{kind: :team_setup, launching: _}} = state),
+      do: TeamLaunch.waiting(event, state)
+
     defp route_event(%ExRatatui.Event.Key{} = event, %__MODULE__{modal: %{}} = state),
       do: Modal.key(event, state)
 
@@ -829,6 +838,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tasks}} = state),
       do: TaskPanel.mouse(event, state)
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_setup}} = state),
+      do: TeamSetup.mouse(event, state)
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_review}} = state),
+      do: TeamReview.mouse(event, state)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tools}} = state),
       do: ToolsPanel.mouse(event, state)
@@ -983,6 +998,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:tasks_tick, session, token}, state),
       do: TaskPanel.tick_reply(state, session, token)
+
+    defp route_info({:team_launch, session, result}, state),
+      do: TeamLaunch.answer(state, session, result)
+
+    defp route_info({:team_review, session, result}, state),
+      do: TeamReview.answer(state, session, result)
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}

@@ -272,6 +272,16 @@ defmodule Lemieux.Extensions.Team.Tool do
   defp execute(%{server: pid}, attrs, context) when is_pid(pid),
     do: Team.member(pid, context.session, attrs)
 
+  # The lead can check the launch choices before spending a request on
+  # a worker. A cold resume may already have a roster. Prefer that durable
+  # view and never start a coordinator just to answer a status question.
+  defp execute(%{role: :lead, policy: policy}, %{"action" => "status"} = attrs, context) do
+    case Team.lead(context.session, attrs, policy, false) do
+      {:error, :no_team} -> {:ok, Status.initial(policy.settings, context.session)}
+      result -> result
+    end
+  end
+
   defp execute(
          %{role: :writer, checkpoints: dir} = tool,
          %{"action" => "integrate"} = attrs,

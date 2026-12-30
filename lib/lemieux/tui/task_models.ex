@@ -19,6 +19,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec buttons(state :: TUI.t()) :: [{atom(), String.t()}]
     def buttons(state) do
       if is_pid(state.session) and is_nil(state.resume.down) and
+           not TUI.TeamLaunch.ordinary?(state) and
            TaskPanel.decision(state, :open) == :allow do
         Enum.filter(@buttons, fn {target, _} -> TeamModelChoices.available?(state, target) end)
       else

@@ -47,6 +47,7 @@ defmodule Lemieux.TUI.TaskModelsTest do
         session: session,
         id: Session.id(session),
         commands: [Command],
+        tool_statuses: Session.tool_status(session),
         cwd: ctx.tmp_dir,
         models: ["test:model"],
         discovered_models: [@other]
@@ -127,7 +128,14 @@ defmodule Lemieux.TUI.TaskModelsTest do
   end
 
   test "a late first snapshot preserves the search and binds it to this session", ctx do
-    state = tui(session: ctx.session, commands: [Command], discovered_models: [@other])
+    state =
+      tui(
+        session: ctx.session,
+        commands: [Command],
+        tool_statuses: Session.tool_status(ctx.session),
+        discovered_models: [@other]
+      )
+
     pending = state |> press("f6") |> press("n") |> type("expert") |> press("enter")
     assert pending.modal.operation == nil
     ready = loaded(pending)
@@ -169,6 +177,7 @@ defmodule Lemieux.TUI.TaskModelsTest do
         session: ctx.session,
         id: Session.id(ctx.session),
         commands: [Command],
+        tool_statuses: Session.tool_status(ctx.session),
         command_policy: policy,
         discovered_models: [@other]
       )

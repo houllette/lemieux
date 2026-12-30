@@ -3,8 +3,8 @@
 `Lemieux.Writers` splits independent implementation briefs among isolated
 top-level sessions, collects reviewable patches, and integrates accepted
 patches through one coordinator. This page covers the opt-in batch API
-and its `Lemieux.Extensions.Writers` extension. Ordinary `lmx` sessions
-offer [Lemieux Teams](teams.md) by default. Its retained writers use the
+and its `Lemieux.Extensions.Writers` extension. In `lmx`, choose
+[Lemieux Teams](teams.md) from **F6**. Its retained writers use the
 same worktree and artifact machinery and a separate `team_write` tool.
 The `subagents` tool remains read-only.
 

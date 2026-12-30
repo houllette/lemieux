@@ -71,6 +71,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager
     defp module(:tasks), do: Lemieux.TUI.TaskPanel
+    defp module(:team_setup), do: Lemieux.TUI.TeamSetup
+    defp module(:team_review), do: Lemieux.TUI.TeamReview
     defp module(:tools), do: Lemieux.TUI.ToolsPanel
     defp module(:browser), do: Lemieux.TUI.BrowserPanel
     defp module(:diff), do: Lemieux.TUI.DiffPanel

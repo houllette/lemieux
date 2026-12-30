@@ -37,6 +37,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.StartupAnimation
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamLaunch
+    alias Lemieux.TUI.TeamReview
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Trust
     alias Lemieux.TUI.Turn
@@ -289,6 +291,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Policy.banner()
       |> Trust.check()
       |> FirstRun.open()
+      |> TeamLaunch.offer()
+      |> TeamReview.restore()
     end
 
     @doc """
@@ -578,9 +582,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Appearance.retitle()
         |> Updates.start()
 
-      if verb,
-        do: Transcript.say(switched, :lmx, "#{verb} #{Shorthand.of(switched.id)}"),
-        else: switched
+      if verb do
+        switched
+        |> Transcript.say(:lmx, "#{verb} #{Shorthand.of(switched.id)}")
+        |> TeamReview.restore()
+      else
+        switched
+      end
     end
 
     # A stopped session can die before acknowledging the queued head. Its
@@ -680,6 +688,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :exit, reason -> {:error, reason}
     end
 
+    @doc false
+    @spec start_team(state :: TUI.t(), spec :: map()) :: TUI.t()
+    defdelegate start_team(state, spec), to: TeamLaunch, as: :start
+
+    @doc false
+    @spec team_details(session :: pid(), resume :: TUI.resume()) :: {map(), list()}
+    def team_details(session, resume) do
+      details = session_details(session, Session.snapshot(session, :infinity), :timer.seconds(30))
+      {details, refreshed_sessions(resume.list, resume.sessions)}
+    end
+
     defp refreshed_sessions(nil, sessions), do: sessions
 
     defp refreshed_sessions(list_sessions, sessions) do
@@ -702,6 +721,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
         team_models: if("team" in info.tools, do: Teams.models(session)),
+        team_review: if("team" in info.tools, do: TeamReview.snapshot(session, snapshot.entries)),
         browser:
           if("browser_open" in info.tools, do: BrowserControls.current(Session.tools(session))),
         mcp: info.mcp,
@@ -810,6 +830,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> put_in([Access.key!(:session_view), :outputs], [])
         |> put_in([Access.key!(:session_view), :noticed], [])
         |> put_in([Access.key!(:session_view), :team_models], details[:team_models])
+        |> put_in([Access.key!(:session_view), :team_review], details[:team_review])
         |> put_in([Access.key!(:session_view), :requests], (info && info.requests) || 0)
         |> put_in(
           [Access.key!(:session_view), :request_cap],

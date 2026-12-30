@@ -74,8 +74,8 @@ are runnable agents and extensions, each with a check that runs offline.
   resuming.
 - [CLI commands and keys](cli.md): interactive and headless commands, output
   formats and exit statuses.
-- [Lemieux Teams](teams.md) covers choosing a team, sharing a budget,
-  messaging, review and recovery.
+- [Lemieux Teams](teams.md) covers starting a team or swarm, choosing
+  models, reviewing the plan, sharing a budget, messaging and recovery.
 - [Session watches](watches.md): observe existing CI, builds and deployments
   without model polling, with durable results and authorized follow-ups.
 - [Durable background jobs](jobs.md): bounded work, detached clients,

@@ -212,7 +212,7 @@ defmodule Lemieux.Extensions.TeamCheckpointsTest do
     context = %{session: parent}
     spawn = %{"action" => "spawn", "task" => "Check a change."}
 
-    assert {:error, missing} = Tool.invoke(lead, %{"action" => "status"}, context)
+    assert {:error, missing} = Tool.invoke(lead, %{"action" => "wait"}, context)
     assert missing =~ "no_team"
     assert missing =~ "spawn"
     assert missing =~ "task"

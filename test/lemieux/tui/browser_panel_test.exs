@@ -160,6 +160,20 @@ defmodule Lemieux.TUI.BrowserPanelTest do
     SessionFixtures.stop_and_return_id(new)
   end
 
+  test "saving a browser opt-out also applies to new team leads", ctx do
+    path = config(ctx, %{})
+    {state, provider} = start(ctx, ["--config", path, "--delegate"])
+    assert {:ok, _} = tool(state.session, "browser_open")
+    saved = state |> panel() |> press(" ") |> press("s") |> answered()
+    assert :error = tool(saved.session, "browser_open")
+    spec = %{mode: "orchestrated", lead: "test:model", member: "auto"}
+    assert {:ok, lead} = saved.resume.team_setup.start.(self(), spec)
+    assert {:ok, _} = tool(lead, "team")
+    assert :error = tool(lead, "browser_open")
+    assert Scripted.requests(provider) == []
+    Runtime.stop_session(lead)
+  end
+
   test "pasted origins stay in the field and are validated as a single list", ctx do
     {state, _} = start(ctx, ~w(--config none))
     edit = state |> panel() |> press("down") |> press("down") |> press("enter")

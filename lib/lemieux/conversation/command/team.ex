@@ -26,13 +26,13 @@ defmodule Lemieux.Conversation.Command.Team do
     {"swarm", {:team, :mode, "swarm"}}
   ]
 
-  @simple Map.new(@actions)
+  @simple Map.new([{"start", {:team, :status, nil}} | @actions])
 
   @impl true
   def spec do
     %{
       name: "team",
-      description: "inspect members, tasks and messages or direct the lead's team",
+      description: "set up a team or swarm, inspect tasks and messages, or direct the lead",
       accepts_arguments?: true,
       action: {:team, :status, nil},
       subcommands:

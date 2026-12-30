@@ -44,6 +44,30 @@ defmodule Lemieux.Agent.Team.ToolTest do
     }
   end
 
+  test "a preflight status shows configured mode and live choices without a coordinator", ctx do
+    assert :ok = Session.set_delegation_choice(ctx.parent, Policy, "reasoner:small")
+    {:ok, policy} = Policy.new(settings: %{"mode" => "swarm"})
+    tool = %{ctx.tool | policy: policy}
+    assert {:ok, result} = Tool.run(tool, %{"action" => "status"}, ctx.context)
+
+    assert %{
+             "status" => "not_started",
+             "mode" => "swarm",
+             "tasks" => [],
+             "members" => [],
+             "member_model" => "reasoner:small",
+             "lead_model" => lead,
+             "next" => next
+           } = result.structured_content
+
+    assert lead == Session.delegation_context(ctx.parent).model
+    assert next =~ "spawn"
+    refute result.metadata["in_progress"]
+    assert {:error, :no_team} = Team.lookup(ctx.runtime, Session.id(ctx.parent))
+    assert {:error, :no_team} = Team.roster(ctx.parent)
+    assert Scripted.requests(ctx.worker) == []
+  end
+
   defp spawn_args(profile, effort) do
     %{
       "action" => "spawn",

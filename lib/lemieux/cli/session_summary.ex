@@ -2,6 +2,10 @@ defmodule Lemieux.CLI.SessionSummary do
   @moduledoc """
   Gives an interactive lmx session a short, durable label after two exchanges.
 
+  A Teams wizard already has a human-authored goal. Use that directly so
+  revising the plan cannot spend another request naming the session or label
+  it with boilerplate from the planning prompt.
+
   The first prompt remains the offline fallback. Only a finished root exchange
   can trigger the one tool-free request: opening or filtering `/resume` never
   calls a model. The attempt is claimed before dispatch, so a failed, interrupted
@@ -14,6 +18,7 @@ defmodule Lemieux.CLI.SessionSummary do
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
+  alias Lemieux.CLI.TeamPlan
   alias Lemieux.Entry
   alias Lemieux.Harness
   alias Lemieux.Provider
@@ -33,9 +38,29 @@ defmodule Lemieux.CLI.SessionSummary do
   @doc false
   @spec stop(reason :: term(), context :: map()) :: :allow
   def stop(:stop, %{aside: nil, session_id: id, root_session_id: id, session: session}) do
-    with {:ok, %{revision: 0}} <- Session.document(session, @namespace),
-         snapshot <- Session.snapshot(session),
-         [_, _] = exchanges <- exchanges(snapshot.entries),
+    with {:ok, %{revision: 0}} <- Session.document(session, @namespace) do
+      snapshot = Session.snapshot(session)
+
+      case Enum.find_value(snapshot.entries, &team_goal/1) do
+        nil -> generate(session, snapshot)
+        goal -> Session.put_document(session, @namespace, 0, result({:ok, goal}))
+      end
+    end
+
+    :allow
+  end
+
+  def stop(_reason, _context), do: :allow
+
+  defp team_goal(entry) do
+    if TeamPlan.required_entry?(entry) do
+      goal = get_in(entry.payload, ["value", "required_plan", "brief", "goal"])
+      if is_binary(goal), do: goal
+    end
+  end
+
+  defp generate(session, snapshot) do
+    with [_, _] = exchanges <- exchanges(snapshot.entries),
          {:ok, %{revision: revision}} <-
            Session.put_document(session, @namespace, 0, %{"status" => "attempted"}) do
       request =
@@ -56,11 +81,7 @@ defmodule Lemieux.CLI.SessionSummary do
         timeout_ms: 15_000
       )
     end
-
-    :allow
   end
-
-  def stop(_reason, _context), do: :allow
 
   # The provider is live authority, never stored in the document or its label.
   defp summary_params(session, model) do

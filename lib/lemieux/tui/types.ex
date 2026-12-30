@@ -235,6 +235,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       * `:list_all` — loads the full index when the resume picker opens.
       * `:start` — starts the resumed session. `nil` in a host without one.
       * `:new` — starts a fresh session. `nil` in a host without one.
+      * `:team_setup` — the host's defaults and callback for a dedicated lead session.
+      * `:team_request` — a single launch request held through provider and trust setup.
       * `:busy?` — a switch is in flight, so another is refused rather than raced.
     """
     @type resume :: %{
@@ -243,6 +245,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             list_all: (-> {:ok, [SessionIndex.t()]} | {:error, term()}) | nil,
             start: (String.t(), pid() -> {:ok, pid()} | {:error, term()}) | nil,
             new: (pid() -> {:ok, pid()} | {:error, term()}) | nil,
+            team_setup: map() | nil,
+            team_request: {String.t(), String.t()} | nil,
             busy?: boolean(),
             initial_task: Task.t() | nil,
             startup_status: :idle | :loading | :failed | :ready,
@@ -265,6 +269,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @type session_view :: %{
             optional(:tasks) => map(),
             optional(:team_models) => %{lead: String.t(), member: String.t()} | nil,
+            optional(:team_review) => map() | nil,
             assistants: %{
               active: String.t() | nil,
               ids: %{optional(String.t()) => :draft | :committed}

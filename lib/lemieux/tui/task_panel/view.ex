@@ -18,6 +18,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.TaskSteer
     alias Lemieux.TUI.TaskText
+    alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Width
     alias Lemieux.TUI.Window
 
@@ -489,6 +490,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
          [{:active, "[1 Active #{active}]"}, {:history, "[2 History #{history}]"}] ++
          inspector_button(selected, state.modal.content) ++
          row_controls(selected, data.monitoring?) ++ TaskModels.buttons(state))
+      |> maybe(TeamSetup.available?(state, "orchestrated"), {:start_team, "[g Start team]"})
+      |> maybe(TeamSetup.available?(state, "swarm"), {:start_swarm, "[u Start swarm]"})
       |> maybe(data.sources != [], {:add, "[a Add watch]"})
       |> Kernel.++([{:close, "[Esc Close]"}])
     end

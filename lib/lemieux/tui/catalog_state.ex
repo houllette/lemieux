@@ -45,7 +45,13 @@ defmodule Lemieux.TUI.CatalogState do
   # LLMDB. Rank only the offered specs, with personal choices first.
   defp team_choices(catalog) do
     listed = Enum.flat_map(catalog.models_by_provider, fn {_provider, specs} -> specs end)
-    available = MapSet.new(catalog.models ++ listed ++ catalog.discovered)
+    # A host may have prepared a valid custom route that the provider's
+    # listing omits. Keep the running model selectable in a new team.
+    available =
+      MapSet.new(
+        List.wrap(catalog.choice_model) ++ catalog.models ++ listed ++ catalog.discovered
+      )
+
     personal = Map.values(catalog.preferred_models) ++ catalog.recent_models
     known = Enum.filter(personal, &MapSet.member?(available, &1))
 

@@ -57,7 +57,7 @@ defmodule Lemieux.CLI.DelegatedUsageTest do
       ])
 
     provider = ProviderMux.new([{"worker", peer}], lead)
-    result = run(ctx, format, provider, ~w(--model test:lead))
+    result = run(ctx, format, provider, ~w(--team --model test:lead))
     assert length(Scripted.requests(lead)) == 4
     assert length(Scripted.requests(peer)) == 2
     result
@@ -68,6 +68,21 @@ defmodule Lemieux.CLI.DelegatedUsageTest do
     assert %{"type" => "result", "exit_status" => 0} = result = List.last(lines)
     assert [^result] = Enum.filter(lines, &(&1["type"] == "result"))
     result
+  end
+
+  test "a saved profile and --team-model leave a normal run with a single lead", ctx do
+    lead = Scripted.new([Scripted.complete("Done", usage: @direct)])
+    worker = Scripted.new([])
+    provider = ProviderMux.new([{"worker", worker}], lead)
+
+    result =
+      run(ctx, "json", provider, ~w(--model test:lead --team-model worker:small)) |> result()
+
+    assert result["text"] == "Done"
+    assert [request] = Scripted.requests(lead)
+    refute request.system =~ "Lead a team"
+    refute Enum.any?(request.tools, &(Lemieux.Tool.name(&1) in ~w(team team_write)))
+    assert Scripted.requests(worker) == []
   end
 
   test "JSON and stream results count each team request once even after repeated status", ctx do
@@ -140,7 +155,8 @@ defmodule Lemieux.CLI.DelegatedUsageTest do
     provider = ProviderMux.new([{"worker", peer}], lead)
 
     argv =
-      ~w(run --model test:lead --no-sandbox --output-format json --config) ++ [ctx.config, "Go"]
+      ~w(run --team --model test:lead --no-sandbox --output-format json --config) ++
+        [ctx.config, "Go"]
 
     run = lmx(argv, ctx, provider: provider, terminal?: false, state_dir: ctx.tmp_dir)
     assert run.status == {:error, 1}
@@ -221,7 +237,8 @@ defmodule Lemieux.CLI.DelegatedUsageTest do
     provider = ProviderMux.new([{"worker", peer}], lead)
 
     argv =
-      ~w(run --model test:lead --no-sandbox --output-format json --config) ++ [ctx.config, "Go"]
+      ~w(run --team --model test:lead --no-sandbox --output-format json --config) ++
+        [ctx.config, "Go"]
 
     task =
       Task.async(fn ->
@@ -263,7 +280,7 @@ defmodule Lemieux.CLI.DelegatedUsageTest do
 
     peer = Scripted.new([Scripted.complete("Checked", usage: @worker)])
     provider = ProviderMux.new([{"worker", peer}], lead)
-    result = run(ctx, "json", provider, ~w(--model test:lead)) |> result()
+    result = run(ctx, "json", provider, ~w(--team --model test:lead)) |> result()
 
     assert result["usage"]["input_tokens"] == 20
     assert result["delegated_usage"]["cost_usd"] == 0.25

@@ -1,6 +1,25 @@
 defmodule Lemieux.Extensions.Team.Status do
   @moduledoc false
 
+  alias Lemieux.Agent.Team.Policy
+  alias Lemieux.Session
+
+  @doc "Shows launch settings when a lead has no active or archived team yet."
+  @spec initial(settings :: map(), session :: pid()) :: map()
+  def initial(settings, session) do
+    context = Session.delegation_context(session)
+
+    %{
+      "status" => "not_started",
+      "mode" => settings["mode"],
+      "lead_model" => context.model,
+      "member_model" => Policy.selection(settings, context),
+      "members" => [],
+      "tasks" => [],
+      "next" => "Use spawn with a concrete task. Use team_write for isolated writers if offered."
+    }
+  end
+
   @doc "Narrows an already audience-filtered tool result. Recovery receipts stay with the host."
   @spec project(result :: map(), attrs :: map(), limit :: pos_integer(), role :: atom()) :: map()
   def project(result, %{"action" => action} = attrs, limit, role)

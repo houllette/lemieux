@@ -146,7 +146,14 @@ defmodule Lemieux.Agent.Team.Server do
   end
 
   defp host(state, :pause), do: {:reply, :ok, transition(%{state | status: "paused"})}
-  defp host(state, :resume), do: {:reply, :ok, transition(%{state | status: "running"})}
+
+  defp host(state, :resume) do
+    case Scheduler.authorize_resume(state) do
+      :ok -> {:reply, :ok, transition(%{state | status: "running"})}
+      error -> {:reply, error, state}
+    end
+  end
+
   defp host(state, {:mode, mode}), do: control(state, %{"action" => "mode", "mode" => mode})
   defp host(state, :stop), do: {:stop, :normal, :ok, shutdown(state, "stopped")}
   defp host(state, :detach), do: {:stop, :normal, :ok, shutdown(state, "interrupted")}

@@ -4,6 +4,7 @@ defmodule Lemieux.CLI.Teams do
   alias Lemieux.Agent.Team.{Delivery, Policy}
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Runtime.Provider, as: RuntimeProvider
+  alias Lemieux.CLI.TeamPlan
   alias Lemieux.Conversation.Command
   alias Lemieux.Environment
   alias Lemieux.Environment.Local
@@ -27,10 +28,13 @@ defmodule Lemieux.CLI.Teams do
   @spec validate(parsed :: keyword(), config :: Config.t(), delegate? :: boolean()) ::
           :ok | {:error, String.t()}
   def validate(parsed, config, delegate?) do
-    cond do
-      not explicit?(parsed) ->
-        :ok
+    if explicit?(parsed) or is_binary(parsed[:team_model]),
+      do: validate_request(parsed, config, delegate?),
+      else: :ok
+  end
 
+  defp validate_request(parsed, config, delegate?) do
+    cond do
       not Policy.member_model?(parsed[:team_model] || "auto") ->
         {:error, "--team-model takes a provider:model, lead or auto."}
 
@@ -48,8 +52,74 @@ defmodule Lemieux.CLI.Teams do
     end
   end
 
-  defp explicit?(given),
-    do: given[:team] == true or given[:swarm] == true or is_binary(given[:team_model])
+  # A model preference and saved role profiles are inputs for the next
+  # dedicated session. Neither equips an ordinary conversation.
+  defp explicit?(given), do: given[:team] == true or given[:swarm] == true
+
+  @doc "Returns the requested launch mode, leaving ordinary sessions unselected."
+  @spec requested_mode(options :: struct()) :: String.t() | nil
+  def requested_mode(options) do
+    if explicit?(options.given), do: Map.get(settings(options), "mode", "orchestrated")
+  end
+
+  @doc "Consumes a launch request while preserving preferences and explicit opt-outs."
+  @spec ordinary_options(options :: struct()) :: struct()
+  def ordinary_options(options) do
+    given = Enum.reject(options.given, &(&1 in [{:team, true}, {:swarm, true}]))
+    %{options | given: given}
+  end
+
+  @doc "Applies the mode chosen in the wizard, including an override of a saved swarm default."
+  @spec launch_options(options :: struct(), mode :: String.t()) :: struct()
+  def launch_options(options, mode) when mode in ["swarm", "orchestrated"] do
+    if options.given[:team] == false do
+      options
+    else
+      %{options | given: Keyword.merge(options.given, team: true, swarm: mode == "swarm")}
+    end
+  end
+
+  @doc "Returns wizard defaults for a new team without granting any tools to this session."
+  @spec setup(options :: struct(), opts :: keyword(), restricted? :: boolean()) ::
+          %{member: String.t(), mode: String.t()} | nil
+  def setup(options, opts, restricted?) do
+    disabled = Config.get(options.config, "disabled_extensions", [])
+
+    if eligible?(options, opts, restricted?) and "planning" not in disabled and
+         (not Keyword.has_key?(opts, :hooks) or TeamPlan.workflow_hooks?(opts[:hooks])) do
+      settings = settings(options)
+
+      %{
+        member: Map.get(settings, "member_model", "auto"),
+        mode: Map.get(settings, "mode", "orchestrated")
+      }
+    end
+  end
+
+  @doc "Refuses to turn a launch request into an unrelated resume or a silent ordinary run."
+  @spec validate_activation(
+          options :: struct(),
+          opts :: keyword(),
+          context :: map(),
+          restricted? :: boolean()
+        ) ::
+          :ok | {:error, String.t()}
+  def validate_activation(options, opts, context, restricted?) do
+    cond do
+      not explicit?(options.given) ->
+        :ok
+
+      not context.new? and not context.team_history.recorded? ->
+        {:error,
+         "This session did not start with Teams. Start a new session with --team or --swarm instead of --resume."}
+
+      not eligible?(options, opts, restricted?) ->
+        {:error, "--team and --swarm require enabled delegation and the ordinary coding catalog."}
+
+      true ->
+        :ok
+    end
+  end
 
   defp disabled?(config) do
     disabled = Config.get(config, "disabled_extensions", [])
@@ -74,16 +144,15 @@ defmodule Lemieux.CLI.Teams do
   @spec spec(options :: struct(), opts :: keyword(), context :: map(), restricted? :: boolean()) ::
           nil | {module(), keyword()}
   def spec(options, opts, context, restricted?) do
-    if eligible?(options, opts, context, restricted?) do
-      config = Config.get(options.config, "teams", %{})
-      settings = if is_map(config), do: config, else: %{}
-      settings = overrides(settings, options.given)
+    active? = if context.new?, do: explicit?(options.given), else: context.team_history.recorded?
+
+    if active? and eligible?(options, opts, restricted?) do
       authorize = authorization(options, context)
       workspace = workspace(options, context)
 
       {Team,
        [
-         settings: settings,
+         settings: settings(options, context.team_history.mode),
          explicit: explicit?(options.given),
          guidance: guidance?(options, opts, context),
          commands: [Command.Team],
@@ -94,8 +163,18 @@ defmodule Lemieux.CLI.Teams do
     end
   end
 
-  defp overrides(settings, given) do
-    settings = if given[:swarm], do: Map.put(settings, "mode", "swarm"), else: settings
+  defp settings(%{given: given, config: config}, recorded_mode \\ nil) do
+    settings = Config.get(config, "teams", %{})
+    settings = if is_map(settings), do: settings, else: %{}
+
+    settings =
+      cond do
+        given[:swarm] == true -> Map.put(settings, "mode", "swarm")
+        given[:swarm] == false -> Map.put(settings, "mode", "orchestrated")
+        recorded_mode && not explicit?(given) -> Map.put(settings, "mode", recorded_mode)
+        true -> settings
+      end
+
     if model = given[:team_model], do: Map.put(settings, "member_model", model), else: settings
   end
 
@@ -122,7 +201,9 @@ defmodule Lemieux.CLI.Teams do
   @spec select_model(session :: pid(), choice :: String.t(), discovered :: [String.t()]) ::
           :ok | {:error, :busy | :model_unavailable | :teams_disabled | :session_unavailable}
   def select_model(session, choice, discovered \\ []) do
-    with :ok <- enabled(session, ["team"]),
+    # A person can choose a future member model while the lead waits for
+    # approval. Only a dispatch or tool grant needs execution authority.
+    with :ok <- equipped(session, ["team"]),
          true <- available?(session, choice, discovered) do
       Session.set_delegation_choice(session, Policy, choice)
     else
@@ -167,17 +248,18 @@ defmodule Lemieux.CLI.Teams do
 
   defp default_prompt?(_options, _context), do: false
 
-  defp eligible?(options, opts, context, restricted?) do
+  defp eligible?(options, opts, restricted?) do
     options.delegate and not restricted? and not disabled?(options.config) and
       opts[:teams] != false and
-      options.given[:team] != false and not Keyword.has_key?(opts, :tools) and
-      (context.new? or explicit?(options.given) or recorded?(context.recorded))
+      options.given[:team] != false and not Keyword.has_key?(opts, :tools)
   end
 
-  defp recorded?(%{"harness_assembly" => %{"extensions" => extensions}}) when is_list(extensions),
+  @doc "Identifies a session configuration that actually mounted Teams."
+  @spec recorded?(config :: map()) :: boolean()
+  def recorded?(%{"harness_assembly" => %{"extensions" => extensions}}) when is_list(extensions),
     do: inspect(Team) in extensions
 
-  defp recorded?(_), do: false
+  def recorded?(_), do: false
 
   # Preparing a session and running explain must never create a worktree.
   # Only a local Git root can later provide the isolated snapshot and checks.
@@ -207,11 +289,15 @@ defmodule Lemieux.CLI.Teams do
 
     case Rule.parse_all(Map.get(rules, "deny", []) ++ Map.get(rules, "ask", [])) do
       {:ok, restricted} ->
-        fn action, request -> authorize(action, request, policy, restricted) end
+        &authorize_after_approval(&1, &2, policy, restricted)
 
       {:error, _} ->
         fn _, _ -> :deny end
     end
+  end
+
+  defp authorize_after_approval(action, %{parent: parent} = request, policy, rules) do
+    with :ok <- TeamPlan.authorize(parent), do: authorize(action, request, policy, rules)
   end
 
   defp authorize(:start, %{parent: parent}, _policy, _rules), do: enabled(parent, ["team"])
@@ -260,16 +346,19 @@ defmodule Lemieux.CLI.Teams do
       granted?(@writer_tools, tools, enabled)
   end
 
-  defp enabled(parent, names) do
+  defp equipped(parent, names) do
     enabled = for %{name: name, enabled?: true} <- Session.tool_status(parent), do: name
     tools = Map.new(Session.tools(parent), &{Tool.name(&1), &1})
+    if granted?(names, tools, enabled), do: :ok, else: :deny
+  end
 
+  defp enabled(parent, names) do
     # A human handoff can wake an idle member after /plan or /review.
     # The child's hooks see its own workflow, so check the lead's current
     # authority for delegation on every dispatch and tool grant as well.
     name = if "team_write" in names, do: "team_write", else: "team"
 
-    if granted?(names, tools, enabled) and
+    if equipped(parent, names) == :ok and
          Workflow.check(%{name: name}, %{session: parent}) == :allow,
        do: :ok,
        else: :deny

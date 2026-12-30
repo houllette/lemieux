@@ -2,12 +2,14 @@ defmodule Lemieux.CLI.TeamResumeTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Agent.Team
-  alias Lemieux.CLI.{Options, ProviderMux, Runtime}
+  alias Lemieux.CLI.{Diagnostics, Options, ProviderMux, Runtime, TeamPlan, Teams}
   alias Lemieux.Conversation.Command
   alias Lemieux.Entry
+  alias Lemieux.Extensions.Planning
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
-  alias LemieuxTest.SessionFixtures
+  alias Lemieux.Tool
+  alias LemieuxTest.{Paths, SessionFixtures}
 
   @moduletag :tmp_dir
   setup {SessionFixtures, :runtime}
@@ -36,10 +38,130 @@ defmodule Lemieux.CLI.TeamResumeTest do
     options
   end
 
+  defp pending_plan(ctx, flags \\ ~w(--team)) do
+    options = options(flags)
+    {:ok, lead} = Runtime.start_session(options, ctx.host)
+    selected = Teams.models(lead)
+
+    spec = %{
+      mode: Teams.requested_mode(options),
+      lead: selected.lead,
+      member: selected.member,
+      goal: "Audit the API",
+      success: "",
+      constraints: ""
+    }
+
+    assert {:ok, _} = TeamPlan.begin(lead, spec)
+
+    assert {:ok, _} =
+             Planning.new(lead, [%{"title" => "Review the client", "status" => "pending"}])
+
+    SessionFixtures.stop(ctx, lead)
+  end
+
+  test "cold setup restores swarm mode without granting the previously selected provider", ctx do
+    id = pending_plan(ctx, ~w(--swarm --team-model previous:worker))
+    explicit = options(["--resume", id, "--team"])
+    assert {:ok, prepared} = Runtime.prepare(explicit, ctx.host)
+    assert Diagnostics.report(explicit, prepared)["teams"]["mode"] == "orchestrated"
+
+    resume = options(["--resume", id])
+    assert {:ok, prepared} = Runtime.prepare(resume, ctx.host)
+    assert Diagnostics.report(resume, prepared)["teams"]["mode"] == "swarm"
+    assert {:ok, lead} = Runtime.start(prepared)
+    assert %{member: "auto"} = Teams.models(lead)
+    assert {:ok, _} = TeamPlan.approve(lead, 1)
+    tool = Enum.find(Session.tools(lead), &(Tool.name(&1) == "team"))
+    offer = %{"action" => "offer", "task" => "Review the client"}
+    assert {:ok, _} = Tool.invoke(tool, offer, %{session: lead, offered?: true})
+    assert {:ok, %{"mode" => "swarm"}} = Team.roster(lead)
+    assert Scripted.requests(ctx.host[:provider]) == []
+    assert :ok = Team.stop(lead)
+    GenServer.stop(lead)
+  end
+
+  test "a wizard resume refuses missing planning hooks before starting a session", ctx do
+    id = pending_plan(ctx)
+    resume = options(["--resume", id])
+    assert {:error, reason} = Runtime.start_session(resume, Keyword.put(ctx.host, :hooks, []))
+    assert reason =~ "planning"
+    assert {:ok, prepared} = Runtime.prepare(resume, ctx.host)
+    assert {:error, ^reason} = Runtime.start(prepared, hooks: [])
+
+    config = Paths.write_config(ctx.tmp_dir, %{"disabled_extensions" => ["planning"]})
+    assert {:error, ^reason} = Runtime.start_session(options(["--resume", id], config), ctx.host)
+    assert Scripted.requests(ctx.host[:provider]) == []
+  end
+
+  test "declining Teams on a pending wizard resume cannot grant ordinary writes", ctx do
+    id = pending_plan(ctx)
+    resume = options(["--resume", id, "--no-team"])
+    assert {:ok, prepared} = Runtime.prepare(resume, ctx.host)
+    assert {:error, _} = Runtime.start(prepared, hooks: [])
+
+    provider =
+      Scripted.new([
+        Scripted.tool_call("attempt", "write", %{"path" => "marker", "content" => "unsafe"}),
+        Scripted.complete("Waiting")
+      ])
+
+    assert {:ok, lead} = Runtime.start(prepared, provider: provider)
+    refute "team" in Session.snapshot(lead).tools
+    assert {:ok, result} = Session.await(lead, "Write now")
+
+    assert Enum.any?(result.entries, fn
+             %{type: :tool_result, payload: %{"call_id" => "attempt", "outcome" => "denied"}} ->
+               true
+
+             _ ->
+               false
+           end)
+
+    refute File.exists?(Path.join(ctx.tmp_dir, "marker"))
+    assert ^id = SessionFixtures.stop(ctx, lead)
+
+    assert {:ok, restored} = Runtime.start_session(options(["--resume", id]), ctx.host)
+    assert {:ok, _} = TeamPlan.approve(restored, 1)
+    GenServer.stop(restored)
+  end
+
+  test "a cold lead reviews its existing draft and projects the approved plan exactly once",
+       ctx do
+    id = pending_plan(ctx)
+    provider = Scripted.new([Scripted.complete("Reviewed")])
+    host = Keyword.put(ctx.host, :provider, provider)
+    assert {:ok, lead} = Runtime.start_session(options(["--resume", id]), host)
+    assert {:ok, %{revision: 1}} = TeamPlan.review(lead)
+    assert :ok = Teams.select_model(lead, "lead")
+    assert Teams.models(lead).member == "lead"
+    tool = Enum.find(Session.tools(lead), &(Tool.name(&1) == "team"))
+    spawn = %{"action" => "spawn", "task" => "Start prematurely"}
+
+    assert {:error, "Team: not_authorized"} =
+             Tool.invoke(tool, spawn, %{session: lead, offered?: true})
+
+    assert {:error, :no_team} = Team.snapshot(lead)
+    assert {:ok, _} = Session.disable_tools(lead, ["team"])
+    assert {:error, :teams_disabled} = Teams.select_model(lead, "auto")
+    assert {:ok, _} = Session.enable_tools(lead, ["team"])
+    assert Scripted.requests(provider) == []
+    assert {:ok, _} = TeamPlan.approve(lead, 1)
+    assert :ok = TeamPlan.authorize(lead)
+    assert {:ok, _} = Session.await(lead, "Continue")
+    assert [request] = Scripted.requests(provider)
+
+    assert Enum.count(request.entries, fn entry ->
+             String.contains?(entry.payload["text"] || "", "Review the client")
+           end) == 1
+
+    GenServer.stop(lead)
+  end
+
   test "interactive resume respects a sitting's opt-out even for a recorded team",
        %{host: host} = ctx do
     for flag <- ~w(--no-team --no-delegate) do
-      {:ok, first} = Runtime.start_session(options([]), host)
+      {:ok, first} = Runtime.start_session(options(["--team"]), host)
       assert "team_write" in Session.snapshot(first).tools
       id = SessionFixtures.stop(ctx, first)
       {:ok, restored} = Runtime.prepare(Runtime.resume_options(options([]), id), host)
@@ -66,6 +188,25 @@ defmodule Lemieux.CLI.TeamResumeTest do
     end
   end
 
+  test "run rejects upgrading an ordinary transcript and keeps a model preference inert",
+       %{host: host} = ctx do
+    host = Keyword.put(host, :interactive?, false)
+    {:ok, first} = Runtime.start_session(options([]), host)
+    id = SessionFixtures.stop(ctx, first)
+    args = ["--config", "none", "--no-sandbox", "--resume", id]
+
+    for flag <- ~w(--team --swarm) do
+      {:ok, options} = Options.parse(args ++ [flag], command: :run)
+      assert {:error, reason} = Runtime.prepare(options, host)
+      assert reason =~ "--resume"
+      assert reason =~ "new session"
+    end
+
+    {:ok, options} = Options.parse(args ++ ~w(--team-model worker:small), command: :run)
+    assert {:ok, prepared} = Runtime.prepare(options, host)
+    refute Command.Team in prepared.harness.commands
+  end
+
   test "a cold lead keeps its custom prompt and can explicitly reopen a settled reader", ctx do
     config = Path.join(ctx.tmp_dir, "config.json")
     profiles = %{"researcher" => %{"model" => "worker:evidence"}}
@@ -73,7 +214,10 @@ defmodule Lemieux.CLI.TeamResumeTest do
     File.chmod!(config, 0o600)
 
     {host, lead, _worker} = scripts(ctx, "spawn", "first report")
-    {:ok, first} = Runtime.start_session(options(["--system", "Be precise."], config), host)
+
+    {:ok, first} =
+      Runtime.start_session(options(["--team", "--system", "Be precise."], config), host)
+
     assert {:ok, %{stop_reason: :stop}} = Session.await(first, "Start the investigation")
 
     assert {:ok,

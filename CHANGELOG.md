@@ -9,14 +9,15 @@ API.
 
 ## Unreleased
 
-- Add [Lemieux Teams](docs/teams.md) to ordinary coding sessions. The lead
-  can retain specialists, assign follow-ups, exchange direct and topic
-  messages, run a swarm with claimable tasks and integrate reviewed patches
-  from isolated Git writers. Use `/team` or Tasks for human oversight.
-  In **F6**, choose the lead and new teammate models independently.
-  Set `--team-model` or `teams.member_model` for new members at launch.
-  `--no-team` withholds Teams. `--no-delegate` now withholds both Teams
-  and the read-only scout.
+- Add [Lemieux Teams](docs/teams.md). Both `lmx` and `lmx run` still
+  start an ordinary session with read-only scouts. Open **F6**, type
+  `/team` or start with `--team` or `--swarm`. The terminal wizard
+  collects the goal and model choices, then asks you to review the
+  lead's plan before execution. The lead manages retained specialists,
+  direct messages, topics, claimable work and isolated Git patches.
+  `lmx run --team` and `lmx run --swarm` run without a wizard.
+  `--team-model` sets a preference. `--no-team` withholds Teams and
+  `--no-delegate` also withholds the read-only scout.
 - Keep `lmx run`'s direct `usage` field and report `delegated_usage` and
   `total_usage` when a prompt records delegated work. A previously shared
   allowance keeps counting on resume under the current host's limits.

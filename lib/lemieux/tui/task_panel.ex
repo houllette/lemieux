@@ -19,6 +19,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Conversation
     alias Lemieux.TUI
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
@@ -26,6 +27,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TaskModels
     alias Lemieux.TUI.TaskPanel.View
     alias Lemieux.TUI.TaskSteer
+    alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Transcript
 
     @doc false
@@ -413,6 +415,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           "r" => :refresh,
           "m" => :lead,
           "n" => :model,
+          "g" => :start_team,
+          "u" => :start_swarm,
           "v" => :inspect,
           "t" => :steer,
           "l" => :output
@@ -459,6 +463,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: state
 
     defp choose(state, action) when action in [:lead, :model], do: TaskModels.open(state, action)
+
+    defp choose(state, action) when action in [:start_team, :start_swarm] do
+      mode = if action == :start_team, do: "orchestrated", else: "swarm"
+
+      if decision(state, :open) == :allow,
+        do: TeamSetup.open(state, mode, Composer.typed_value(state)),
+        else: state
+    end
+
     defp choose(state, action), do: choose_row(state, action, selected(state))
     defp choose_row(state, _action, nil), do: state
 

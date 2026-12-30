@@ -1,5 +1,6 @@
 # Delegated investigations
 
+New `lmx` and `lmx run` sessions include read-only scouts by default.
 For specialists that keep their sessions across assignments, exchange
 messages or work in isolated Git snapshots, see [Lemieux Teams](teams.md).
 For the host-managed batch API see [Isolated parallel writers](writers.md).

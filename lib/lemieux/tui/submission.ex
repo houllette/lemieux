@@ -22,6 +22,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.SkillLoading
+    alias Lemieux.TUI.TeamLaunch
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
 
@@ -331,6 +332,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # opening question still to be answered (`History.hold/2`).
     @doc false
     @spec continue_queued(TUI.t()) :: reply()
+    def continue_queued(%{resume: %{team_request: {_, _}}} = state),
+      do: {:noreply, TeamLaunch.offer(state)}
+
+    def continue_queued(%{modal: %{kind: kind}} = state) when kind in [:team_setup, :team_review],
+      do: {:noreply, state}
+
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
     def continue_queued(%{history: %{queue_failed?: true}} = state), do: {:noreply, state}
     def continue_queued(%{history: %{dispatch: _pending}} = state), do: {:noreply, state}

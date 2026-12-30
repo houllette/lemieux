@@ -69,7 +69,7 @@ defmodule Lemieux.Extensions.Planning do
   def apply(harness, _opts) do
     harness
     |> Harness.update_tools(&(&1 ++ [Tool]))
-    |> Harness.append_hooks(prepare_next_turn: &prepare/2)
+    |> Harness.append_hooks(prepare_next_turn: &__MODULE__.prepare/2)
   end
 
   @doc "Reads the plan independently of the model's compacted conversation."

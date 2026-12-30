@@ -2,8 +2,44 @@
 
 Give the lead a goal. It can split the work, choose specialists, keep them
 available for follow-ups and bring their evidence or changes back together.
-**Teams are available by default** in new, ordinary `lmx` coding sessions.
-Opening the terminal starts no workers and makes no extra model calls.
+**Start a team or swarm explicitly.** Plain `lmx` and `lmx run` start
+one agent with [read-only scouts](subagents.md). Setting team preferences
+keeps that default.
+
+## Start a team
+
+Press **F6** in an idle coding session. Choose **Start team** (**g**) for
+direct assignments or **Start swarm** (**u**) to let members claim work.
+You can also type `/team` or `/team swarm`. With a draft in the composer,
+F6 copies it into the wizard. **Esc** keeps the original chat and draft.
+
+1. **Describe the goal.** Give the lead the result you want and where to
+   start. Include any context it needs from the current conversation.
+   The lead gets a new session with its own transcript.
+2. **Define done.** Name a check, a deliverable or a decision. Leave this
+   blank to have the lead propose checks. Add scope limits such as files to
+   leave alone. These instructions complement the host's permissions.
+3. **Choose how the team works.** Confirm the mode and choose models for
+   the lead and for new teammates. Type to search across configured
+   providers. **Enter** advances and **Shift+Tab** goes back.
+4. **Review the brief.** Select any answer to edit it. **Draft plan** saves
+   the previous chat and sends the brief to the lead. This is the first
+   model request. The lead can investigate with read-only tools, ask
+   questions and record tasks. It cannot delegate, run shell commands
+   or edit the workspace while planning.
+5. **Review the lead's plan.** Check the proposed assignments, dependencies
+   and verification against the goal. Press **r** to request changes.
+   **Esc** lets you read the chat and **F5** brings the review back.
+   Press **a** and then **Enter** to approve the displayed revision and
+   start execution. An empty draft cannot be approved. During this
+   review, `/plan` and `/plan approve` reopen the plan for confirmation.
+   If planning stops early, **F5** shows any saved assignments and flags
+   the interruption. Ask for changes to have the lead finish the plan.
+
+The lead manages staffing, communication and follow-ups. You can
+inspect progress whenever you want. A change to the approved obligations
+needs a fresh review. `/plan edit TEXT` requests one. `/plan end` suspends
+the team workflow. `/new` returns to an ordinary session.
 
 Try a request that has two related questions and one shared decision.
 
@@ -12,15 +48,20 @@ Try a request that has two related questions and one shared decision.
 > Get an independent assessment of the failure case. Give me a proposed
 > fix with file references and call out disagreements.
 
-For an explicit run with one shared allowance, use
+You can also open the wizard at startup or run unattended with a shared
+request allowance.
 
 ```sh
-lmx --team --max-total-requests 80
+lmx --team --prompt "Investigate retries and duplicate requests"
 lmx run --swarm --max-total-requests 80 "Review all importers for inconsistent error handling. Compare evidence and report the exceptions."
 ```
 
-The first command opens the terminal. The second runs a task against your
-configured provider. To try the mechanics without credentials, run
+`--prompt` prefills the wizard's goal. **`lmx run --team` and
+`lmx run --swarm` start directly** with your configured provider.
+Include the goal, constraints and required checks in the prompt.
+The interactive approval step does not run in this mode.
+
+To try the mechanics without credentials, run
 [the scripted example](../examples/teams.exs) from a checkout with
 `mix run examples/teams.exs`. A QA specialist claims a boundary check,
 subscribes to a topic and wakes a colleague with a direct question. The
@@ -33,12 +74,12 @@ received both reports.
 | --- | --- |
 | One file or tightly coupled edits | Work directly |
 | A short investigation with one answer | Send a [read-only scout](subagents.md) a bounded question |
-| Related work with follow-ups | Assign named specialists in an orchestrated team, the default |
+| Related work with follow-ups | Assign named specialists in an orchestrated team |
 | Several possible owners for independent work | In swarm mode, offer tasks and let members claim them |
 | Independent changes with agreed interfaces | Give writers disjoint paths and review their patches together |
 
-`--team` asks the model to lead a team. `--swarm` also starts the
-coordination policy in swarm mode. The lead still owns the final answer.
+`--team` uses the configured mode, normally direct assignments.
+`--swarm` selects swarm mode. The lead still owns the final answer.
 A flag guides the model. The model chooses whether and when to launch
 specialists. For short work, the extra context and coordination can cost
 more than they save.
@@ -56,6 +97,8 @@ blocks its dependents. A claim has one winner, even if several peers try
 at once. The winner finishes its current assignment first. A reported task
 means the member returned an answer. The lead still needs to check it.
 
+Before the first assignment, the lead can call `status` to see the mode,
+lead model and new member preference. This starts no workers.
 For a large team, `status` and `wait` return a compact list of owners
 and task states when full details would exceed the tool output limit.
 The lead can ask for `status` by `name` or `task_id`. The host also keeps
@@ -71,7 +114,7 @@ the ordinary loop guard.
 You can leave management to the lead. For a closer look, open **Tasks**
 with **F6**. While the lead is idle, press **m** to choose the lead model
 or **n** for new teammates. Type to filter across providers, **Enter** to
-apply or **Esc** to go back. You can do this before anyone starts. Your
+apply or **Esc** to go back. Existing members keep their models. Your
 draft stays in the composer.
 
 Select a member to see live output. Press **v** for its
@@ -83,7 +126,7 @@ indicator.
 
 | Command | Effect |
 | --- | --- |
-| `/team` | Show the two model settings, mode, members, usage and direct peer delivery counts |
+| `/team` | Open setup in an ordinary chat. In a team, show model settings, mode, members, usage and direct peer delivery counts |
 | `/team lead PROVIDER:MODEL` | Switch the lead's session model |
 | `/team model PROVIDER:MODEL` | Use a specific model for future members, including writers |
 | `/team model lead` | Use the lead's model at the time each member starts |
@@ -94,7 +137,7 @@ indicator.
 | `/team board @qa` | Find messages sent or received by QA |
 | `/team message qa Check the zero case` | Send guidance. An idle recipient can wake and use its remaining allowance |
 | `/team pause` and `/team resume` | Hold or release new dispatches. Running turns can finish. The clock continues |
-| `/team swarm` and `/team orchestrate` | Change who can claim open work on a live team. Existing ownership stays in place |
+| `/team swarm` and `/team orchestrate` | Open setup in that mode or switch a live team. Existing ownership stays in place |
 | `/team stop` | Cancel outstanding work and retire the team. The last roster and messages remain inspectable |
 
 Inspection consumes no model requests and cannot mark messages read.
@@ -145,7 +188,7 @@ answer if the lead could not resolve it.
 
 By default, new members follow the current lead unless you assigned their
 role a model. For a specific pairing, choose two tool-capable models from
-your session in **F6** or use `--model` and `--team-model` at launch.
+the wizard or use `--model` and `--team-model` at launch.
 For example, if your [Codex Pooler](providers.md#use-codex-pooler) serves
 both models, this gives the lead Sol and new members Luna.
 
@@ -165,8 +208,9 @@ and any fixed reasoning effort.
 To save a member preference, set `teams.member_model` in your personal
 [configuration file](configuration.md#teams). An explicit model or `lead`
 overrides all role models. Choose `auto` to let the lead use the role models
-again. `--team-model` takes priority over the file and changes in **F6** or
-`/team model` last only for the live session. Supply credentials through
+again. `--team-model` takes priority over the file. It never starts a
+team on its own. The wizard, **F6** and `/team model` change the member
+selection only for the live session. Supply credentials through
 the normal [provider configuration](providers.md).
 For separate direct endpoints, set `providers.<name>.base_url` for each
 one that needs an override. The [global gateway](providers.md#gateways-and-routes)
@@ -226,7 +270,8 @@ own work. See [session limits](cli.md#session-limits) for accounting,
 unknown usage and resume. `lmx run` reports direct, delegated and combined
 usage for a prompt with delegated receipts.
 
-Use `lmx explain` to inspect `diagnostics.teams` without starting a member.
+Use `lmx explain --team` to inspect `diagnostics.teams` without starting
+a member. Plain `lmx explain` reports Teams disabled in the ordinary catalog.
 `--no-team` or `"teams": false` removes Teams. `--no-delegate`,
 `LMX_DELEGATE=0` or `"delegate": false` also removes the scout. An explicit
 tool catalog, agent definition or restricted profile controls its own tools.
@@ -270,6 +315,13 @@ conflicting edit during rollback stays in place. Use the
 transaction.
 
 ## Resume and embedding
+
+Resuming a team session restores its planning requirement. If review
+was pending, check the live lead and member choices before approval.
+The current host supplies the member preference again. To change it,
+use **Esc**, **F6**, **n**, then return to review with **F5**.
+Resuming an ordinary conversation keeps its original scope. Start a
+new team from that conversation with **F6**.
 
 A restart restores history. No previous queue, credential or write grant
 is replayed. The lead can explicitly `reopen` a previously settled reader

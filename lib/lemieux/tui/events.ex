@@ -26,6 +26,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.SubagentPresentation
     alias Lemieux.TUI.Submission
     alias Lemieux.TUI.TaskPanel
+    alias Lemieux.TUI.TeamReview
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
@@ -373,7 +374,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp finish_attention(state, reason, elapsed) do
       state = Notify.finished(state, elapsed)
-      if reason in [:stop, :ok], do: Submission.continue_queued(state), else: {:noreply, state}
+
+      if reason in [:stop, :ok],
+        do: state |> TeamReview.refresh() |> Submission.continue_queued(),
+        else: {:noreply, TeamReview.refresh(state, :interrupted)}
     end
 
     # A call is announced once. The event can arrive twice — a host that
@@ -625,6 +629,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows = TranscriptPresentation.verification_rows(entry, state.lines)
       {Transcript.append_rows(state, rows), effects}
     end
+
+    defp present_event(
+           state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{"namespace" => "lemieux.workflow", "value" => value}
+            }},
+           effects
+         ),
+         do: {TeamReview.observe(state, value), effects}
 
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),
       do: {PlanPanel.observe(state, entry), effects}

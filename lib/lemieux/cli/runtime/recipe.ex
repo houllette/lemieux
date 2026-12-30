@@ -136,16 +136,25 @@ defmodule Lemieux.CLI.Runtime.Recipe do
     end
   end
 
+  @doc "The interactive host can offer a new lead session without equipping the current agent."
+  @spec team_setup(options :: Options.t(), opts :: keyword()) :: map() | nil
+  def team_setup(options, opts) do
+    restricted? = profile?(options, opts) or options.elixir or not is_nil(options.given[:agent])
+    Teams.setup(options, opts, restricted?)
+  end
+
+  defp profile?(options, opts),
+    do: Keyword.has_key?(opts, :profile) or options.extension_profile != nil or options.build_ext
+
   defp coding_extensions(options, opts, context, loaded) do
     disabled = disabled(options)
-
-    profile? =
-      Keyword.has_key?(opts, :profile) or options.extension_profile != nil or options.build_ext
+    profile? = profile?(options, opts)
 
     elixir = elixir(options, context)
     restricted? = profile? or elixir_profile?(elixir)
 
-    with {:ok, memory} <-
+    with :ok <- Teams.validate_activation(options, opts, context, restricted?),
+         {:ok, memory} <-
            AgentMemory.spec(options, opts, context, restricted?),
          {:ok, web} <- web_spec(options, context, disabled, profile?),
          {:ok, systemone} <- SystemOneCompaction.spec(options.config, options.ixway),

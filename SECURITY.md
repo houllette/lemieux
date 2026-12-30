@@ -133,9 +133,7 @@ request still must succeed.
 A session starts with these tools: `read`, `write`, `edit` (`apply_patch` in
 its place for GPT-5-family models), `bash`, `grep`, `glob`, `todo`, `skill`
 (loads the Agent Skills `lmx` found), `subagents` (a read-only repository
-scout), `team` (retained specialists) and, at eligible Git roots,
-`team_write` (isolated writers and reviewed integration), plus the
-[browser tools](docs/browser.md) and `ask_user` in the
+scout), plus the [browser tools](docs/browser.md) and `ask_user` in the
 terminal UI. Web search and page fetch join them when a Brave key is set,
 `elixir` with `--elixir`, and MCP tools from the
 servers you configured or trusted.
@@ -178,7 +176,14 @@ and `--config none` without `LMX_HOME` does not run it.
   repository's files and yours out of that run; `"disabled_extensions":
   ["workspace"]` does so for every session; `--config none`, with `LMX_HOME`
   unset, reads none of your personal files.
-- **[Team specialists](docs/teams.md)** use the lead's current model, a
+- **[Lemieux Teams](docs/teams.md)** adds `team` for retained specialists
+  and, at eligible Git roots, `team_write` for isolated writers and reviewed
+  integration. You start a team or swarm explicitly. In the terminal,
+  **Draft plan** sends the brief to the lead. The lead can read files
+  while planning. Approval permits execution of that plan subject to
+  existing host permissions. `lmx run --team` and `lmx run --swarm`
+  start directly without that interactive review.
+  Specialists use the lead's current model, a
   host-approved role model or the model you choose for new teammates.
   Changing that choice leaves existing specialists on their original
   providers. A different provider can receive the

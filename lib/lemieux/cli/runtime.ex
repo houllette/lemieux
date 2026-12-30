@@ -156,11 +156,13 @@ defmodule Lemieux.CLI.Runtime do
   alias Lemieux.CLI.Runtime.Recipe
   alias Lemieux.CLI.Skills
   alias Lemieux.CLI.Startup
+  alias Lemieux.CLI.TeamPlan
   alias Lemieux.CLI.Teams
   alias Lemieux.CLI.Watches
   alias Lemieux.Environment.Credentials
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Permissions
+  alias Lemieux.Extensions.Planning
   alias Lemieux.Extensions.Workspace
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.Harness
@@ -176,6 +178,7 @@ defmodule Lemieux.CLI.Runtime do
   # A transcript can restore tool names, so it must record them before
   # wrapping and reapply the wrappers once per resume.
   @composition [:agent_memory, :teams, :workspace, :loaded, :checkpoints, :watches, :host]
+  @no_team %{recorded?: false, plan?: false, mode: nil}
 
   # Long enough for a command hook at its default 60s timeout plus whatever
   # an Elixir observer does with the transcript; a stop that outlives it
@@ -192,6 +195,7 @@ defmodule Lemieux.CLI.Runtime do
           harness: Harness.t(),
           options: keyword(),
           resume: String.t() | nil,
+          team_plan?: boolean(),
           model: String.t(),
           routes: [String.t()],
           permissions: Permissions.Handle.t() | nil,
@@ -221,6 +225,7 @@ defmodule Lemieux.CLI.Runtime do
       environment: opts[:environment],
       new?: true,
       recorded: %{},
+      team_history: @no_team,
       interactive?: interactive?(opts),
       provider: nil,
       model: options.model,
@@ -231,9 +236,11 @@ defmodule Lemieux.CLI.Runtime do
 
     # Include both loaded and host extensions so their tools survive the
     # first /elixir toggle.
+    standard = Teams.ordinary_options(%{options | elixir: false, delegate: false})
+
     with {:ok, loaded} <- RuntimeProvider.loaded(options, opts),
          {:ok, extensions} <-
-           Recipe.extensions(%{options | elixir: false, delegate: false}, opts, context, loaded),
+           Recipe.extensions(standard, opts, context, loaded),
          catalog =
            Keyword.take(extensions, [
              :profile,
@@ -347,7 +354,7 @@ defmodule Lemieux.CLI.Runtime do
       put_in(options.host.state_dir, Keyword.get(opts, :state_dir, options.host.state_dir))
 
     with :ok <- experience_boundary(options, opts),
-         {:ok, {resume, recorded, revision}} <- snapshot(store, options.resume, opts),
+         {:ok, {resume, recorded, revision, team}} <- snapshot(store, options.resume, opts),
          {:ok, permissions} <- permissions(options, opts),
          {:ok, environment} <-
            RuntimeEnvironment.build(options, Keyword.put(opts, :permissions, permissions), store),
@@ -362,6 +369,7 @@ defmodule Lemieux.CLI.Runtime do
          context = %{
            new?: is_nil(resume),
            recorded: recorded,
+           team_history: team,
            provider: provider,
            store: store,
            model: model,
@@ -384,6 +392,7 @@ defmodule Lemieux.CLI.Runtime do
              Keyword.values(equipment),
              opts
            ),
+         equipped = restore_plan(equipped, team.plan?, options),
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
       opts =
@@ -410,6 +419,7 @@ defmodule Lemieux.CLI.Runtime do
          harness: harness,
          model: model,
          resume: resume,
+         team_plan?: team.plan?,
          routes: Routes.names(routes),
          permissions: permissions,
          sandbox: Sandbox.describe(harness.environment),
@@ -430,6 +440,20 @@ defmodule Lemieux.CLI.Runtime do
        }}
     end
   end
+
+  # On resume the catalog already contains todo. Running Planning.apply/2
+  # again would duplicate it. Restore only the projection the wizard needs
+  # for an approved plan to remain visible after compaction.
+  defp restore_plan(harness, true, options) do
+    hook = {:prepare_next_turn, &Planning.prepare/2}
+    disabled = Config.get(options.config, "disabled_extensions", [])
+
+    if "planning" in disabled or hook in (harness.hooks || []),
+      do: harness,
+      else: Harness.append_hooks(harness, [hook])
+  end
+
+  defp restore_plan(harness, false, _options), do: harness
 
   defp assembly_tools(opts, _recorded, nil, _extensions, _loaded),
     do: {:ok, Keyword.get(opts, :tools)}
@@ -456,7 +480,8 @@ defmodule Lemieux.CLI.Runtime do
       when is_list(overrides) do
     options = Limits.merge(options, Teams.with_delivery(overrides, harness))
 
-    with :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
+    with :ok <- check_plan(prepared, options),
+         :ok <- AgentMemory.check_workspace(options, prepared[:agent_memory_directory]),
          {:ok, options} <-
            AgentMemory.runtime_options(options, harness.environment, prepared[:agent_memory_root]),
          {:ok, _supervisor} <- mount(options) do
@@ -471,6 +496,16 @@ defmodule Lemieux.CLI.Runtime do
       start_watches(result, session_opts)
     end
   end
+
+  # A host may replace hooks at either stage. Withholding Teams must not
+  # give the lead ordinary write access before its plan has been approved.
+  defp check_plan(%{team_plan?: true, harness: harness}, options) do
+    if TeamPlan.workflow_hooks?(Keyword.get(options, :hooks, harness.hooks)),
+      do: :ok,
+      else: {:error, "Enable planning and keep the workflow hooks to resume this team session."}
+  end
+
+  defp check_plan(_prepared, _options), do: :ok
 
   defp start_watches({:ok, session}, opts) do
     case Watches.start(session, opts) do
@@ -553,7 +588,7 @@ defmodule Lemieux.CLI.Runtime do
     snapshot = snapshot(store, options.resume, opts)
     opts = Keyword.put(opts, :resume_snapshot, {store, options.resume, snapshot})
 
-    with {:ok, {_id, recorded, _revision}} <- snapshot,
+    with {:ok, {_id, recorded, _revision, _team}} <- snapshot,
          true <- Discovery.composed?(recorded["system"]) do
       discover(options, opts)
     else
@@ -847,7 +882,7 @@ defmodule Lemieux.CLI.Runtime do
   # configuration and the session registry both address the transcript by id, and
   # a shorthand reaching either reads as a session with no recorded configuration
   # — which silently resumes on this build's default model.
-  defp snapshot(_store, nil, _opts), do: {:ok, {nil, %{}, nil}}
+  defp snapshot(_store, nil, _opts), do: {:ok, {nil, %{}, nil, @no_team}}
 
   defp snapshot(store, reference, opts) do
     case opts[:resume_snapshot] do
@@ -859,13 +894,35 @@ defmodule Lemieux.CLI.Runtime do
   defp read_snapshot(store, reference) do
     with {:ok, id} <- Shorthand.resolve(store, reference),
          {:ok, entries} <- Lemieux.Store.read(store, id) do
-      recorded =
-        Enum.reduce(entries, %{}, fn
-          %{type: :session, payload: config}, _previous -> config
-          _entry, previous -> previous
-        end)
+      # A sitting with --no-team records a reduced catalog. Keep the earlier
+      # mount separate from today's grants, or the next resume strands a
+      # pending plan. A workflow document alone cannot grant team tools.
+      {recorded, team} = Enum.reduce(entries, {%{}, @no_team}, &snapshot_entry/2)
 
-      {:ok, {id, recorded, Lemieux.Transcript.revision(entries)}}
+      {:ok, {id, recorded, Lemieux.Transcript.revision(entries), team}}
+    end
+  end
+
+  defp snapshot_entry(%{type: :session, payload: config}, {_, team}),
+    do: {config, %{team | recorded?: team.recorded? or Teams.recorded?(config)}}
+
+  defp snapshot_entry(
+         %{type: :extension_state} = entry,
+         {config, %{plan?: false} = team} = previous
+       ) do
+    if TeamPlan.required_entry?(entry),
+      do: {config, %{team | plan?: true, mode: recorded_mode(entry)}},
+      else: previous
+  end
+
+  defp snapshot_entry(_entry, previous), do: previous
+
+  # A wizard can close before the first coordinator exists. Recover the
+  # chosen mode from its brief. Model routes remain current host decisions.
+  defp recorded_mode(entry) do
+    case entry.payload["value"]["required_plan"]["brief"] do
+      %{"mode" => mode} when mode in ~w(orchestrated swarm) -> mode
+      _ -> nil
     end
   end
 

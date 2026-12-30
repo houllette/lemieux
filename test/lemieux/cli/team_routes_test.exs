@@ -42,7 +42,7 @@ defmodule Lemieux.CLI.TeamRoutesTest do
       })
 
     argv =
-      ~w(run --model vllm:primary --max-requests 3 --no-sandbox --bare --no-user-extensions --config) ++
+      ~w(run --team --model vllm:primary --max-requests 3 --no-sandbox --bare --no-user-extensions --config) ++
         [config, "Private lead question 271."]
 
     run = CLI.lmx(argv, Map.put(ctx, :supervisor, ctx.runtime), terminal?: false)

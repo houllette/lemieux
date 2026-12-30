@@ -32,6 +32,7 @@ defmodule Lemieux.CLI.TeamModelsTest do
   end
 
   defp prepare(ctx, settings, args \\ [], script \\ []) do
+    args = if settings == false, do: args, else: ["--team" | args]
     {:ok, opts} = options(ctx, settings, args)
 
     worker =

@@ -170,6 +170,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             list_all: Keyword.get(opts, :list_resume_sessions),
             start: Keyword.get(opts, :resume_session),
             new: Keyword.get(opts, :new_session),
+            team_setup: Keyword.get(opts, :team_setup),
+            team_request: Keyword.get(opts, :team_request),
             start_async: Keyword.get(opts, :start_async),
             task_supervisor: Keyword.get(opts, :task_supervisor)
         },
@@ -201,11 +203,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp commands(opts) do
-      supplied = opts[:commands] || []
+      # A host command can open a new session. It gives no tools to the
+      # ordinary agent and never becomes part of its recorded assembly.
+      (opts[:commands] || [])
+      |> offer(opts[:browser_controls], "browser", Command.Browser)
+      |> offer(opts[:team_setup], "team", Command.Team)
+    end
 
-      if opts[:browser_controls] && is_nil(Command.find(supplied, "browser")),
-        do: supplied ++ [Command.Browser],
-        else: supplied
+    defp offer(commands, enabled, name, command) do
+      if enabled && is_nil(Command.find(commands, name)),
+        do: commands ++ [command],
+        else: commands
     end
 
     # The screen's opinions that a `Lemieux.Harness` carries, read from it
