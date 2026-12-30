@@ -45,6 +45,10 @@ notice box. Esc dismisses the whole box; expiry during preparation stays dismiss
 After an edit in a workspace without a verification command, the transcript
 shows the reason once while that condition persists. `/verify status` shows
 the reason again on request. A check that runs has its own result.
+Unchanged snapshots and rejected calls finish quietly. If a command ran
+and its effects are unknown, the notice names the tool and why the
+workspace could not be compared, for example outside a Git work tree.
+This means the check did not run.
 
 ### Tab names in Rex
 

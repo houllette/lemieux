@@ -19,6 +19,9 @@ API.
   Copying preserves the text without the frame. (#361)
 - Collapse pastes longer than 1,000 characters in the composer. Paste the
   same text again within 750 ms to edit it in place. (#365)
+- Skip verification quietly when a command never ran or the workspace
+  was unchanged. Missing observations identify the tool and cause.
+  Hosts can read the optional `unobserved` list on a verification result. (#357)
 
 ## 1.7.1 — 2026-12-29
 

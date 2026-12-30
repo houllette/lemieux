@@ -33,7 +33,9 @@ defmodule Lemieux.Extensions.Verify do
   With `:checkpoints`, shell edits count even after a nonzero exit; an
   unchanged write or a read-only command does not. Pre-existing dirty files
   are outside each call's window. Without observations, shell effects remain
-  unknown and the status says so. Remote/custom tools may report changed
+  unknown and the status names the tool and the missing observation. A
+  rejected call or a background task lookup starts no command. A nonzero
+  exit, timeout or cancellation can still follow a write. Remote/custom tools may report changed
   paths in `Tool.Result.metadata["workspace_changes"]`; this is host-supplied
   evidence and grants no authority. Background or external effects still
   require host observation.
@@ -142,6 +144,7 @@ defmodule Lemieux.Extensions.Verify do
 
   @namespace "lemieux.verify"
   @marker "[lmx verify]"
+  @not_run ~w(denied invalid_arguments unavailable budget)
 
   @type t :: %__MODULE__{
           command: :auto | String.t(),
@@ -298,7 +301,9 @@ defmodule Lemieux.Extensions.Verify do
   most recent check's `status`, `command`, `discovered_from`, `exit_status`
   and `duration_ms`, plus changed paths and checkpoint trees, `prompt_id`
   and `through_seq` identifying the checked transcript prefix. `skipped`
-  and `unavailable` carry a reason. For a check the permission policy refused, status
+  and `unavailable` carry a reason. `unobserved` lists affected call IDs,
+  tool names and causes without copying commands or output.
+  For a check the permission policy refused, status
   `"denied"` with its `reason` — or `nil`.
   """
   @spec status(session :: Session.session()) ::
@@ -322,7 +327,7 @@ defmodule Lemieux.Extensions.Verify do
       through = get_in(document.value || %{}, ["last", "through_seq"]) || -1
       since = run |> since_last_check() |> Enum.filter(&(&1.seq > through))
       effects = effects(config, session, since)
-      evidence = evidence(entries, since, effects, config.editing_tools)
+      evidence = evidence(entries, since, effects, config)
       verify(config, context, cwd, run, since, effects, evidence)
     else
       _skip -> :allow
@@ -340,17 +345,7 @@ defmodule Lemieux.Extensions.Verify do
         # A repair continuation that makes no further change keeps the failed
         # result that caused it. A new prompt gets its own explicit outcome.
         if used == 0 do
-          unknown? = Enum.any?(since, &unobserved?(&1, effects))
-
-          skip = %{
-            "status" => if(unknown?, do: "unavailable", else: "skipped"),
-            "reason" =>
-              if(unknown?,
-                do: "workspace changes could not be observed",
-                else: "no observed workspace changes"
-              )
-          }
-
+          skip = no_changes(evidence["unobserved"])
           record(session, Map.merge(skip, evidence), no_discovery())
         end
 
@@ -464,7 +459,10 @@ defmodule Lemieux.Extensions.Verify do
   defp effects(%{checkpoints: nil}, _session, _entries), do: %{}
 
   defp effects(config, session, entries) do
-    ids = for %Entry{type: :tool_result, payload: %{"call_id" => id}} <- entries, do: id
+    ids =
+      for %Entry{type: :tool_result, payload: %{"call_id" => id} = payload} <- entries,
+          payload["outcome"] not in @not_run,
+          do: id
 
     case Checkpoint.effects(config.checkpoints, Session.id(session), ids) do
       {:ok, observed} -> observed
@@ -472,16 +470,17 @@ defmodule Lemieux.Extensions.Verify do
     end
   end
 
-  defp evidence(entries, since, effects, tools) do
+  defp evidence(entries, since, effects, config) do
     changes =
       for %Entry{type: :tool_result} = entry <- since,
-          edit?(entry, tools, effects),
+          edit?(entry, config.editing_tools, effects),
           do: receipt(entry, effects)
 
     prompt = entries |> Enum.reverse() |> Enum.find(&prompt?/1)
 
     %{
       "changes" => changes,
+      "unobserved" => unobserved(since, effects, config.checkpoints),
       "prompt_id" => prompt && prompt.id,
       "through_seq" => List.last(entries).seq
     }
@@ -495,13 +494,46 @@ defmodule Lemieux.Extensions.Verify do
     })
   end
 
-  defp unobserved?(%Entry{type: :tool_result, payload: payload}, effects),
-    do:
-      payload["name"] in ~w(bash elixir) and
-        (not Map.has_key?(effects, payload["call_id"]) or
-           effects[payload["call_id"]]["status"] == "unknown")
+  defp unobserved(entries, effects, checkpoints) do
+    missing = if checkpoints, do: "missing", else: "disabled"
 
-  defp unobserved?(_entry, _effects), do: false
+    for %Entry{type: :tool_result, payload: payload} <- entries,
+        payload["name"] in ~w(bash elixir),
+        may_have_run?(payload),
+        not is_list(get_in(payload, ["metadata", "workspace_changes"])),
+        id = payload["call_id"],
+        effect = Map.get(effects, id, %{}),
+        effect["status"] not in ["changed", "unchanged"] do
+      %{"call_id" => id, "name" => payload["name"], "cause" => effect["cause"] || missing}
+    end
+  end
+
+  # These outcomes precede Tool.invoke/3. Do not guess from a shell
+  # command, error flag or output whether anything was written.
+  defp may_have_run?(%{"outcome" => outcome}) when outcome in @not_run, do: false
+
+  defp may_have_run?(%{"name" => "bash", "arguments" => %{"task_id" => id}})
+       when is_binary(id) and id != "", do: false
+
+  defp may_have_run?(_payload), do: true
+
+  defp no_changes([]),
+    do: %{"status" => "skipped", "reason" => "no observed workspace changes"}
+
+  defp no_changes([%{"name" => name, "cause" => cause} | _]) do
+    %{"status" => "unavailable", "reason" => name <> " · " <> observation_failure(cause)}
+  end
+
+  defp observation_failure("disabled"), do: "workspace checkpoints disabled"
+  defp observation_failure("no_work_tree"), do: "outside a Git work tree"
+  defp observation_failure("git_not_found"), do: "Git unavailable for workspace snapshots"
+  defp observation_failure("ignored_directory"), do: "Git ignores the working directory"
+  defp observation_failure("foreign_work_tree"), do: "Git uses a different work tree"
+  defp observation_failure("before_failed"), do: "initial workspace snapshot failed"
+  defp observation_failure("after_failed"), do: "final workspace snapshot failed"
+  defp observation_failure("unfinished"), do: "final workspace snapshot unfinished"
+  defp observation_failure("comparison_failed"), do: "workspace snapshot comparison failed"
+  defp observation_failure(_missing), do: "no workspace checkpoint recorded"
 
   defp check(%__MODULE__{checkpoints: nil} = config, command, cwd, context),
     do: run_check(config, command, cwd, context)
@@ -600,6 +632,11 @@ defmodule Lemieux.Extensions.Verify do
     |> Enum.reverse()
   end
 
+  # A provider can reuse an ID even within the same turn. An earlier
+  # snapshot for it says nothing about a call rejected before execution.
+  defp edit?(%Entry{type: :tool_result, payload: %{"outcome" => outcome}}, _, _)
+       when outcome in @not_run, do: false
+
   defp edit?(%Entry{type: :tool_result, payload: payload}, tools, effects) do
     case effects[payload["call_id"]] do
       %{"status" => "changed"} ->
@@ -648,7 +685,7 @@ defmodule Lemieux.Extensions.Verify do
     last =
       result
       |> Map.take(
-        ~w(status exit_status duration_ms command browser reason changes prompt_id through_seq source task_id started_at finished_at output)
+        ~w(status exit_status duration_ms command browser reason changes unobserved prompt_id through_seq source task_id started_at finished_at output)
       )
       |> Map.put("discovered_from", discovery.discovered_from)
       |> Map.update("output", nil, fn output ->

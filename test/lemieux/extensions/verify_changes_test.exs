@@ -16,7 +16,7 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
 
   defp run(ctx, calls, opts \\ []) do
     {:ok, harness} =
-      Harness.assemble(Harness.new(), [
+      Harness.assemble(Harness.new(hooks: Map.get(ctx, :hooks, [])), [
         {Checkpoints, dir: ctx.checkpoints, git: true},
         {Verify,
          Keyword.merge(
@@ -62,6 +62,79 @@ defmodule Lemieux.Extensions.VerifyChangesTest do
     refute File.exists?(Path.join(ctx.work, "check.log"))
     assert last["status"] == "skipped"
     assert last["reason"] == "no observed workspace changes"
+  end
+
+  test "invalid, denied and unavailable calls cannot change the workspace", ctx do
+    hooks = [before_tool_call: fn _call, _context -> {:deny, "blocked"} end]
+
+    {session, last} =
+      run(Map.put(ctx, :hooks, hooks), [
+        Scripted.invalid_tool_call("bad", "bash", "{"),
+        Scripted.tool_call("blocked", "bash", %{"command" => "touch blocked"}),
+        Scripted.tool_call("missing", "elixir", %{"code" => "1"})
+      ])
+
+    assert ["invalid_arguments", "denied", "unavailable"] ==
+             for(
+               entry <- Lemieux.Session.snapshot(session).entries,
+               entry.type == :tool_result,
+               do: entry.payload["outcome"]
+             )
+
+    assert last["status"] == "skipped"
+    refute File.exists?(Path.join(ctx.work, "check.log"))
+  end
+
+  test "a rejected call cannot inherit an older command's changes under a reused ID", ctx do
+    {session, first} =
+      run(ctx, [
+        Scripted.tool_call("same", "bash", %{"command" => "printf edited > tracked.txt"}),
+        Scripted.complete("Changed."),
+        Scripted.invalid_tool_call("same", "bash", "{")
+      ])
+
+    assert first["status"] == "passed"
+    assert {:ok, %{stop_reason: :stop}} = Lemieux.Testing.prompt(session, "another request")
+    assert {:ok, %{last: last}} = Verify.status(session)
+    assert last["status"] == "skipped"
+    assert last["changes"] == []
+    assert last["unobserved"] == []
+    assert File.read!(Path.join(ctx.work, "check.log")) == "checked"
+  end
+
+  test "an unobserved command names its tool and cause without quoting the command", ctx do
+    # The checkout's tmp/ would still be inside a work tree.
+    work = Path.join(System.tmp_dir!(), "lmx-observation-#{System.unique_integer([:positive])}")
+    File.mkdir!(work)
+    on_exit(fn -> File.rm_rf!(work) end)
+
+    {_session, last} =
+      run(%{ctx | work: work}, [
+        Scripted.tool_call("read", "bash", %{"command" => "printf private"}),
+        Scripted.tool_call("other", "bash", %{"command" => "pwd"})
+      ])
+
+    assert last["status"] == "unavailable"
+    assert last["reason"] == "bash · outside a Git work tree"
+
+    assert [%{"call_id" => "read", "cause" => "no_work_tree"}, %{"call_id" => "other"}] =
+             last["unobserved"]
+
+    refute inspect(last) =~ "private"
+    refute File.exists?(Path.join(work, "check.log"))
+  end
+
+  test "disabled observation is distinct from a missing receipt and a task poll", ctx do
+    call = Scripted.tool_call("shell", "bash", %{"command" => "pwd"})
+    {_session, disabled} = run(ctx, [call], checkpoints: nil)
+    assert disabled["reason"] == "bash · workspace checkpoints disabled"
+
+    {_session, missing} = run(ctx, [call], checkpoints: Path.join(ctx.tmp_dir, "missing"))
+    assert missing["reason"] == "bash · no workspace checkpoint recorded"
+
+    poll = Scripted.tool_call("poll", "bash", %{"task_id" => "missing"})
+    {_session, inspected} = run(ctx, [poll], checkpoints: nil)
+    assert inspected["status"] == "skipped"
   end
 
   test "pre-existing dirty files are not attributed to a read-only command", ctx do
