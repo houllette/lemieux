@@ -70,7 +70,17 @@ defmodule Lemieux.TUI.TeamLaunchTest do
 
   defp mount(ctx, flags) do
     {session, ready} = host(ctx, flags)
-    opts = Keyword.merge(ready, start: fn -> {:ok, session} end, test_mode: {100, 26})
+
+    # A late reply must leave the entire cancelled screen alone. Use a
+    # fixed display clock so crossing the header's 250 ms scroll boundary
+    # cannot legitimately replace its timer while the candidate starts.
+    opts =
+      Keyword.merge(ready,
+        start: fn -> {:ok, session} end,
+        test_mode: {100, 26},
+        clock: fn -> 0 end
+      )
+
     {:ok, state} = TUI.mount(opts)
     state
   end
@@ -115,6 +125,9 @@ defmodule Lemieux.TUI.TeamLaunchTest do
     assert {:noreply, ^cancelled} = TUI.handle_info(reply, cancelled)
     assert_receive {:DOWN, ^ref, :process, ^lead, _}
     assert cancelled.session == state.session
+    assert cancelled.modal == nil
+    assert typed(cancelled) == "Check search"
+    refute cancelled.resume.busy?
     assert Scripted.requests(ctx.provider) == []
     Runtime.stop_session(state.session)
   end

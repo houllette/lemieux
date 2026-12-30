@@ -35,6 +35,7 @@ defmodule Lemieux.TUI.TeamSetupTest do
       tui(
         session: session,
         id: Session.id(session),
+        clock: fn -> 0 end,
         commands: [Team],
         cwd: ctx.tmp_dir,
         models: ["test:model"],
