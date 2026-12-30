@@ -271,10 +271,17 @@ entries it missed.
 
 ## Interaction model
 
+On macOS and Linux, a bare installed `lmx` shows `Starting lmx...` while
+the launcher waits for the installation lock, boots the runtime and
+negotiates terminal support. The line disappears when drawing begins.
+It stays out of redirected output and other commands.
+
 The screen opens with a Habs-coloured marquee (GO HABS GO) and a boot log.
-Supervised tasks discover the workspace and provider and load the bundled model
+Once the first frame has been drawn, supervised tasks discover the
+workspace and provider and load the bundled model
 catalog. The first catalog lookup can take time even with a local model and
-an explicit context window. Look for **Load model catalog** in the log.
+an explicit context window. **Load model catalog** reads the provider
+index. **Build model picker** finds compatible models for this session.
 The `/provider`, `/model` and `/effort` pickers reuse this catalog. After you
 change models the session looks up the new context window in the background.
 You can keep choosing or submit a prompt. The first request waits up to five
@@ -291,8 +298,9 @@ error instead. The hidden `/habs` plays it again. The screen never
 waits on MCP servers: they connect in the background, and the session's
 `{:mcp_server, …}` and `{:ready, …}` events drive a `connecting NAME…` status
 and one line in the notice box when they settle (a failed server, or one that
-needs sign-in, gets its own). Keys and paste edit the input while it loads,
-and Enter queues the draft until the session is ready.
+needs sign-in, gets its own). The first key or paste dismisses the marquee
+and reveals your draft while the boot log stays visible. Enter queues
+the draft until the session is ready.
 
 What the screen says about its own setup goes to a temporary notice box
 inside the scrolling transcript: the permission banner, a line saying that

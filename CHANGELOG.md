@@ -33,6 +33,10 @@ API.
   existing calls. (#363)
 - Use `/update` in the installed terminal app to restart and resume the
   current session after a config change, a software update or both. (#366)
+- Show launch progress before the release boots on macOS and Linux,
+  finish the palette check as soon as the terminal replies and start
+  provider discovery after the first frame. Typing or pasting reveals
+  the draft while the session is still loading. (#367)
 
 ## 1.7.1 — 2026-12-29
 

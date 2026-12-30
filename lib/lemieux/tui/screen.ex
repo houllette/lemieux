@@ -52,29 +52,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(state, frame, completion_widgets),
       do: state |> widgets(frame, completion_widgets) |> for_terminal(state)
 
+    defp widgets(%TUI{overlay: %{} = overlay} = state, frame, _completion_widgets),
+      do: overlay(state, overlay, drawable(frame))
+
     defp widgets(state, frame, completion_widgets) do
       frame = drawable(frame)
       {panes, problem} = arranged(state, frame)
       {transcript_area, task_geometry} = task_transcript_area(state, panes)
 
       base =
-        [{transcript(state, transcript_area, problem), transcript_area}] ++
+        transcript_widgets(state, transcript_area, problem) ++
           status(state, panes.status) ++
           input_widgets(state, panes.input) ++
           queued_widgets(state, panes) ++
           plan_widgets(state, panes)
 
-      case state.overlay do
-        nil when not is_nil(task_geometry) ->
+      cond do
+        not is_nil(task_geometry) ->
           base ++ TaskPanel.View.render_with_geometry(state, task_geometry)
 
-        nil when not is_nil(state.modal) ->
+        not is_nil(state.modal) ->
           base ++ Modal.render(state, panes)
 
-        nil ->
+        true ->
           case {state.tools.question_flow, state.tools.mcp_flow} do
             {nil, nil} ->
-              base ++ completion_widgets.(panes) ++ boot_widgets(state, panes)
+              base ++ completion_widgets.(panes)
 
             {nil, %{mode: :add, questionnaire: questionnaire}} ->
               base ++ question_panel(questionnaire, panes, state)
@@ -85,9 +88,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
             {flow, _mcp_flow} ->
               base ++ question_panel(flow, panes, state)
           end
-
-        overlay ->
-          overlay(state, overlay, frame)
       end
     end
 
@@ -107,10 +107,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{transcript | height: max(min(transcript.height, area.y - transcript.y), 0)}
     end
 
-    defp boot_widgets(%TUI{resume: %{startup_status: :loading}} = state, panes),
-      do: Boot.render(state, panes.transcript)
+    # Painting over a transcript header leaves the provisional model name
+    # visible through shorter boot-log rows as soon as the person types.
+    defp transcript_widgets(%TUI{resume: %{startup_status: :loading}} = state, area, _problem),
+      do: Boot.render(state, area)
 
-    defp boot_widgets(_state, _panes), do: []
+    defp transcript_widgets(state, area, problem),
+      do: [{transcript(state, area, problem), area}]
 
     # The theme as well as the accent: what a person answered is drawn from
     # the theme's slots, which a pale page re-picks (`Lemieux.TUI.QuestionPanel`).

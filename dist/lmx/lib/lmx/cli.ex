@@ -44,6 +44,7 @@ defmodule Lmx.CLI do
   alias Lemieux.CLI.ConfigReload
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProgramResume
+  alias Lemieux.CLI.Startup.Display
   alias Lemieux.Environment.Inherited
 
   @type option ::
@@ -56,7 +57,7 @@ defmodule Lmx.CLI do
   # The launcher's, and the wrapper install.sh writes: nothing a person's
   # command has any use for. `LMX_PARENT_*` are the records themselves.
   @launcher ~w(LMX_INSTALL_HOME LMX_RELEASE_ROOT LMX_ARGV_FILE LMX_RESTART_FILE LMX_LAUNCHER_PID LMX_LEASE_FILE
-               LMX_PARENT_PATH)
+               LMX_PARENT_PATH LMX_STARTING LMX_STARTUP_TRACE)
   @recorded "LMX_PARENT__"
 
   @doc "Runs through the release boundary and returns an OS exit status."
@@ -68,8 +69,12 @@ defmodule Lmx.CLI do
 
     argv = restart_arguments(argv, System.get_env("LMX_RESTART_FILE"))
 
+    Display.mark(:configure)
+
     with :ok <- configure.(),
+         :ok <- Display.mark(:nif_start),
          :ok <- native_loader.() do
+      Display.mark(:nif_ready)
       exit_status(runner.(argv))
     end
   end

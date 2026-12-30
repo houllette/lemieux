@@ -1,5 +1,20 @@
 #!/bin/sh
 set -eu
+# The measuring parent timestamps these fixed markers on a separate pipe.
+# Never mix them with the TUI, arguments, settings or command output.
+if [ -t 2 ] || [ "${LMX_STARTUP_TRACE:-}" != 1 ]; then unset LMX_STARTUP_TRACE; fi
+lmx_phase() {
+  if [ "${LMX_STARTUP_TRACE:-}" = 1 ]; then printf 'lmx-startup %s\n' "$1" >&2; fi
+}
+lmx_phase launcher
+# An update lock and an embedded OTP boot can both take seconds. Give the
+# person feedback before either wait, only for a bare interactive launch.
+unset LMX_STARTING
+if [ -t 0 ] && [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] &&
+    { [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = tui ]; }; }; then
+  export LMX_STARTING=1
+  printf 'Starting lmx...\r'
+fi
 # What the person's commands inherit is the environment they started lmx
 # with, not the VM's (Lmx.CLI, "What the commands lmx starts inherit"):
 # erlexec puts the release's ERTS first on PATH, where the person's own erl,
@@ -36,6 +51,7 @@ lmx_cleanup() {
   fi
   [ -z "$lmx_recovery_owned" ] || rm -f "$lmx_recovery_owned"
   [ -z "$lmx_lock_owned" ] || rm -f "$lmx_lock_owned"
+  if [ "${LMX_STARTING:-}" = 1 ]; then printf '\r\033[K' || true; fi
 }
 trap lmx_cleanup EXIT
 # A VM that dies without leaving its full screen (kill -9, a crash) left the
@@ -111,6 +127,7 @@ lmx_register() {
   lmx_lock=$LMX_INSTALL_HOME/.update-lock
   lmx_attempt=0
   lmx_absent=0
+  lmx_phase lock_wait
   until (set -C; printf '%s' "$$" > "$lmx_lock") 2>/dev/null; do
     # Only an existing lock means another launch or an update holds it. A
     # failure with no lock in place (a permission problem, a read-only file
@@ -136,6 +153,7 @@ lmx_register() {
     sleep 1
   done
   lmx_lock_owned=$lmx_lock
+  lmx_phase lock_acquired
   mkdir -p "$LMX_INSTALL_HOME/running"
   [ -z "$lmx_lease" ] || rm -f "$lmx_lease"
   lmx_lease=$(mktemp "$LMX_INSTALL_HOME/running/$$-XXXXXXXX")
@@ -147,6 +165,7 @@ lmx_register() {
   fi
   rm -f "$lmx_lock"
   lmx_lock_owned=''
+  lmx_phase lease_ready
 }
 if [ -n "${LMX_INSTALL_HOME:-}" ]; then
   if [ ! -d "$LMX_INSTALL_HOME" ]; then
@@ -235,6 +254,7 @@ if [ -t 0 ] && [ -t 1 ]; then lmx_tty=$(stty -g 2>/dev/null || true); fi
 # in a session of its own, which no terminal hangup reaches anyway.
 exec 3<&0
 while :; do
+lmx_phase release_exec
 (trap '' HUP; exec "$LMX_RELEASE_ROOT/bin/lmx-release" start) <&3 3<&- &
 lmx_child=$!
 lmx_status=0
@@ -248,6 +268,7 @@ lmx_restore_terminal
 # installed update can change both ERTS and the release script. The launcher's
 # lease is reclaimed before boot so activation cannot race that startup window.
 if [ "$lmx_status" -ne 75 ] || [ ! -s "$LMX_RESTART_FILE" ]; then break; fi
+if [ "${LMX_STARTING:-}" = 1 ]; then printf 'Starting lmx...\r'; fi
 # An unpacked archive has no installation pointer or lease. A config-only
 # restart there reuses this release and cannot install another one.
 if [ -n "${LMX_INSTALL_HOME:-}" ]; then lmx_register current; fi

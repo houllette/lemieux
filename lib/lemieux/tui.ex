@@ -778,14 +778,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # immediately after inserting its newline.
     defp route_event(%ExRatatui.Event.Key{kind: "release"}, state), do: {:noreply, state}
 
-    # Dismiss a `/habs` replay before dispatch so the response is visible.
-    # During startup the overlay stays while the person types ahead.
-    defp route_event(
-           %ExRatatui.Event.Key{} = event,
-           %__MODULE__{overlay: %{}, resume: %{startup_status: status}} = state
-         )
-         when status != :loading,
-         do: handle_event(event, %{state | overlay: nil})
+    # The marquee hides the editor. Reveal it on the first key or paste,
+    # leaving the boot log visible until session preparation finishes.
+    defp route_event(%kind{} = event, %__MODULE__{overlay: %{}} = state)
+         when kind in [ExRatatui.Event.Key, ExRatatui.Event.Paste],
+         do: route_event(event, %{state | overlay: nil})
 
     defp route_event(%ExRatatui.Event.Key{} = event, %__MODULE__{modal: %{}} = state),
       do: Modal.key(event, state)
@@ -944,6 +941,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp route_info(:terminal_continued, state), do: {:noreply, Lifecycle.report_resume(state)}
+
+    defp route_info(:begin_startup, state),
+      do: {:noreply, Lifecycle.begin_startup(state), render?: false}
 
     defp route_info(:external_edit, state),
       do: {:noreply, state |> Composer.external_edit() |> Lifecycle.report_resume()}

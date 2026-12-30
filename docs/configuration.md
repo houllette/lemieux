@@ -849,8 +849,9 @@ runtime's:
 - none of the variables the release sets for its own runtime: `BINDIR`,
   `ROOTDIR`, `EMU`, `PROGNAME`, `RELEASE_*`, the `ERL_CRASH_DUMP` and
   `ELIXIR_ERL_OPTIONS` it chose, and the launcher's own `LMX_*` bookkeeping
-  (`LMX_RELEASE_ROOT`, `LMX_ARGV_FILE`, `LMX_LAUNCHER_PID`, `LMX_LEASE_FILE`,
-  `LMX_INSTALL_HOME`, `LMX_PARENT_*`).
+  (`LMX_RELEASE_ROOT`, `LMX_ARGV_FILE`, `LMX_RESTART_FILE`, `LMX_LAUNCHER_PID`,
+  `LMX_LEASE_FILE`, `LMX_INSTALL_HOME`, `LMX_STARTING`, `LMX_STARTUP_TRACE`,
+  `LMX_PARENT_*`).
 
 A variable you set yourself before starting `lmx` is passed on unchanged:
 `ERL_FLAGS`, `ERL_LIBS`, `ERL_CRASH_DUMP`, `ELIXIR_ERL_OPTIONS`, a
