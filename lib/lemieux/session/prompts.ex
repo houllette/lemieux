@@ -534,16 +534,16 @@ defmodule Lemieux.Session.Prompts do
     |> Recovery.maybe_follow_up()
   end
 
-  defp reply_cancelled_hook(%{action: {:prompt, from, _text, _literal?}}),
-    do: GenServer.reply(from, {:error, :cancelled})
+  defp reply_cancelled_hook(%{action: {:prompt, from, _text, _literal?}}, stop),
+    do: GenServer.reply(from, {:error, stop})
 
-  defp reply_cancelled_hook(%{action: {:expand, {:prompt, from}, _text}}),
-    do: GenServer.reply(from, {:error, :cancelled})
+  defp reply_cancelled_hook(%{action: {:expand, {:prompt, from}, _text}}, stop),
+    do: GenServer.reply(from, {:error, stop})
 
-  defp reply_cancelled_hook(%{action: {:refresh, from}}),
-    do: GenServer.reply(from, {:error, :cancelled})
+  defp reply_cancelled_hook(%{action: {:refresh, from}}, stop),
+    do: GenServer.reply(from, {:error, stop})
 
-  defp reply_cancelled_hook(_hook), do: :ok
+  defp reply_cancelled_hook(_hook, _stop), do: :ok
 
   @doc "Launches a supervised observer without blocking the session loop."
   @spec observe_async(state :: State.t(), fun :: (-> term())) :: State.t()
@@ -665,7 +665,9 @@ defmodule Lemieux.Session.Prompts do
 
   @doc "Cancels active work and discards queued actions belonging to the abandoned turn."
   @spec do_cancel(state :: State.t(), reason :: term()) :: State.t()
-  def do_cancel(state, reason) do
+  @spec do_cancel(state :: State.t(), reason :: atom(), stop :: :cancelled | :deadline_exceeded) ::
+          State.t()
+  def do_cancel(state, reason, stop \\ :cancelled) do
     state =
       state
       |> Window.cancel_wait()
@@ -722,7 +724,7 @@ defmodule Lemieux.Session.Prompts do
     Compacting.cancel_compacting(state, state.compaction.compacting)
     Compacting.cancel_mcp_wait(state, state.mcp_wait)
 
-    reply_cancelled_hook(state.hook_task)
+    reply_cancelled_hook(state.hook_task, stop)
     if state.provider_retry, do: Clock.cancel(state.clock, state.provider_retry.timer)
 
     state =
@@ -731,7 +733,7 @@ defmodule Lemieux.Session.Prompts do
       |> ToolWave.checkpoint_cancelled_tools()
       |> drop_parked()
       |> Accounting.account_missing_usage()
-      |> Instrumentation.finish_turn_telemetry(:cancelled)
+      |> Instrumentation.finish_turn_telemetry(stop)
 
     %{
       state
@@ -763,6 +765,6 @@ defmodule Lemieux.Session.Prompts do
     }
     |> Audit.ensure_harness_snapshot()
     |> Core.append({:cancelled, %{"reason" => Atom.to_string(reason)}, nil})
-    |> close_run(:cancelled)
+    |> close_run(stop)
   end
 end

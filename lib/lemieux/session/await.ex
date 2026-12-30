@@ -52,6 +52,15 @@ defmodule Lemieux.Session.Await do
           deadline_at :: integer() | nil
         ) :: {:ok, result()} | {:error, term()}
   def run(session, text, opts, deadline_at) when is_binary(text) and is_list(opts) do
+    await(session, text, opts, deadline_at)
+  end
+
+  @doc "Retries the last provider failure with the same private subscription as a prompt."
+  @spec retry(session :: Session.session(), opts :: keyword()) ::
+          {:ok, result()} | {:error, term()}
+  def retry(session, opts), do: await(session, :retry, opts, nil)
+
+  defp await(session, text, opts, deadline_at) do
     case GenServer.whereis(session) do
       pid when is_pid(pid) -> watch(pid, text, opts, deadline_at)
       _gone -> {:error, {:session_down, :noproc}}
@@ -70,8 +79,7 @@ defmodule Lemieux.Session.Await do
       if is_nil(on_event) and timeout == :infinity and not background?, do: :result, else: :events
 
     try do
-      input = Keyword.take(opts, [:attestation, :authored_ranges, :literal])
-      request = {:prompt, text, OpenTelemetry.capture_contexts(), input, {tag, delivery}}
+      request = submission(text, opts, {tag, delivery})
 
       with :ok <- before_deadline(deadline_at, &GenServer.call(session, request, &1)) do
         collect(tag, monitor, %{
@@ -91,6 +99,13 @@ defmodule Lemieux.Session.Await do
       GenServer.cast(session, {:end_wait, tag})
       flush(tag)
     end
+  end
+
+  defp submission(:retry, _opts, waiter), do: {:retry, waiter}
+
+  defp submission(text, opts, waiter) do
+    input = Keyword.take(opts, [:attestation, :authored_ranges, :literal])
+    {:prompt, text, OpenTelemetry.capture_contexts(), input, waiter}
   end
 
   defp before_deadline(deadline_at, fun) do

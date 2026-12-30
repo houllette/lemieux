@@ -249,6 +249,22 @@ defmodule Lemieux.WatchesTest do
              Watches.forget(server, watch["id"])
   end
 
+  test "a watch can deliver its result after an idle session's time limit", ctx do
+    {:ok, session} = Lemieux.start_session(Keyword.put(ctx.opts, :time_limit_at_ms, 0))
+    id = Session.id(session)
+    server = start(ctx, session: session, session_id: id)
+    {:ok, watch} = register(server, follow_up: true)
+    assert_receive {:observing, observer, _}
+    completed(observer)
+    receive_result(server, watch["id"])
+
+    assert {:ok, %{"delivery" => "delivered", "continuation" => "notification_only"}} =
+             Watches.get(server, watch["id"])
+
+    assert_receive {:lemieux, ^id, {:entry, %{payload: %{"namespace" => "lemieux.notification"}}}}
+    assert [] = Scripted.requests(ctx.provider)
+  end
+
   defp busy_watch(ctx, follow_up \\ []) do
     parent = self()
 

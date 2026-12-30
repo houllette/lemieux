@@ -51,6 +51,9 @@ defmodule Lemieux.Session.Notification do
       Core.busy?(state) ->
         {:reply, {:error, :busy}, state}
 
+      state.time_limit == :expired and opts[:follow_up] == true ->
+        {:reply, {:error, :deadline_exceeded}, state}
+
       true ->
         accept(state, event, opts)
     end

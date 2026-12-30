@@ -2,6 +2,7 @@ defmodule Lemieux.Agent.Team.CancelledBudgetTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Agent.Team
+  alias Lemieux.Clock.Manual
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -35,6 +36,29 @@ defmodule Lemieux.Agent.Team.CancelledBudgetTest do
   defp recorded(parent) do
     assert {:ok, %{value: value}} = Session.document(parent, JobBudget.namespace())
     value
+  end
+
+  test "the lead's time limit drains a busy teammate and preserves its attempt", ctx do
+    clock = start_supervised!({Manual, now: 0})
+
+    {parent, _} =
+      SessionFixtures.start_session(ctx, [],
+        cwd: ctx.tmp_dir,
+        clock: clock,
+        time_limit_at_ms: 90_000,
+        job_limits: [max_requests: 2]
+      )
+
+    [{_, ref}] = held(parent, ["reviewer"])
+    assert {:ok, server} = Team.lookup(ctx.runtime, Session.id(parent))
+    coordinator = Process.monitor(server)
+    assert %{"requests" => 1, "active" => 1} = recorded(parent)
+    Manual.advance(clock, 90_000, settle: parent)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+    assert_receive {:DOWN, ^coordinator, :process, ^server, :normal}
+    assert %{"requests" => 1, "active" => 0, "unmeasured" => 1} = recorded(parent)
+    assert {:error, :deadline_exceeded} = Session.await(parent, "continue")
+    SessionFixtures.stop(ctx, parent)
   end
 
   test "cancellation keeps a known request count and unknown cost across resume", ctx do

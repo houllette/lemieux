@@ -314,6 +314,7 @@ defmodule Lemieux.Session.ToolWave do
       supervisor: state.supervisor,
       tool_output_bytes: state.tool_output_bytes,
       deadline_ms: deadline_ms,
+      clock: state.clock,
       run_id: get_in(state.input, [:current, :run_id]),
       approval_runtime: state.approval,
       input_modalities: input_modalities(state)

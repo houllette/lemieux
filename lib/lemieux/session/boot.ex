@@ -24,6 +24,7 @@ defmodule Lemieux.Session.Boot do
   alias Lemieux.Session.Setup
   alias Lemieux.Session.State
   alias Lemieux.Session.Subscribers
+  alias Lemieux.Session.TimeLimit
   alias Lemieux.Store
   alias Lemieux.Tool
   alias Lemieux.Transcript
@@ -281,6 +282,7 @@ defmodule Lemieux.Session.Boot do
              Keyword.get(opts, :contributions, []),
              contribution_context(state)
            ) do
+      state = TimeLimit.arm(state, opts[:time_limit_at_ms])
       {:ok, %{state | contribution_runtime: runtime}}
     end
   end

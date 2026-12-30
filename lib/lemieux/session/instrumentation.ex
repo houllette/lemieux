@@ -43,6 +43,7 @@ defmodule Lemieux.Session.Instrumentation do
 
   defp prompt_outcome(:error), do: :error
   defp prompt_outcome(:cancelled), do: :cancelled
+  defp prompt_outcome(:deadline_exceeded), do: :budget
   defp prompt_outcome(:hook_failed), do: :error
   defp prompt_outcome({:budget, _payload}), do: :budget
   defp prompt_outcome(:no_progress), do: :stopped

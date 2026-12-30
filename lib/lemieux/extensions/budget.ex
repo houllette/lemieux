@@ -48,9 +48,12 @@ defmodule Lemieux.Extensions.Budget do
 
   ## What it reads
 
-  `Lemieux.Session.budget/1`: requests against `:max_requests`, and what is
-  left of `:deadline_ms` on the session's clock. The session does not stop at
-  the deadline; the host that set it does. Without either limit this sends
+  `Lemieux.Session.budget/1` reports requests against `:max_requests` and
+  the time left on the session's clock. A relative `:deadline_ms` is advisory.
+  A fixed `:time_limit_at_ms` is enforced by the session. With the latter,
+  this extension includes the same UTC cutoff on each request and offers
+  a local `curr_time` function. Its result is saved for retries.
+  Without a time or request limit this sends
   nothing, and its only cost is that one call per tool result. It does not
   lower the reasoning effort as the budget runs out, which the issue
   suggested as optional: whether a model works faster that way is a
@@ -61,6 +64,8 @@ defmodule Lemieux.Extensions.Budget do
   import Kernel, except: [apply: 2]
 
   alias Lemieux.Attribution
+  alias Lemieux.Clock
+  alias Lemieux.Extensions.Budget.CurrentTime
   alias Lemieux.Harness
   alias Lemieux.Session
 
@@ -112,7 +117,9 @@ defmodule Lemieux.Extensions.Budget do
 
   @impl Lemieux.Extension
   def apply(%Harness{} = harness, %__MODULE__{} = config) do
-    Harness.append_hooks(harness,
+    harness
+    |> with_clock(config)
+    |> Harness.append_hooks(
       after_tool_call: fn call, result, context ->
         case after_tool_call(config, call, result, context) do
           {:feedback, text} -> {:feedback, Attribution.notice(context, __MODULE__, text, :budget)}
@@ -121,6 +128,25 @@ defmodule Lemieux.Extensions.Budget do
       end
     )
   end
+
+  # The timestamp stays fixed across requests. Reading UTC through a local
+  # function records the answer like any other tool result, so a retry can
+  # replay it without reading the clock a second time.
+  defp with_clock(%{time_limit_at_ms: cutoff} = harness, %{enabled: true})
+       when is_integer(cutoff) do
+    note =
+      "Client time limit is #{Clock.utc_iso8601(cutoff)}. Return your answer as soon as it is ready."
+
+    harness
+    |> Harness.append_host_tools([CurrentTime])
+    |> Harness.append_hooks(
+      prepare_next_turn: fn request, _context ->
+        {:ok, %{request | system: Enum.join(List.wrap(request.system) ++ [note], "\n\n")}}
+      end
+    )
+  end
+
+  defp with_clock(harness, _config), do: harness
 
   @impl Lemieux.Extension
   def describe(%__MODULE__{} = config),

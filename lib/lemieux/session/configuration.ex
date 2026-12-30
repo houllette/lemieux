@@ -245,6 +245,10 @@ defmodule Lemieux.Session.Configuration do
       * `:max_requests` — optional positive session-wide limit over direct provider
         requests, including retries, compaction and restored requests. Independent of prices.
         Hosts must resupply this execution policy when resuming a transcript.
+      * `:time_limit_at_ms` — optional hard cutoff in Unix milliseconds. The
+        session cancels work at the cutoff and refuses further prompts with
+        `:deadline_exceeded`. Resupply the original instant and request limit
+        on resume. The host decides how to persist these limits.
       * `:deadline_ms` — how long the host gives this session, in milliseconds
         from when it starts (or resumes), measured on `:clock`. The session
         does not stop at it: the host that set it does, as
