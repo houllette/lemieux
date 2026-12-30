@@ -9,6 +9,7 @@ defmodule Lemieux.CLI.Runtime.Recipe do
   alias Lemieux.CLI.Runtime.Inputs
   alias Lemieux.CLI.SystemOneCompaction
   alias Lemieux.CLI.SystemOneInference
+  alias Lemieux.CLI.Teams
   alias Lemieux.CLI.Watches
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.Extensions.ApplyPatch
@@ -155,6 +156,9 @@ defmodule Lemieux.CLI.Runtime.Recipe do
       {:ok,
        recipe
        |> with_lmx_equipment(options, context, catalog?(context, elixir, profile?), memory)
+       |> insert_after(@equipment_anchors ++ [:search, :planning, :browser, :agent_memory],
+         teams: Teams.spec(options, opts, context, restricted?)
+       )
        |> Enum.concat(a2ui: if(Keyword.get(opts, :a2ui, false), do: Lemieux.Extensions.A2UI))
        |> Enum.concat(learning: learning(options, opts, context, capture, disabled, loaded))
        |> Enum.concat(Enum.map(loaded, &{:loaded, &1.spec}))

@@ -969,8 +969,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp resolved_question_flow(state, _event), do: state
 
-    # Re-arm task polling when background work, watches, subagents, writers,
-    # or verification begin while the task panel is closed and idle.
+    # Re-arm polling when a member wakes or other background work begins
+    # while the task panel is closed and idle.
     defp maybe_refresh_tasks(state, {:subagent, _path, {:child_started, _payload}}),
       do: TaskPanel.maybe_refresh(state)
 
@@ -982,6 +982,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 "lemieux.verify",
                 "lemieux.notification",
                 "lemieux.watches",
+                "lemieux.team",
+                "lemieux.team.board",
                 "lemieux.writers"
               ],
          do: TaskPanel.maybe_refresh(state)
@@ -1005,8 +1007,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp task_starting_tool?("bash", %{"background" => true}), do: true
     defp task_starting_tool?("bash", %{background: true}), do: true
 
-    defp task_starting_tool?(name, _args) when name in ~w(watch delegate subagents writers),
-      do: true
+    defp task_starting_tool?(name, _args)
+         when name in ~w(watch delegate subagents writers team team_write),
+         do: true
 
     defp task_starting_tool?(_name, _args), do: false
   end

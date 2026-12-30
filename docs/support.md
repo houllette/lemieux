@@ -31,6 +31,7 @@ quality and external service behavior require separate qualification.
 | Claude Code skills, commands, plugins, hooks and `.mcp.json` | A documented subset; see [Claude Code compatibility](#claude-code-compatibility) |
 | A2A 1.0 peers and the read-only A2A service | Implemented for peers you configure; see [A2A](a2a.md) |
 | The `todo` plan, verification after edits, host-verified completion, delegation to the read-only scout | Supported optional features; how well they work depends on the task and the model |
+| [Lemieux Teams](teams.md) | Available by default for ordinary `lmx` coding sessions. The `Lemieux.Agent.Team` embedding API and coordination protocol are experimental during 1.x. |
 | System One compaction | Bundled with `lmx`, which turns it on only when you configure a System One provider: a TypeSafe key, an Ixway gateway or one you declare ([trust model](../SECURITY.md#what-lmx-sends-and-where)); the library does not depend on it |
 | [System One inference](configuration.md#system-one-inference) | Local repeat encoding and tool suggestions run by default in `lmx` and the coding recipe. Scoring uses `systemone_provider` or an inference override. Scoring and host-authorized extraction are experimental. |
 | Ixway gateway routing and hosted learning | Optional integration; not needed to use Lemieux (see [Ixway](ixway.md)) |

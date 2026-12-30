@@ -1,0 +1,265 @@
+# Lemieux Teams
+
+Give the lead a goal. It can split the work, choose specialists, keep them
+available for follow-ups and bring their evidence or changes back together.
+**Teams are available by default** in new, ordinary `lmx` coding sessions.
+Opening the terminal starts no workers and makes no extra model calls.
+
+Try a request that has two related questions and one shared decision.
+
+> Trace how the client retries timed-out requests and how the server handles
+> duplicate requests. Have the two investigators compare their evidence.
+> Get an independent assessment of the failure case. Give me a proposed
+> fix with file references and call out disagreements.
+
+For an explicit run with one shared allowance, use
+
+```sh
+lmx --team --max-total-requests 80
+lmx run --swarm --max-total-requests 80 "Review all importers for inconsistent error handling. Compare evidence and report the exceptions."
+```
+
+The first command opens the terminal. The second runs a task against your
+configured provider. To try the mechanics without credentials, run
+[the scripted example](../examples/teams.exs) from a checkout with
+`mix run examples/teams.exs`. A QA specialist claims a boundary check,
+subscribes to a topic and wakes a colleague with a direct question. The
+script checks that QA received the published evidence and the lead
+received both reports.
+
+## Choose how work is divided
+
+| When | What the lead can do |
+| --- | --- |
+| One file or tightly coupled edits | Work directly |
+| A short investigation with one answer | Send a [read-only scout](subagents.md) a bounded question |
+| Related work with follow-ups | Assign named specialists in an orchestrated team, the default |
+| Several possible owners for independent work | In swarm mode, offer tasks and let members claim them |
+| Independent changes with agreed interfaces | Give writers disjoint paths and review their patches together |
+
+`--team` asks the model to lead a team. `--swarm` also starts the
+coordination policy in swarm mode. The lead still owns the final answer.
+A flag guides the model. The model chooses whether and when to launch
+specialists. For short work, the extra context and coordination can cost
+more than they save.
+
+Each member is a real Lemieux session with its own id, transcript,
+provider requests, role and tools. A new member sees its assignment and
+role instructions. It does not inherit the lead's conversation. The lead
+should include the relevant interface, evidence to return and stopping
+rule. An assignment to an existing member keeps that member's prior work.
+Members cannot create teams or grant themselves new tools.
+
+Tasks can depend on earlier task ids. The coordinator releases a slot
+when a member finishes and schedules eligible work. A failed prerequisite
+blocks its dependents. A claim has one winner, even if several peers try
+at once. The winner finishes its current assignment first. A reported task
+means the member returned an answer. The lead still needs to check it.
+
+For a large team, `status` and `wait` return a compact list of owners
+and task states when full details would exceed the tool output limit.
+The lead can ask for `status` by `name` or `task_id`. The host also keeps
+exact scopes and dependencies if it has to shorten the saved summaries.
+The `wait` action parks the caller for up to 25 seconds by default.
+Set `timeout_ms` between 0 and 90000 to change that interval. A timeout
+returns the current status and leaves the work running.
+
+## Inspect or direct the work
+
+You can leave management to the lead. For a closer look, open **Tasks**
+with **F6**. Select a member to see live output. Press **v** for its
+full current or queued assignment and session id, **t** to write a message
+and **Ctrl+Enter** to send it. **c**, then **y**, stops only that member.
+If that leaves work unfinished, the lead gets a reminder to explain the gap
+and respect the stop. An idle specialist remains available without a busy
+indicator.
+
+| Command | Effect |
+| --- | --- |
+| `/team` | Show mode, members, usage and direct peer delivery counts |
+| `/team members` or `/team tasks` | Inspect model choices, status, dependencies and ownership |
+| `/team board` | Read recent posts and direct messages as the operator |
+| `/team board api after 0` | Read a topic from the beginning. Continue after the last sequence shown |
+| `/team board @qa` | Find messages sent or received by QA |
+| `/team message qa Check the zero case` | Send guidance. An idle recipient can wake and use its remaining allowance |
+| `/team pause` and `/team resume` | Hold or release new dispatches. Running turns can finish. The clock continues |
+| `/team swarm` and `/team orchestrate` | Change who can claim open work on a live team. Existing ownership stays in place |
+| `/team stop` | Cancel outstanding work and retire the team. The last roster and messages remain inspectable |
+
+Inspection consumes no model requests and cannot mark messages read.
+During an active assignment, cancelling the lead also cancels its team.
+A stopped team can be replaced by a new one on a later assignment.
+
+## Messages and delivery
+
+The team runs on one BEAM node. A temporary supervised coordinator
+monitors the lead and members. It serializes claims and posts in its
+mailbox and commits events to the lead's transcript. The sender's outbox,
+recipients' inboxes and topic history are views of that journal. There is
+no separate board service. Waiting on progress parks a monitored caller.
+
+Members can send direct questions and handoffs, share evidence on the
+default `team` topic, or subscribe to a narrower topic such as `api`.
+A message needs `text` and exactly one of `to` or `topic`. For example,
+a specialist might call `team` with
+
+```json
+{"action":"message","to":"client","kind":"question","text":"Does this code retry a 409?"}
+```
+
+A sender can attach evidence references, a task id, `reply_to` or a
+sender-specific `key` to deduplicate a retry. Subscriptions apply at
+publication time. Earlier topic posts remain available through `board`.
+An ordinary member sees its own direct conversations and public topics.
+An independent reviewer can communicate only with the lead. The lead
+sees aggregate peer counts. The operator can read all messages in the
+lead's journal, including peer conversations.
+
+Before each model turn the runtime adds a bounded page of unread messages
+to the request, labelled as untrusted data. Acknowledgement requires the
+audited request to include that page and the session to commit a complete
+assistant response. An interrupted attempt can see the page again. A
+delivery receipt establishes what reached a model. The lead still needs
+to check how the recipient used that evidence. Every result goes directly
+to the lead.
+
+A direct question, handoff or answer that references a question can wake
+an idle recipient. Broadcasts wait for its next request. This limits
+unnecessary turns and reply loops. The lead waits for active assignments
+before finishing. Late reports and unclaimed work can send it back for
+another pass. A blocked or interrupted task should appear in the final
+answer if the lead could not resolve it.
+
+## Models and limits
+
+Use the personal [configuration file](configuration.md#teams) to make
+routes available. With no override a new member takes the lead's current
+model. An existing member keeps its model. A named profile can select a
+different provider through an existing route. Supply credentials through
+the normal [provider configuration](providers.md).
+For separate direct endpoints, set `providers.<name>.base_url` for each
+one that needs an override. The [global gateway](providers.md#gateways-and-routes)
+set by `--base-url` or `LMX_BASE_URL` takes precedence across direct providers.
+
+```json
+{
+  "version": 1,
+  "teams": {
+    "mode": "orchestrated",
+    "max_active": 2,
+    "profiles": {
+      "researcher": {"model": "ollama:gemma4:12b", "max_requests": 16},
+      "reviewer": {"model": "openai:gpt-5", "reasoning_effort": "high"},
+      "docs": {"writer": true, "system": "Keep public examples executable."}
+    }
+  }
+}
+```
+
+Use models your installation serves. The lead can select a profile and
+request a supported reasoning effort at launch unless the profile fixes
+one. It cannot submit credentials or arbitrary provider URLs. Each
+provider can see that member's assignments, applicable workspace rules,
+tool results and delivered messages. Choose profiles accordingly.
+
+The built-in `researcher` and independent `reviewer` have `read`, `grep`
+and `glob`. A reader profile can narrow `tools` to a subset, including
+`[]`. The `writer` has scoped `read`, `write` and `edit`. Each also gets
+the team actions appropriate to its role. An isolated writer has no shell.
+Read-only operation, approval rules and disabled file tools still apply.
+An unattended worker cannot accept an approval for itself. If its own
+tool call needs an interactive decision it receives a denial and can
+report the blocker. Approving the lead's request to start a writer does
+not preapprove that writer's file operations.
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `max_members` | 6 | Named members per team, including retired members, up to 8 |
+| `max_active` | 3 | Simultaneously running members, up to 8 |
+| `max_requests` | 64 | Requests per member across assignments. A profile can lower this |
+| `timeout_ms` | 3600000 | Team lifetime, bounded by the lead's remaining time |
+| `max_wakes` | 3 | Automatic idle wake-ups per member. Set to 0 to require assignments |
+| `writers` | `true` | Permit isolated writers where the host and checkout support them |
+
+A team can record up to 32 tasks. Priced members default to a $3 estimate
+ceiling. A profile can set `max_cost_usd`. For unpriced routes use request
+limits. To bound all participants together, use `--max-total-requests`
+or `--max-total-cost-usd`. Direct session limits apply to that session's
+own work. See [session limits](cli.md#session-limits) for accounting,
+unknown usage and resume. `lmx run` reports direct, delegated and combined
+usage for a prompt with delegated receipts.
+
+Use `lmx explain` to inspect `diagnostics.teams` without starting a member.
+`--no-team` or `"teams": false` removes Teams. `--no-delegate`,
+`LMX_DELEGATE=0` or `"delegate": false` also removes the scout. An explicit
+tool catalog, agent definition or restricted profile controls its own tools.
+ACP editor sessions with a client filesystem bridge do not mount Teams.
+
+## Writer review
+
+Writers need a local, committed Git root and private storage outside the
+checkout. The first writer captures a base including uncommitted work.
+Other active writers share that base and work in separate checkouts. The
+lead gives each an exact relative file or a directory ending in `/`.
+Overlapping scopes are refused. Keep the shared interface and final wiring
+with the lead. A later stage can capture a new base after the writers close.
+
+1. The lead calls `team_write` with `spawn`, `task` and `paths`.
+2. It waits for reports and calls `team review` for each writer. It follows
+   each `next_offset` until the last page returns a digest. A new assignment
+   invalidates the previous review.
+3. It calls `team_write` with `integrate` and the accepted name/digest pairs.
+   The host checks the exact changed paths and current checkout again.
+   Drift or a failed check blocks acceptance. Failed application uses the
+   [writer rollback and recovery protocol](writers.md#integration-and-recovery).
+4. Built-in checks cover text and Elixir/JSON syntax. The lead verifies
+   behavior after integration. Normal `lmx` verification and Git checkpoints
+   apply when enabled. Review [undo limitations](everyday.md#taking-changes-back)
+   before editing the same checkout during integration.
+
+Integration changes files in the main checkout. It does not commit or push.
+If the lead tries to finish with an unread patch, it gets a reminder to
+review it or explain what remains unapplied. A refused patch stays separate.
+
+On exit `lmx` drains the team before closing the lead's transcript.
+After an interruption, use `/team members` to find the team id, preserved
+patch digests, unconfirmed workspace cleanup or blocked transactions.
+Look for `teams/TEAM_ID/artifacts/DIGEST.manifest.json` in the
+[state directory](configuration.md). If there is no state directory or
+it lies inside the checkout, look under `TEAM_ID/artifacts` in the system
+temporary directory instead. Inspect those files before retrying. A
+conflicting edit during rollback stays in place. Use the
+[recovery procedure](writers.md#integration-and-recovery) to resolve the
+transaction.
+
+## Resume and embedding
+
+A restart restores history. No previous queue, credential or write grant
+is replayed. The lead can explicitly `reopen` a previously settled reader
+with a new task after an interruption. This requires the original lead,
+an unchanged reader transcript and checkout directory, a compatible
+profile and fresh authorization. A fork cannot reopen the source's team.
+It retains historical usage in its own accounting when it mounts a budget.
+A stopped, timed-out or interrupted writer needs a fresh assignment in a
+new workspace. Inspect any interrupted work before retrying it.
+
+For an embedded host, the `Lemieux.Agent.Team` API is experimental.
+Mount `Lemieux.Extensions.Team` on the harness and provide the same
+string-keyed `:settings` shown above. Supply live `:providers` by profile
+name to use different connections. A host grants writers explicitly
+with `workspace: [directory: outside_path]` and can provide a `:checks`
+callback there. Use `:authorize` to apply host policy at start, launch,
+dispatch, reopening, tool use and integration.
+
+Call `Lemieux.Agent.Team.detach/1` before closing the lead to finish
+cleanup and record any preserved patches. In normal operation a queued
+`Lemieux.Session.follow_up/2` can start when the last active worker finishes.
+Detaching defers that automatic dispatch during shutdown. Use `stop/1` to
+retire the team permanently.
+
+`Lemieux.Agent.Team.roster/1` reads a summary. `snapshot/2` adds a board
+page. `inspect_member/3` opens a live session snapshot. `member_view/3` also
+includes the full assignment. Pass the session id
+when steering or cancelling a selection so a stale screen cannot target a
+new member. The [complete offline example](../examples/teams.exs) uses
+the same session and extension APIs as `lmx`.

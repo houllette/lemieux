@@ -1,6 +1,7 @@
 defmodule Lemieux.Session.JobBudgetTest do
   use ExUnit.Case, async: true
 
+  alias Lemieux.Agent.Team
   alias Lemieux.JobBudget
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -92,15 +93,19 @@ defmodule Lemieux.Session.JobBudgetTest do
   end
 
   defp resume(ctx, provider, id, tool) do
+    reopen(ctx, provider, id, tools: [tool], job_limits: [max_requests: 2, max_cost_usd: 1])
+  end
+
+  defp reopen(ctx, provider, id, opts \\ []) do
     assert {:ok, session} =
              Lemieux.resume_session(
-               supervisor: ctx.runtime,
-               store: ctx.store,
-               provider: provider,
-               resume: id,
-               cwd: ctx.cwd,
-               tools: [tool],
-               job_limits: [max_requests: 2, max_cost_usd: 1]
+               [
+                 supervisor: ctx.runtime,
+                 store: ctx.store,
+                 provider: provider,
+                 resume: id,
+                 cwd: ctx.cwd
+               ] ++ opts
              )
 
     session
@@ -206,6 +211,117 @@ defmodule Lemieux.Session.JobBudgetTest do
              Lemieux.Testing.prompt(resumed, "two")
 
     assert length(Scripted.requests(provider)) == 1
+  end
+
+  test "a lazily shared ledger counts requests before the next delegation on resume", ctx do
+    provider =
+      Scripted.new([answer("first", 0.2), answer("second", 0.2)], estimated_cost_usd: 0.2)
+
+    parent = start(ctx, provider, [])
+    assert %{job: nil} = Session.budget(parent)
+    original = Session.share_job_budget(parent)
+    assert {:ok, %{stop_reason: :stop}} = Session.await(parent, "one")
+    id = SessionFixtures.stop_and_return_id(parent)
+
+    resumed = reopen(ctx, provider, id)
+    assert %{job: %{requests: 1, spent_usd: 0.2}} = Session.budget(resumed)
+    assert {:ok, %{stop_reason: :stop}} = Session.await(resumed, "two")
+    current = Session.share_job_budget(resumed)
+    refute current == original
+    assert %{requests: 2, spent_usd: 0.4} = JobBudget.snapshot(current)
+    GenServer.stop(resumed)
+
+    limited = reopen(ctx, provider, id, job_limits: [max_requests: 2])
+    assert {:ok, %{stop_reason: {:budget, %{kind: :requests}}}} = Session.await(limited, "three")
+    assert length(Scripted.requests(provider)) == 2
+  end
+
+  test "a resumed root takes limits and explicit live ledgers only from its current host", ctx do
+    provider =
+      Scripted.new([answer("first", 0.2), answer("second", 0.2)], estimated_cost_usd: 0.2)
+
+    parent = start(ctx, provider, job_limits: [max_requests: 1, max_cost_usd: 0.2])
+    assert {:ok, %{stop_reason: :stop}} = Session.await(parent, "one")
+    id = SessionFixtures.stop_and_return_id(parent)
+    resumed = reopen(ctx, provider, id)
+
+    assert %{job: %{max_requests: nil, max_cost_usd: nil, requests: 1, spent_usd: 0.2}} =
+             Session.budget(resumed)
+
+    assert {:ok, %{stop_reason: :stop}} = Session.await(resumed, "two")
+    assert {:ok, checkpoint} = Session.document(resumed, JobBudget.namespace())
+    GenServer.stop(resumed)
+
+    live = start_supervised!({JobBudget, max_requests: 1})
+    attached = reopen(ctx, provider, id, job_budget: live)
+    assert Session.share_job_budget(attached) == live
+    assert %{job: %{max_requests: 1, requests: 0}} = Session.budget(attached)
+    assert {:ok, ^checkpoint} = Session.document(attached, JobBudget.namespace())
+  end
+
+  test "a fork starts without the source ledger and checkpoints its own later work", ctx do
+    provider =
+      Scripted.new([answer("first", 0.2), answer("second", 0.2)], estimated_cost_usd: 0.2)
+
+    parent = start(ctx, provider, job_limits: [max_requests: 1])
+    assert {:ok, %{stop_reason: :stop}} = Session.await(parent, "one")
+    id = SessionFixtures.stop_and_return_id(parent)
+    assert {:ok, fork_id} = Lemieux.Transcript.fork(ctx.store, id)
+    fork = reopen(ctx, provider, fork_id)
+    assert %{job: nil} = Session.budget(fork)
+    assert {:ok, %{stop_reason: :stop}} = Session.await(fork, "two")
+    assert %{requests: 2, spent_usd: 0.4} = JobBudget.snapshot(Session.share_job_budget(fork))
+    GenServer.stop(fork)
+
+    resumed = reopen(ctx, provider, fork_id)
+    assert %{job: %{requests: 2, spent_usd: 0.4}} = Session.budget(resumed)
+  end
+
+  test "a delegated child or a malformed checkpoint cannot implicitly mount a ledger", ctx do
+    provider = Scripted.new([answer("child", 0.2)], estimated_cost_usd: 0.2)
+    child = start(ctx, provider, root_session_id: Lemieux.ID.generate(), job_limits: [])
+    assert {:ok, %{stop_reason: :stop}} = Session.await(child, "one")
+    assert {:ok, %{value: snapshot}} = Session.document(child, JobBudget.namespace())
+    child_id = SessionFixtures.stop_and_return_id(child)
+    assert %{job: nil} = Session.budget(reopen(ctx, provider, child_id))
+
+    parent = start(ctx, provider, [])
+    malformed = Map.put(snapshot, "requests", "invalid")
+    assert {:ok, _} = Session.put_document(parent, JobBudget.namespace(), 0, malformed)
+    id = SessionFixtures.stop_and_return_id(parent)
+    resumed = reopen(ctx, provider, id)
+    assert %{job: nil} = Session.budget(resumed)
+
+    assert %{requests: nil, spent_usd: nil} =
+             JobBudget.snapshot(Session.share_job_budget(resumed))
+  end
+
+  test "a fork can rebuild its own ledger without losing the source's settled team usage", ctx do
+    provider =
+      Scripted.new([answer("answer", 0.2), answer("should not run", 0.2)],
+        estimated_cost_usd: 0.2
+      )
+
+    worker = Scripted.new([answer("finding", 0.15)], estimated_cost_usd: 0.15)
+    parent = start(ctx, provider, [])
+    task = %{"action" => "spawn", "name" => "qa", "task" => "Check compatibility."}
+    assert {:ok, _} = Team.command(parent, task, providers: %{"researcher" => worker})
+
+    assert {:ok, %{"members" => [%{"status" => "idle"}]}} =
+             Team.command(parent, %{"action" => "wait"})
+
+    assert :ok = Team.stop(parent)
+    assert %{job: %{requests: 1, spent_usd: 0.15}} = Session.budget(parent)
+    id = SessionFixtures.stop_and_return_id(parent)
+    assert {:ok, fork_id} = Lemieux.Transcript.fork(ctx.store, id)
+    fork = reopen(ctx, provider, fork_id)
+    assert %{job: nil} = Session.budget(fork)
+    assert {:ok, %{stop_reason: :stop}} = Session.await(fork, "check it")
+    assert %{requests: 2, spent_usd: 0.35} = JobBudget.snapshot(Session.share_job_budget(fork))
+    GenServer.stop(fork)
+    resumed = reopen(ctx, provider, fork_id, job_limits: [max_requests: 2])
+    assert {:ok, %{stop_reason: {:budget, %{kind: :requests}}}} = Session.await(resumed, "again")
+    assert [_] = Scripted.requests(provider)
   end
 
   test "auxiliary requests reserve and settle against the same ledger", ctx do

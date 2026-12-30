@@ -160,8 +160,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
           statuses: Keyword.get(opts, :tool_statuses, []),
           command_policy: Keyword.get(opts, :command_policy),
           elixir: Keyword.get(opts, :elixir_decision, :allow),
-          # Filled in when `/elixir` goes on; see `Lemieux.TUI.Choices`.
-          delegation: nil,
           permissions: Keyword.get(opts, :permissions),
           checkpoints: Keyword.get(opts, :checkpoints)
         },

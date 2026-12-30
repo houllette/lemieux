@@ -290,6 +290,13 @@ defmodule Lemieux.Conversation.Dispatch do
 
   def answer(acc, host, {:copy_result, result}), do: Copy.completed(acc, host, result)
 
+  # A late board inspection can contain private messages from the previous
+  # session. Never display it after /new or /resume.
+  def answer(acc, %{session: session} = host, {:team_result, {session, text}}),
+    do: say(acc, host, text)
+
+  def answer(acc, _host, {:team_result, _stale}), do: acc
+
   def answer(acc, host, {:retry_result, :ok} = message),
     do: acc |> fold(host, message) |> react(host, :turn_started)
 

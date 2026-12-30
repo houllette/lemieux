@@ -7,6 +7,18 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Add [Lemieux Teams](docs/teams.md) to ordinary coding sessions. The lead
+  can retain specialists, assign follow-ups, exchange direct and topic
+  messages, run a swarm with claimable tasks and integrate reviewed patches
+  from isolated Git writers. Use `/team` or Tasks for human oversight.
+  `--no-team` withholds Teams. `--no-delegate` now withholds both Teams
+  and the read-only scout.
+- Keep `lmx run`'s direct `usage` field and report `delegated_usage` and
+  `total_usage` when a prompt records delegated work. A previously shared
+  allowance keeps counting on resume under the current host's limits.
+
 ## 1.7.1 — 2026-12-29
 
 - Show the shell command or file path in ACP tool titles so editors

@@ -492,6 +492,7 @@ links to the docs, issues and questions at the end.
 | `/deny [CALL_ID \| all] [REASON]` | Refuse a waiting tool call; the reason is what the model reads |
 | `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
+| `/team` | [Inspect the lead's team](teams.md#inspect-or-direct-the-work), including members, tasks and messages. Send guidance, pause dispatch, switch modes or stop the team |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
 | `/browser` | [Configure browsing](browser.md#configure-the-browser-in-the-terminal), including the engine, origin list, input, rendering and limits |
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
@@ -949,7 +950,9 @@ flags are in `lmx help mcp` and the builder flags in `lmx help learning`.
 | `--web-fetch` / `--no-web-fetch` | Turn page reading on or off; on by default whenever web search is on. Loopback, private and link-local addresses are refused |
 | `--sessions-dir PATH` | Where transcripts are written |
 | `--elixir` | Use the Elixir evaluator as the built-in tool; the terminal UI keeps `ask_user` |
-| `--no-delegate` | Withhold the read-only [repository scout](#delegated-repository-investigation) |
+| `--team`, `--swarm` | Ask the lead to manage [retained specialists](teams.md). A swarm also lets peers claim open work |
+| `--no-team` | Withhold Teams, including writers, and keep the scout available |
+| `--no-delegate` | Withhold Teams and the read-only [repository scout](#delegated-repository-investigation) |
 | `--no-mouse` | Give the mouse back to the terminal (terminal UI only) |
 | `--output-format text\|json\|stream-json` | `lmx run` only; see [Output formats](#output-formats) |
 | `--bare` | `lmx run` only: leave the workspace out |
@@ -996,7 +999,16 @@ or usage never count as zero. Estimates are admission bounds, not limits the
 provider enforces on an invoice. Direct and delegated usage remain separate
 in reporting; `Session.budget/1` adds inclusive `job` accounting.
 
-Resume retains recorded job accounting under current host limits. An interrupted
+For a prompt with child receipts, `lmx run` adds `delegated_usage` and
+`total_usage` to the JSON and stream-JSON result. `usage` remains direct.
+Text mode writes the three figures to standard error. The combined cost
+includes priced lead tools. Even if the lead stops early, `lmx` waits
+for the team's final receipts. Unknown costs and missing token counts
+remain unknown in the combined figures.
+
+Resume retains recorded job accounting under current host limits. A fork
+uses its own ledger when requested, including the source's settled spending
+through the fork point and later requests in the new session. An interrupted
 reservation, or legacy delegated history without complete accounting, remains
 unknown and refuses further work under the relevant ceiling. A host can explicitly
 supply its own `:job_budget`; a library session can mount one with
@@ -1032,7 +1044,7 @@ value applies.
 - `max_requests` counts the session's own provider requests, retries and
   compaction included. The repository scout's requests have their own caps
   ([below](#delegated-repository-investigation)). Use `--max-total-requests`
-  to share the limit with the scout or `--no-delegate` to disable it.
+  to share the limit with scouts and Teams or `--no-delegate` to disable both.
   The model is told what is left at 50%, 75% and 90%
   ([Tell the model what is left](workflows.md#tell-the-model-what-is-left));
   `"disabled_extensions": ["budget"]` stops that.
@@ -1062,7 +1074,7 @@ An embedding host sets its own limits through its session options.
 | `LMX_EXTENSIONS_DIR` | Personal scripts, compiled bundles and the managed `.hex` cache. Defaults to `~/.lmx/extensions` |
 | `LMX_MAX_TURNS`, `LMX_MAX_REQUESTS`, `LMX_MAX_COST_USD` | [Session limits](#session-limits) |
 | `LMX_PROJECT_MCP` | `1` trusts the repository's `.mcp.json` for the run; `0` never starts it |
-| `LMX_DELEGATE` | `0` withholds the repository scout |
+| `LMX_DELEGATE` | `0` withholds Teams and the repository scout |
 | `LMX_WEB_SEARCH` | `brave` selects web search; `none` turns it off |
 | `LMX_WEB_FETCH` | `1`, `true` or `yes` turns page reading on; `0`, `false`, `no` or empty turns it off |
 | `BRAVE_SEARCH_API_KEY` | Brave Search key; wins over a saved one, and an empty value ignores the saved one |
@@ -1350,8 +1362,9 @@ covers marketplaces, caching and what is supported.
 ## Delegated repository investigation
 
 ```sh
-lmx                      # the scout is there by default
-lmx --no-delegate        # and this is how you decline it
+lmx                      # Teams and the scout are available
+lmx --no-team            # keep the scout only
+lmx --no-delegate        # turn both off
 ```
 
 New sessions include the read-only `subagents` tool. To save prompt

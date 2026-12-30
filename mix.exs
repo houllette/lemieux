@@ -375,6 +375,7 @@ defmodule Lemieux.MixProject do
         "docs/releases.md",
         "docs/desktop.md",
         "docs/cli.md",
+        "docs/teams.md",
         "docs/jobs.md",
         "docs/watches.md",
         "docs/configuration.md",

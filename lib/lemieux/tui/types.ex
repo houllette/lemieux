@@ -305,6 +305,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     that will appear in a parent request when the session consumes it.
     """
     @type in_flight :: %{
+            optional(:profile_return) => {pid(), {map(), map()}},
             calls: %{optional(String.t()) => map()},
             outputs: %{optional(String.t()) => String.t() | ToolText.preview()},
             approvals: %{optional(String.t()) => [ToolText.row()]},

@@ -52,15 +52,21 @@ defmodule Lemieux.CLI.ProjectMemory.Capture do
 
   # Audit only the current turn. A tool result becomes eligible only after
   # an unmodified dispatch, under the same restrictions as the user input.
+  # A team inbox appended to the request cannot hide a preceding check.
   defp audit(request, ctx) do
-    if equipped?(request.tools) and Retrieval.ordinary_turn?(ctx) do
-      latest = Enum.reverse(request.entries) |> Enum.take_while(&(&1.type != :user))
-      ids = for %{type: :tool_result, payload: %{"name" => "bash"}, id: id} <- latest, do: id
+    with true <- equipped?(request.tools) and Retrieval.ordinary_turn?(ctx),
+         %{id: prompt_id} <- ctx[:prompt_entry],
+         [prompt | latest] <- Enum.drop_while(request.entries, &(&1.id != prompt_id)),
+         true <- ctx.original_entry?.(prompt) do
+      ids =
+        for %{type: :tool_result, payload: %{"name" => "bash"}, id: id} <- Enum.reverse(latest),
+            do: id
+
       ids = Enum.take(ids, 8)
       context = Map.update(request.context, :audit_entry_ids, ids, &Enum.uniq(ids ++ &1))
       {:ok, %{request | context: context}}
     else
-      {:ok, request}
+      _ -> {:ok, request}
     end
   end
 

@@ -1,7 +1,10 @@
 defmodule Lemieux.CLI.Tasks.Agents do
   @moduledoc "Host projection of agent assignments; observation never becomes a control capability."
+  alias Lemieux.Agent.Team
   alias Lemieux.Background.Label
+  alias Lemieux.CLI.Tasks.TeamView
   alias Lemieux.Context
+  alias Lemieux.Entry
   alias Lemieux.Extensions.Watches.Record
   alias Lemieux.ID.Shorthand
   alias Lemieux.Session
@@ -37,11 +40,26 @@ defmodule Lemieux.CLI.Tasks.Agents do
         )
       )
 
-    delegates ++ writer_rows(context)
+    delegates ++ writer_rows(context) ++ team_rows(parent, context.id)
   end
 
   @doc false
   @spec detail(parent :: pid(), row :: map()) :: map()
+  def detail(parent, %{agent_type: :team} = row) do
+    case Team.member_view(parent, row.name, row.agent_id) do
+      {:ok, view} ->
+        row
+        |> Map.put(:logs, trace(view))
+        |> Map.put(:instructions, team_instructions(view.member))
+
+      {:error, :not_authorized} ->
+        Map.put(row, :logs, "Agent inspection unavailable.")
+
+      {:error, _reason} ->
+        Map.put(row, :logs, row.result_text || "The original member is no longer available.")
+    end
+  end
+
   def detail(parent, %{agent_type: :delegate} = row) do
     case reference(parent, row.agent_id) do
       {:ok, ref} ->
@@ -85,6 +103,9 @@ defmodule Lemieux.CLI.Tasks.Agents do
 
   @doc false
   @spec cancel(parent :: pid(), row :: map()) :: :ok | {:error, term()}
+  def cancel(parent, %{agent_type: :team} = row),
+    do: Team.cancel_member(parent, row.name, row.agent_id)
+
   def cancel(parent, %{agent_type: :delegate, agent_id: id}) do
     with {:ok, ref} <- reference(parent, id), do: Subagent.cancel(ref, :cancelled_from_tasks)
   end
@@ -99,6 +120,9 @@ defmodule Lemieux.CLI.Tasks.Agents do
 
   @doc false
   @spec steer(parent :: pid(), row :: map(), instruction :: String.t()) :: :ok | {:error, term()}
+  def steer(parent, %{agent_type: :team} = row, instruction),
+    do: Team.message(parent, row.name, instruction, row.agent_id)
+
   def steer(parent, %{agent_type: :delegate, agent_id: id}, instruction) do
     with {:ok, ref} <- reference(parent, id), do: Subagent.steer(ref, instruction)
   end
@@ -199,6 +223,44 @@ defmodule Lemieux.CLI.Tasks.Agents do
   end
 
   defp restricted?(_payload, _parent), do: false
+
+  defp team_rows(parent, parent_id) do
+    case Team.roster(parent) do
+      {:ok, team} -> Enum.map(team["members"], &team_member(&1, team, parent_id))
+      {:error, _} -> []
+    end
+  end
+
+  # Names belong to one team. A stale row must never steer, inspect or
+  # cancel a later specialist who happens to have the same name.
+  defp team_member(member, team, parent_id) do
+    id = member["session_id"]
+    status = member["status"]
+    active? = team["status"] in ~w(running paused) and status in ~w(running queued idle blocked)
+    row = base(id, member["task"], status, member["started_at"], member["finished_at"], parent_id)
+
+    Map.merge(row, %{
+      id: "team:#{team["id"]}:#{id}",
+      agent_type: :team,
+      type_label: "Team",
+      group_id: team["id"],
+      name: member["name"],
+      role: TeamView.role(member),
+      instructions: team_instructions(member),
+      statistics: TeamView.statistics(member),
+      result_text: member["result"],
+      status: status,
+      status_label: Record.status_name(status),
+      active?: active?,
+      running?: active? and status == "running",
+      elapsed: if(active? or not is_nil(row.finished_at), do: row.elapsed, else: ""),
+      steerable?: active?,
+      cancel_label: "Stop member"
+    })
+  end
+
+  defp team_instructions(member),
+    do: "Session #{member["session_id"]}\n" <> TeamView.instructions(member)
 
   defp writer_rows(context) do
     context.entries
@@ -301,6 +363,8 @@ defmodule Lemieux.CLI.Tasks.Agents do
   defp normalize_status(status), do: status || "unavailable"
   defp timestamp(%DateTime{} = value), do: DateTime.to_iso8601(value)
   defp timestamp(value), do: value
+
+  defp elapsed(nil, _finished), do: ""
 
   defp elapsed(started, finished) do
     with {:ok, from, _} <- DateTime.from_iso8601(started),
@@ -427,12 +491,15 @@ defmodule Lemieux.CLI.Tasks.Agents do
 
   defp trace(_snapshot), do: "Waiting for agent activity…"
 
+  defp entry_text(%{type: :user, payload: %{"notification_id" => "team:" <> _, "text" => task}}),
+    do: "Assignment\n#{task}"
+
   defp entry_text(%{type: :tool_result, payload: payload}),
     do: "#{payload["name"]}\n#{payload["output"]}"
 
   defp entry_text(%{type: :assistant, payload: payload}) do
     (payload["content"] || [])
-    |> Enum.map_join("", &Map.get(&1, "text", ""))
+    |> Entry.content_text()
     |> readable_answer()
   end
 

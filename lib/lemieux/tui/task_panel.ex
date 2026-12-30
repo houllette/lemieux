@@ -49,6 +49,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         session: session,
         token: nil,
         timer: nil,
+        pending?: false,
         rows: [],
         details: %{},
         selected: nil,
@@ -91,7 +92,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         true ->
           token = make_ref()
-          state = put_in(state.session_view[:tasks], %{data | token: token})
+
+          state =
+            put_in(state.session_view[:tasks], Map.merge(data, %{token: token, pending?: false}))
+
           request(state, token, :snapshot, fn -> Tasks.snapshot(state.session, data.selected) end)
       end
     end
@@ -100,9 +104,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec maybe_refresh(state :: TUI.t()) :: TUI.t()
     def maybe_refresh(%{session: session, session_view: %{tasks: data}} = state)
         when not is_nil(session) do
-      if data.loaded? and data.supported? and is_nil(data.token) and is_nil(data.timer),
-        do: refresh(state),
-        else: state
+      cond do
+        # A member can wake while an earlier snapshot is still in flight.
+        # Coalesce bursts into a single follow-up, even if that snapshot
+        # comes back empty and would otherwise turn off polling.
+        data.token != nil -> put_in(state.session_view[:tasks], Map.put(data, :pending?, true))
+        data.loaded? and data.supported? and is_nil(data.timer) -> refresh(state)
+        true -> state
+      end
     end
 
     def maybe_refresh(state), do: state
@@ -165,6 +174,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp unavailable(row) do
       Map.merge(row, %{
         running?: false,
+        steerable?: false,
         watching?: false,
         status: "unavailable",
         status_label: "Unavailable",
@@ -251,10 +261,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           ) :: {:noreply, TUI.t()} | {:noreply, TUI.t(), keyword()}
     def answer_reply(state, session, token, :snapshot, result) do
       open? = match?(%{kind: :tasks}, state.modal)
-      prev_active = Enum.count(cache(state).rows, &active?/1)
+      prev_active = Enum.count(cache(state).rows, &working?/1)
       prev_lines = state.lines
       next = answer(state, session, token, :snapshot, result)
-      next_active = Enum.count(cache(next).rows, &active?/1)
+      next_active = Enum.count(cache(next).rows, &working?/1)
 
       if open? or prev_active != next_active or next.lines != prev_lines,
         do: {:noreply, next},
@@ -266,7 +276,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp should_poll?(_state, %{supported?: false}), do: false
     defp should_poll?(%{modal: %{kind: :tasks}}, _data), do: true
-    defp should_poll?(_state, %{rows: rows}), do: Enum.any?(rows, &active?/1)
+    defp should_poll?(_state, %{pending?: true}), do: true
+    defp should_poll?(_state, %{rows: rows}), do: Enum.any?(rows, &working?/1)
 
     defp command_statuses(rows) do
       rows
@@ -502,7 +513,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec steer(state :: TUI.t(), id :: String.t(), instruction :: String.t()) :: TUI.t()
     def steer(state, id, instruction) do
       work = fn -> Tasks.steer(state.session, id, instruction) end
-      submit(state, :steer, work, "Steering queued for the next model request.")
+
+      notice =
+        if match?(%{agent_type: :team}, selected(state)),
+          do: "Message sent to the member's inbox.",
+          else: "Steering queued for the next model request."
+
+      submit(state, :steer, work, notice)
     end
 
     defp submit(%{modal: %{operation: operation}} = state, _action, _work, _notice)
@@ -588,6 +605,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec active?(row :: map()) :: boolean()
     def active?(row), do: Map.get(row, :active?, row.running? or row.watching?)
+
+    # Retained specialists are still selectable in Active. An idle session
+    # consumes no inference, so it should not animate the badge or poll.
+    @doc false
+    @spec working?(row :: map()) :: boolean()
+    def working?(%{agent_type: :team} = row), do: row.running?
+    def working?(row), do: active?(row)
 
     @doc false
     @spec visible_rows(state :: TUI.t()) :: [map()]

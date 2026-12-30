@@ -13,11 +13,15 @@ defmodule Lemieux.Extensions.Workspace.Rules do
   frontend supports globstars, classes and braces without expanding products.
   Shell and arbitrary external tools do not discover native file scopes.
   """
+  alias Lemieux.Environment.Local
   alias Lemieux.Extensions.Workspace.AssetReader
   alias Lemieux.Extensions.Workspace.Containment
   alias Lemieux.Harness
   alias Lemieux.Session
+  alias Lemieux.Tool.Receipt
   alias Lemieux.Tools.Search.GlobPattern
+  alias Lemieux.Writers.Plan
+  alias Lemieux.Writers.Scoped
 
   @namespace "lemieux.workspace_rules"
   @native_file_tools ~w(read write edit apply_patch grep glob)
@@ -178,12 +182,60 @@ defmodule Lemieux.Extensions.Workspace.Rules do
     do: {:ok, %{request | system: Enum.join([request.system || "", text], "\n\n")}}
 
   defp activate(%{name: name} = call, context, rules) when name in @native_file_tools do
-    paths = paths(call.arguments, context.cwd)
+    paths = call.arguments |> paths(context.cwd) |> workspace_paths(context)
     matched = Enum.filter(rules, &matches?(&1, paths))
-    if matched == [], do: :allow, else: activate_rules(context.session, matched, 2)
+
+    with [_ | _] <- matched,
+         {:activated, revision} <- activate_rules(context.session, matched, 2) do
+      record_activation(call, context, revision)
+
+      {:deny,
+       "Applicable workspace rules were loaded before this operation. Reconsider the call under the next request's rule context, then retry."}
+    else
+      [] -> :allow
+      decision -> decision
+    end
   end
 
   defp activate(_call, _context, _rules), do: :allow
+
+  # A team writer runs in a separate checkout. Match its file paths against
+  # the lead's already discovered rules, never against files in the lease.
+  # This translation affects guidance only. Tools keep their confined cwd.
+  defp workspace_paths(paths, %{
+         cwd: lease,
+         environment: {Scoped, %{cwd: lease, source: %{cwd: root}}}
+       }) do
+    for path <- paths,
+        Containment.inside?(path, lease),
+        do: Path.join(root, Path.relative_to(path, lease))
+  end
+
+  defp workspace_paths(paths, _context), do: paths
+
+  # A workspace rule checkpoint is the sole effect of this invocation.
+  # The session binds the receipt to its live execution reference even
+  # when a provider reuses a call id in a later wave.
+  defp record_activation(
+         %{name: name, arguments: %{"path" => path}},
+         %{environment: {Scoped, %{plan: plan, source: source}}} = context,
+         revision
+       )
+       when name in ["write", "edit"] and is_binary(path) do
+    with {:ok, full} <- Local.confined(context.cwd, path),
+         true <- full == Path.expand(path, context.cwd),
+         relative = Path.relative_to(full, context.cwd),
+         true <- Plan.owns?(plan, relative),
+         :ok <- Scoped.visible(source, [relative]) do
+      Receipt.record(context, %{
+        "workspace_rules" => "activated",
+        "revision" => revision,
+        "session_id" => context.session_id
+      })
+    end
+  end
+
+  defp record_activation(_call, _context, _revision), do: :ok
 
   defp activate_rules(session, matched, attempts) do
     case Session.document(session, @namespace) do
@@ -209,9 +261,8 @@ defmodule Lemieux.Extensions.Workspace.Rules do
     }
 
     case Session.put_document(session, @namespace, document.revision, value) do
-      {:ok, _document} ->
-        {:deny,
-         "Applicable workspace rules were loaded before this operation. Reconsider the call under the next request's rule context, then retry."}
+      {:ok, updated} ->
+        {:activated, updated.revision}
 
       {:error, {:conflict, _revision}} when attempts > 1 ->
         activate_rules(session, matched, attempts - 1)

@@ -129,7 +129,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         # These bare commands act immediately; their arguments are optional.
         accepts_arguments? =
           Map.fetch!(by_name, command.name).accepts_arguments? and
-            command.name not in ~w(mcp copy tools fast priority usage resume)
+            command.name not in ~w(mcp copy tools fast priority usage resume team)
 
         suffix = if accepts_arguments?, do: " ", else: ""
 
@@ -349,6 +349,10 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     listing and its query in sync.
     """
     @spec typed_path(String.t()) :: {:reference | :argument, String.t()} | nil
+    # @NAME selects a teammate. Avoid both the file/MCP lookup on each
+    # edit and a path completion silently replacing the query on Enter.
+    def typed_path("/team " <> _), do: nil
+
     def typed_path(value) do
       case Regex.run(@path_reference, value, capture: :all_but_first) do
         [reference] -> {:reference, reference}

@@ -10,7 +10,9 @@ defmodule Lemieux.CLI.Diagnostics do
   alias Lemieux.CLI.ProviderMux
   alias Lemieux.CLI.SystemOneCompaction
   alias Lemieux.CLI.SystemOneInference
+  alias Lemieux.CLI.Teams
   alias Lemieux.Extensions.Permissions
+  alias Lemieux.Extensions.Team
   alias Lemieux.Extensions.Workspace.Discovery
   alias Lemieux.ModelSpec
   alias Lemieux.Providers.ReqLLM, as: ReqLLMProvider
@@ -44,6 +46,7 @@ defmodule Lemieux.CLI.Diagnostics do
       "systemone_inference" => systemone_inference(options.config, prepared.harness),
       "agent_memory" => agent_memory(prepared.harness),
       "repository_scout" => repository_scout(prepared.harness),
+      "teams" => teams(prepared),
       "configuration" => configuration(options),
       "tui_module_available" => Code.ensure_loaded?(ExRatatui),
       "mcp" => mcp(options, prepared),
@@ -59,6 +62,23 @@ defmodule Lemieux.CLI.Diagnostics do
       "notices" => prepared.harness.notices,
       "terminal" => terminal()
     }
+  end
+
+  defp teams(%{harness: harness} = prepared) do
+    Enum.find_value(harness.tools || [], %{"enabled" => false}, fn
+      %Team.Tool{role: :lead, policy: policy} = tool ->
+        disabled = harness.disabled_tools || []
+
+        enabled? =
+          "team" not in disabled and Profile.allowed?(Profile.new(harness.tool_profile), tool)
+
+        Team.describe(%{policy: policy})
+        |> Map.put("enabled", enabled?)
+        |> Map.update!("writers", &(&1 and enabled? and Teams.writer_granted?(prepared)))
+
+      _other ->
+        nil
+    end)
   end
 
   # Report only the installed stock role. A host can replace the tool, and

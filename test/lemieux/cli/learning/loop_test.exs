@@ -1,11 +1,13 @@
 defmodule Lemieux.CLI.Learning.LoopTest do
   use ExUnit.Case, async: true
+  alias Lemieux.Agent.Team
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Learning.Loop
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
   alias Lemieux.Environment.Sandbox
   alias Lemieux.Extensions.Capture
+  alias Lemieux.Extensions.Capture.Storage
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Store.JSONL
@@ -48,6 +50,48 @@ defmodule Lemieux.CLI.Learning.LoopTest do
     supervisor = LemieuxTest.SessionFixtures.new_runtime()
     host = [cwd: cwd, supervisor: supervisor, store: JSONL.new(Path.join(dir, "sessions"))]
     %{options: options, host: host, cwd: cwd}
+  end
+
+  test "team mail cannot replace the user's goal in learning or create an orphan capture", ctx do
+    options = %{ctx.options | delegate: true, given: Keyword.delete(ctx.options.given, :delegate)}
+    root = options.host.state_dir
+    path = Storage.directory(Path.join(root, "capture"), Storage.scope(ctx.cwd))
+    observer = self()
+
+    lead =
+      Scripted.new([
+        fn _request ->
+          prompts =
+            for file <- Path.wildcard(Path.join(path, "input_*.json")),
+                do: JSON.decode!(File.read!(file))["prompt_id"]
+
+          send(observer, {:captured, prompts})
+          Scripted.complete("Noted")
+        end
+      ])
+
+    worker = Scripted.new([Scripted.complete("Check the build output")])
+    host = Keyword.put(ctx.host, :provider, lead)
+
+    assert {:ok, session} = Runtime.start_session(options, host)
+    attrs = %{"action" => "spawn", "task" => "Look for clues"}
+    assert {:ok, _} = Team.command(session, attrs, providers: %{"researcher" => worker})
+    assert {:ok, _} = Team.command(session, %{"action" => "wait"})
+    await_prompt(session, "Explain the failing test")
+
+    assert [request] = Scripted.requests(lead)
+    assert List.last(request.entries).payload["source"] == "team"
+    prompt = Enum.find(Session.snapshot(session).entries, &(&1.type == :user))
+    assert prompt.payload["text"] == "Explain the failing test"
+
+    assert {:ok, status} = Loop.inspect(root, ctx.cwd)
+    id = prompt.id
+    assert status["last"]["prompt_id"] == id
+    assert_receive {:captured, [^id]}
+    assert Path.wildcard(Path.join(path, "input_*.json")) == []
+
+    assert :ok = Team.stop(session)
+    GenServer.stop(session)
   end
 
   test "stock headless and interactive assembly reuse the first task's recovery without extra requests",

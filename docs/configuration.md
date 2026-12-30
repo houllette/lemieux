@@ -76,7 +76,8 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `watches` | `true` | Set to `false` to disable [watches](watches.md), or configure `follow_up` and `sources` |
 | `verify` | on | The project's check after a turn that edited files: `false`, or a command or named browser plan with continuation and time limits ([Checks after edits](#checks-after-edits)) |
 | `continuation` | on | Send the model back to its unfinished plan, or past an answer cut off at the output limit: `false`, or `{"max_continuations", "max_output_continuations", "completion_check"}` ([Continuing unfinished work](#continuing-unfinished-work)) |
-| `delegate` | `true` | `false` withholds the repository scout |
+| `delegate` | `true` | `false` withholds both the repository scout and Teams |
+| `teams` | `true` | Set to `false` to withhold [Teams](teams.md), or configure member profiles, writers, concurrency and limits |
 | `web_search` | on when a Brave key is set | `"brave"`, or `"none"` to turn search off ([Web search](#web-search)) |
 | `web_search_providers` | none | Search keys by provider: `{"brave": {"api_key": "…"}}` |
 | `browser` | Blood, public web | [Browser tools](browser.md#restrict-origins-and-capabilities), optional exact `origins`, `auto_install`, input, rendering and limits. Use [`/browser`](browser.md#configure-the-browser-in-the-terminal) to edit these in the terminal |
@@ -250,6 +251,7 @@ library's four tools (`read`, `write`, `edit`, `bash`):
   (`Lemieux.Extensions.ApplyPatch`).
 - `ask_user`, in the terminal UI.
 - The read-only repository scout ([Delegated investigations](#delegated-investigations)).
+- [Teams](#teams) for retained specialists and isolated writers.
 - Web search and page fetch, when a Brave key is set ([Web search](#web-search)).
 - Credential scrubbing ([below](#credential-scrubbing)).
 - Your MCP servers, the plugins you selected, and the repository's
@@ -1820,7 +1822,7 @@ search backend.
 
 New sessions offer a read-only repository scout. See
 [CLI](cli.md#delegated-repository-investigation) for limits and controls.
-`"delegate": false` withholds the tool. Leave both model settings unset
+`"delegate": false` withholds the scout and Teams. Leave both scout model settings unset
 to follow the current parent model.
 
 - `"scout_light_model"` names an optional `provider:model` for single-file
@@ -1838,6 +1840,35 @@ naming it. Definitions are not restored from a transcript, so pass
 `--delegate` when you resume. An embedding host builds its own with
 `Lemieux.Subagent.Delegate.new/2`; see [Delegated
 investigations](subagents.md).
+
+## Teams
+
+New coding sessions can retain specialists across assignments. The lead
+chooses who to start and what to send. No teammate starts at launch.
+`--team` asks the lead to use a team and `--swarm` also allows members
+to claim open work. `--no-team` leaves the scout available.
+
+This configuration leaves the lead in charge, allows two active
+specialists and routes independent reviews to a configured local model.
+
+```json
+{
+  "version": 1,
+  "teams": {
+    "mode": "orchestrated",
+    "max_active": 2,
+    "writers": true,
+    "profiles": {
+      "reviewer": {"model": "ollama:gemma4:12b", "max_requests": 12}
+    }
+  }
+}
+```
+
+Use a model your host serves. The current connection and credentials
+determine which routes work. `"writers": false` withholds isolated
+implementation while retaining read-only members. See [Lemieux Teams](teams.md)
+for the default limits, how inbox delivery works and how to direct a team.
 
 ## Your own extensions
 

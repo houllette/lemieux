@@ -108,7 +108,9 @@ defmodule Lemieux.CLI.ACP.Sessions do
   def open(method, params, servers, state, _on_dead) do
     resume = if method == "session/new", do: nil, else: params["sessionId"]
     options = %{state.options | resume: resume}
-    host = Keyword.merge(state.host, cwd: params["cwd"], interactive?: true)
+    # The client can own unsaved buffers and writes. Native team sessions
+    # cannot substitute a worktree for this editor's filesystem bridge.
+    host = Keyword.merge(state.host, cwd: params["cwd"], interactive?: true, teams: false)
 
     with :ok <- resume_workspace(method, resume, params["cwd"], state),
          {:ok, prepared} <- Runtime.prepare(options, host),

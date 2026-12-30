@@ -1140,6 +1140,16 @@ defmodule Lemieux.Session do
         }
   def budget(session), do: GenServer.call(session, :budget)
 
+  @doc """
+  Joins subsequent work to this session's inclusive ledger.
+
+  An extension may first need shared accounting well into a conversation.
+  Keep an existing host ledger and its limits intact. When none was supplied,
+  mount one on demand without imposing a new ceiling on the conversation.
+  """
+  @spec share_job_budget(session :: session()) :: pid()
+  def share_job_budget(session), do: GenServer.call(session, :share_job_budget)
+
   @doc false
   @spec delegation_context(session :: session()) :: map()
   def delegation_context(session), do: GenServer.call(session, :delegation_context)
@@ -1165,7 +1175,18 @@ defmodule Lemieux.Session do
   @spec unregister_work_owner(session :: session(), id :: String.t(), owner :: pid()) ::
           :ok | {:error, :owner_changed}
   def unregister_work_owner(session, id, owner \\ self()) when is_binary(id) and is_pid(owner),
-    do: GenServer.call(session, {:unregister_work_owner, id, owner})
+    do: unregister_work_owner(session, id, owner, :drain)
+
+  @doc false
+  @spec unregister_work_owner(
+          session :: session(),
+          id :: String.t(),
+          owner :: pid(),
+          follow_ups :: :drain | :defer
+        ) :: :ok | {:error, :owner_changed}
+  def unregister_work_owner(session, id, owner, follow_ups)
+      when is_binary(id) and is_pid(owner) and follow_ups in [:drain, :defer],
+      do: GenServer.call(session, {:unregister_work_owner, id, owner, follow_ups})
 
   @doc false
   @spec append_subagent_entry(session :: session(), type :: Entry.type(), payload :: map()) ::
@@ -1411,6 +1432,8 @@ defmodule Lemieux.Session do
   A busy session returns `{:error, :busy}`; the host retains and retries the
   result. With `follow_up: true`, the host explicitly authorizes one ordinary
   follow-up, through current prompt hooks, permissions and remaining budgets.
+  If a prompt hook rejects the follow-up or crashes, an `:error` entry carries
+  the original `"notification_id"`. No run starts or emits `:finished` in that case.
   The durable receipt precedes dispatch: recovery never duplicates inference,
   even if a crash prevented an acknowledged follow-up from starting. An event
   already delivered in this session returns `:duplicate` on resume as well.

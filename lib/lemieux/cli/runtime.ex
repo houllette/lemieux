@@ -34,6 +34,8 @@ defmodule Lemieux.CLI.Runtime do
       (unfinished plans and cut-off answers are sent back), `verify` and
       `budget` (what is left of `--max-requests`),
       `Lemieux.Extensions.Delegation` unless `--no-delegate`, then
+      `Lemieux.Extensions.Team` for ordinary coding sessions unless
+      `--no-team` or `--no-delegate` was supplied,
       `Lemieux.Extensions.Search` (`grep`, `glob`),
       `Lemieux.Extensions.ApplyPatch` (for GPT-5-family models) and, last
       among the catalog shapers, `Lemieux.Extensions.Checkpoints`, which
@@ -140,6 +142,7 @@ defmodule Lemieux.CLI.Runtime do
   loaded because a transcript names them.
   """
 
+  alias Lemieux.Agent.Team
   alias Lemieux.CLI.AgentMemory
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Limits
@@ -171,7 +174,7 @@ defmodule Lemieux.CLI.Runtime do
   # includes checkpoints even without a workspace (lmx run --bare).
   # A transcript can restore tool names, so it must record them before
   # wrapping and reapply the wrappers once per resume.
-  @composition [:agent_memory, :workspace, :loaded, :checkpoints, :watches, :host]
+  @composition [:agent_memory, :teams, :workspace, :loaded, :checkpoints, :watches, :host]
 
   # Long enough for a command hook at its default 60s timeout plus whatever
   # an Elixir observer does with the transcript; a stop that outlives it
@@ -705,12 +708,17 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec resume_options(options :: Options.t(), id :: String.t()) :: Options.t()
   def resume_options(%Options{} = options, id) when is_binary(id) do
+    # Withholding Teams applies to the whole sitting. A positive request
+    # belongs to the initial conversation and cannot equip other history.
+    flags = Options.memory_flags()
+    retained = if options.given[:team] == false, do: [:team | flags], else: flags
+
     %{
       options
       | resume: id,
         system: nil,
         mcp_config: nil,
-        given: Keyword.take(options.given, Options.memory_flags())
+        given: Keyword.take(options.given, retained)
     }
   end
 
@@ -904,6 +912,13 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec stop_session(session :: pid()) :: :ok
   def stop_session(session) when is_pid(session) do
+    # A DOWN message alone cannot preserve a writer's manifest on a
+    # transcript that has already closed. The VM may also halt immediately.
+    Team.detach(session)
+    stop_process(session)
+  end
+
+  defp stop_process(session) do
     GenServer.stop(session, :normal, @stop_timeout)
   catch
     :exit, _reason -> :ok
@@ -917,9 +932,15 @@ defmodule Lemieux.CLI.Runtime do
   """
   @spec stop_sessions(supervisor :: atom()) :: :ok
   def stop_sessions(supervisor) when is_atom(supervisor) do
-    supervisor
-    |> Lemieux.sessions()
-    |> Enum.each(fn {_id, session} -> stop_session(session) end)
+    sessions = Lemieux.sessions(supervisor)
+
+    # Registry order may put a member ahead of its lead. Give the team
+    # ownership of every child's final receipt before stopping either.
+    for {id, session} <- sessions, {:ok, _} <- [Team.lookup(supervisor, id)] do
+      Team.detach(session)
+    end
+
+    Enum.each(sessions, fn {_id, session} -> stop_process(session) end)
   end
 
   defp maybe_put(opts, _key, nil), do: opts

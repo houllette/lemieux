@@ -347,6 +347,9 @@ defmodule Lemieux.CLI.Help do
                             (default false)
       watches               false, or {follow_up, sources}: observe existing
                             jobs; notification only unless authorized
+      teams                 true (default), false or settings for mode, writers,
+                            profiles, max_members, max_active, max_requests,
+                            timeout_ms and max_wakes
       disabled_extensions   shipped extensions to leave out: planning, verify,
                             continuation, budget, search, apply_patch,
                             checkpoints, environment_context, mcp_discovery,
@@ -874,7 +877,12 @@ defmodule Lemieux.CLI.Help do
                            tool, on a separate BEAM node. Explicit MCP tools
                            and delegation still compose. Off by default: it is
                            a wider bargain.
-          --no-delegate    Withhold the bounded read-only repository scout,
+          --team           Ask the lead to manage persistent specialist sessions.
+          --swarm          Enable peer claims alongside lead assignments.
+          --no-team        Withhold Teams, including isolated Git writers.
+                           Teams are available by default. Use /team to inspect
+                           or redirect work. Team members consume extra tokens.
+          --no-delegate    Withhold Teams and the read-only repository scout,
                            which is supplied by default (also
                            $LMX_DELEGATE=0, or "delegate": false). The scout
                            uses the selected model and may fan out to three

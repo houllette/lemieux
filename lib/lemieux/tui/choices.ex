@@ -7,6 +7,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Conversation
     alias Lemieux.ModelSpec
     alias Lemieux.Session
+    alias Lemieux.Session.ToolSet
+    alias Lemieux.Tool
     alias Lemieux.Tools
     alias Lemieux.TUI
     alias Lemieux.TUI.CatalogState
@@ -188,21 +190,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec toggle_elixir_mode(TUI.t()) :: TUI.t()
     def toggle_elixir_mode(state) do
-      # Read back before the swap, every time. The host built the delegate tool
-      # (`Lemieux.CLI.Runtime.configure_delegation/4`) and handed it to the
-      # session in `:tools`; the list this function passes must carry it on,
-      # and a swap that omitted it would leave the session unable to delegate
-      # for the rest of its life.
-      state = remember_delegation(state)
+      {previous, change, restore} = profile_change(state)
 
-      tools =
-        if state.elixir_mode?,
-          do: standard_tools(state),
-          else: [Tools.Eval, Tools.AskUser] ++ List.wrap(state.tool_choices.delegation)
-
-      case Session.set_tools(state.session, tools) do
+      case ToolSet.commit(state.session, previous, change) do
         {:ok, names} ->
-          elixir_mode(state, names)
+          tools =
+            if restore,
+              do: Map.put(state.tools, :profile_return, {state.session, restore}),
+              else: Map.delete(state.tools, :profile_return)
+
+          elixir_mode(%{state | tools: tools}, names)
+
+        {:error, :stale_catalog} ->
+          Transcript.say(state, :lmx, "Tools changed. Reopen the session before switching modes.")
 
         {:error, reason} ->
           Transcript.say(
@@ -213,18 +213,33 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp standard_tools(state),
-      do: state.tool_choices.standard ++ List.wrap(state.tool_choices.delegation)
+    # The temporary profile is scoped to the sitting. Hydrating another
+    # session clears this field. A changed live catalog fails the commit.
+    defp profile_change(%{
+           session: session,
+           elixir_mode?: true,
+           tools: %{profile_return: {session, {expected, restore}}}
+         }),
+         do: {expected, restore, nil}
 
-    defp remember_delegation(%TUI{session: nil} = state), do: state
+    defp profile_change(state) do
+      previous = ToolSet.read(state.session)
+      delegation = ~w(subagents delegate team team_write)
+      retained? = &(Tool.name(&1) in delegation)
+      grants = Enum.filter(previous.tools, retained?)
+      teams? = Enum.any?(grants, &(Tool.name(&1) in ~w(team team_write)))
 
-    defp remember_delegation(state) do
-      delegate =
-        state.session
-        |> Session.tools()
-        |> Enum.find(&(Lemieux.Tool.name(&1) in ["subagents", "delegate"]))
+      # A catalog prepared before a resume cannot supply a missing grant.
+      # Disabled file tools also constrain the team between profile changes.
+      base =
+        if state.elixir_mode?, do: state.tool_choices.standard, else: [Tools.Eval, Tools.AskUser]
 
-      put_in(state.tool_choices.delegation, delegate)
+      retain =
+        if teams?, do: delegation ++ ~w(read edit apply_patch write grep glob), else: delegation
+
+      change = %{tools: Enum.reject(base, retained?) ++ grants, retain: retain}
+      restore = if teams? and not state.elixir_mode?, do: ToolSet.profile_return(previous, change)
+      {previous, change, restore}
     end
   end
 end

@@ -941,6 +941,9 @@ shows `Enter steer · Tab queue`. Enter sends it into the current turn as a
 steer. The text stays visible under the transcript while it waits for the
 parent's next model request, including while tools and delegates are running.
 Use **Steer agent** in Tasks to send an instruction to an individual child.
+For a [team member](teams.md#inspect-or-direct-the-work), use **Message**
+or `/team message NAME TEXT`. A message goes to the member's inbox and
+can wake an idle member. It is separate from the lead's queued steer.
 Only one steer waits at a time (a second gets `one steer is already waiting ·
 /unsteer takes it back`); `/unsteer` or Alt-Z takes it back until the next
 model request is assembled. A turn that stops first marks the steer `turn stopped

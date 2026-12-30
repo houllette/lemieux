@@ -61,6 +61,21 @@ defmodule Lemieux.Extensions.CaptureObservationTest do
     %{cwd: cwd, root: Path.join(dir, "capture"), context: context}
   end
 
+  test "missing or replaced inputs cannot be captured under an older prompt", ctx do
+    [older, latest] = entries([{:user, %{"text" => "old"}}, {:user, %{"text" => "new"}}])
+    context = Map.put(ctx.context, :prompt_entry, %{id: latest.id})
+    harness = harness(ctx, [older, latest])
+    rewritten = put_in(latest.payload["text"], "changed")
+
+    for replacements <- [[older], [older, rewritten]] do
+      change = fn request, _ctx -> {:ok, %{request | entries: replacements}} end
+      hooks = [prepare_next_turn: change] ++ harness.hooks
+      request = Request.new("scripted:offline", entries: [older, latest])
+      assert {:ok, %{entries: ^replacements}} = Hooks.prepare_next_turn(hooks, request, context)
+      refute File.exists?(ctx.root)
+    end
+  end
+
   test "corrections remain review drafts with no mechanically promotable task", ctx do
     entries =
       entries([

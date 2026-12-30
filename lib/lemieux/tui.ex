@@ -454,7 +454,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
               statuses: [Session.tool_status()],
               command_policy: Conversation.command_policy(),
               elixir: :allow | {:deny, Lemieux.Tool.Profile.denial()},
-              delegation: Lemieux.Tool.t() | nil,
               permissions: term() | nil,
               checkpoints: Path.t() | nil
             },
@@ -560,7 +559,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 statuses: [],
                 command_policy: nil,
                 elixir: :allow,
-                delegation: nil,
                 # The host's `Lemieux.Extensions.Permissions` handle and
                 # checkpoint directory, or nil when the feature is off.
                 permissions: nil,
@@ -896,6 +894,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :copy_result,
       :doctor_result,
       :extension_result,
+      :team_result,
       :undo_result,
       :rewind_result,
       :mcp_prompts_result,

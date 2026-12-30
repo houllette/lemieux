@@ -320,6 +320,14 @@ defmodule Lemieux.Session.Calls do
     {:reply, budget, state}
   end
 
+  def call(:share_job_budget, _from, %{job_budget: nil} = state) do
+    budget = Lemieux.JobBudget.mount(state.supervisor, Core.entries(state), [])
+    state = Accounting.checkpoint_job(%{state | job_budget: budget, job_budget_owned?: true})
+    {:reply, budget, state}
+  end
+
+  def call(:share_job_budget, _from, state), do: {:reply, state.job_budget, state}
+
   def call(:checkpoint_job_budget, _from, %{job_budget_owned?: false} = state),
     do: {:reply, :ok, state}
 
@@ -481,21 +489,17 @@ defmodule Lemieux.Session.Calls do
     {:reply, :ok, state}
   end
 
-  def call({:unregister_work_owner, id, owner}, _from, state)
+  def call({:unregister_work_owner, id, owner, follow_ups}, _from, state)
       when not is_map_key(state.subagent_groups, id) or
              :erlang.map_get(id, state.subagent_groups) == owner do
     {removed, kept} = Enum.split_with(state.work_owner_monitors, fn {_ref, key} -> key == id end)
     Enum.each(removed, fn {ref, _id} -> Process.demonitor(ref, [:flush]) end)
 
-    {:reply, :ok,
-     %{
-       state
-       | subagent_groups: Map.delete(state.subagent_groups, id),
-         work_owner_monitors: Map.new(kept)
-     }}
+    state = %{state | work_owner_monitors: Map.new(kept)}
+    {:reply, :ok, Recovery.release_work_owner(state, id, owner, follow_ups)}
   end
 
-  def call({:unregister_work_owner, _id, _owner}, _from, state),
+  def call({:unregister_work_owner, _id, _owner, _follow_ups}, _from, state),
     do: {:reply, {:error, :owner_changed}, state}
 
   def call({:inspect_mcp, name}, _from, state),

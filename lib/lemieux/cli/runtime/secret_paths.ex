@@ -70,7 +70,7 @@ defmodule Lemieux.CLI.Runtime.SecretPaths do
   # captures and lessons. Omitting them here both exposed those directories
   # and changed the environment used to scope recall on the next launch.
   @state_entries @lmx_only_entries ++
-                   ~w(state.json checkpoints plugins logs crash capture capture-locks learning watches feedback)
+                   ~w(state.json checkpoints plugins logs crash capture capture-locks learning watches teams feedback)
 
   # lmx's own files in those two, for a state directory that is the work or
   # the home directory, whose `logs/` may well be somebody else's: the log

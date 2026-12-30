@@ -3,6 +3,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Starts, hydrates, switches and stops the session a `Lemieux.TUI` shows."
 
     alias Lemieux.CLI.Browser.Controls, as: BrowserControls
+    alias Lemieux.CLI.Runtime
     alias Lemieux.Conversation
     alias Lemieux.ID.Shorthand
     alias Lemieux.ModelSpec
@@ -562,7 +563,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       if is_pid(previous) and previous != details.session do
         # Stopping a session runs its session_end hooks off the render loop.
-        start_work(state, fn -> stop_session(previous) end)
+        start_work(state, fn -> Runtime.stop_session(previous) end)
       end
 
       switched =
@@ -648,14 +649,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def start_work(_state, work) do
       {:ok, _task} = Task.start_link(work)
       :ok
-    end
-
-    # A session can die before we stop it. Letting that exit escape used
-    # to log a task failure on every test run that switched sessions.
-    defp stop_session(session) do
-      GenServer.stop(session, :normal)
-    catch
-      :exit, _gone -> :ok
     end
 
     @doc false

@@ -82,8 +82,9 @@ require the current owning session and the host's current authorization.
 The default scout has sandboxed read-only `bash` for inline analysis scripts,
 including `background: true`. A writer factory can explicitly supply the same
 tool without granting unrestricted commands. See [delegates](subagents.md#background-analysis)
-and [writers](writers.md#results-and-review). These capabilities use the native
-runtime; writers still require their existing host opt-in and isolation policy.
+and [batch writers](writers.md#results-and-review). Hosts opt in to the
+batch writer API and set the isolation policy. [Team writers](teams.md)
+are available in ordinary `lmx` Git sessions and have no shell.
 Bounded [A2A peer tasks](a2a.md) and [durable jobs](jobs.md) use the same
 completion lifecycle for background work started by their host-selected tools.
 Remote data-export policies keep their existing command restrictions.

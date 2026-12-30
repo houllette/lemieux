@@ -63,8 +63,10 @@ research acceptance items below retain their own completion criteria.
 - **Provider coverage.** Record which provider and model paths have been run
   end to end for each release (V5 below), and add recipes for more ReqLLM
   providers.
-- **Delegation.** Measure whether read-only investigators make the parent
-  agent faster or more accurate before widening what they may do (V3).
+- **Delegation.** Measure read-only scouts and [Lemieux Teams](teams.md)
+  separately against a single agent (V3). For Teams, compare accepted
+  changes, missed dependencies, repair work and total usage with and
+  without peer messages.
 - **Research tools.** Evaluate web research quality on tasks it has not
   seen (V6).
 
@@ -169,9 +171,9 @@ These proposals wait on evidence and have no scheduled implementation:
 
 - Broader prompt optimization, asset consolidation and additional discovery
   settings depend on the [learning evidence](#learning-decision).
-- Specialist scouts, clean-context verifiers and broader delegation topologies
-  wait on V3. Local coordination and mutation reservations belong to an
-  explicitly selected host; the library starts no coordination daemon.
+- Expansion beyond single-node Teams, specialist scouts and broader
+  verifier roles depends on V3. The host supplies grants and resources.
+  Mounting the library starts no coordination daemon.
 - Structured compaction sections remain opt-in until a paired workload
   demonstrates better obligation retention without unacceptable overhead.
 - Remote receipt reconciliation, hermetic builds and automatic activation require

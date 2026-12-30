@@ -303,7 +303,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       do: [{text, %Style{fg: theme.voices.activity, modifiers: [:bold]}}]
 
     defp styled({:tool_heading, _id, kind, verb, subject}, theme)
-         when kind in [:todo, :subagents] do
+         when kind in [:todo, :subagents, :team] do
       colour = if kind == :todo, do: theme.voices.activity, else: theme.children.name
       [{verb, %Style{fg: colour, modifiers: [:bold]}}] ++ subject_span(subject, theme)
     end

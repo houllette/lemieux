@@ -23,7 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "Builds the composer border badge advertising active tasks and the panel shortcut."
     @spec title(state :: TUI.t(), width :: non_neg_integer()) :: [Block.Title.t()]
     def title(state, width) when width >= 20 do
-      running = Enum.count(TaskPanel.cache(state).rows, &TaskPanel.active?/1)
+      running = Enum.count(TaskPanel.cache(state).rows, &TaskPanel.working?/1)
       count = if running > 0, do: " #{running}", else: ""
       shortcut = shortcut(state, width)
 
@@ -334,7 +334,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             style: %Style{fg: TaskText.colour(row, theme)}
           },
           %Span{
-            content: " · #{Map.get(row, :elapsed, "")} · ",
+            content: if(row[:elapsed] in [nil, ""], do: " · ", else: " · #{row.elapsed} · "),
             style: %Style{fg: theme.text.muted}
           },
           %Span{
@@ -360,6 +360,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp focus_style(true, theme), do: %Style{fg: theme.voices.you, modifiers: [:bold]}
     defp focus_style(false, theme), do: %Style{fg: theme.text.muted}
+
+    defp output_title(%{modal: %{content: :instructions}} = state, %{agent_type: :team}) do
+      " Assignment · scope & session · #{if(state.modal.focus == :logs, do: "focused", else: "Tab to focus")} "
+    end
 
     defp output_title(state, detail) do
       title =
@@ -417,6 +421,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       unavailable =
         case TaskPanel.selected(state) do
           %{kind: :external} -> "Stop unavailable: observation only · "
+          %{agent_type: :team, active?: true} -> ""
           %{running?: false} -> "Stop unavailable: task finished · "
           _row -> ""
         end
@@ -485,6 +490,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # First in the footer so narrow/short trays cannot clip the human stop
     # control behind navigation and observation controls.
+    defp stop_button(%{agent_type: :team, active?: true}), do: [{:cancel, "[c Stop member]"}]
+
     defp stop_button(%{running?: true, kind: kind})
          when kind in [:command, :agent, :verification],
          do: [{:cancel, "[c Stop task]"}]
@@ -502,6 +509,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp inspector_button(_row, _content), do: []
 
     defp row_controls(nil, _monitoring?), do: []
+
+    defp row_controls(%{agent_type: :team, steerable?: true}, _), do: [{:steer, "[t Message]"}]
 
     defp row_controls(%{kind: :agent} = row, _monitoring?),
       do: maybe([], row[:steerable?], {:steer, "[t Steer agent]"})
@@ -582,6 +591,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def unsupported_notice(:cancel, %{kind: :external}),
       do: "Stop unavailable: this source only supports observation."
 
+    def unsupported_notice(:cancel, %{agent_type: :team, active?: true}), do: nil
+
     def unsupported_notice(:cancel, %{running?: false}),
       do: "Stop unavailable: this task has already finished."
 
@@ -597,6 +608,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec cancel_prompt(row :: map()) :: String.t()
     def cancel_prompt(%{agent_type: :writer} = row),
       do: "Stop task #{row.name}? This cancels all writers in this batch."
+
+    def cancel_prompt(%{agent_type: :team} = row),
+      do: "Stop member #{row.name} and cancel its assignments? Other members can continue."
 
     def cancel_prompt(%{kind: :verification}),
       do: "Stop task Post-answer verification? The answer is kept and no repair request starts."
@@ -618,6 +632,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: "External jobs expose observation controls only."
 
     def describe(:session_disconnected), do: "This session is disconnected."
+    def describe(:invalid_message), do: "Team messages must be 1–4096 UTF-8 bytes."
+
+    def describe(reason) when reason in [:unknown_member, :stale_member],
+      do: "This member is no longer available."
+
     def describe(:already_finished), do: "This task has already finished; its output is kept."
     def describe(:not_running), do: "This task is no longer running; its output is kept."
     def describe(:native_tasks_unavailable), do: "This host does not expose native tasks."

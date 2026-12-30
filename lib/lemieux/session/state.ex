@@ -293,6 +293,7 @@ defmodule Lemieux.Session.State do
     approval: nil,
     reversed_steers: [],
     reversed_follow_ups: [],
+    defer_follow_ups?: false,
     subagent_groups: %{},
     subagent_access: %{},
     delegated?: false,

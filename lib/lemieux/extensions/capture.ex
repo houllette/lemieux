@@ -137,7 +137,7 @@ defmodule Lemieux.Extensions.Capture do
 
   defp observe_checkpoint(request, context, state) do
     if enabled?(context) do
-      case Enum.find(Enum.reverse(request.entries), &user?/1) do
+      case prompt(request.entries, context) do
         nil ->
           :ok
 
@@ -359,6 +359,23 @@ defmodule Lemieux.Extensions.Capture do
         "complete" => false,
         "skipped" => [%{"path" => ".", "reason" => reason}]
       })
+
+  # A projected plan or team inbox uses the user role but has no committed
+  # prompt id. Capture and learning must bind to the same recorded input.
+  # Withhold both when an earlier hook removed or rewrote that input.
+  @doc false
+  @spec prompt(entries :: [Entry.t()], context :: map()) :: Entry.t() | nil
+  def prompt(entries, %{prompt_entry: %{id: id}} = context) do
+    with [latest | _] = recorded <- Enum.drop_while(Enum.reverse(entries), &(&1.id != id)),
+         true <- context.original_entry?.(latest) do
+      Enum.find(recorded, &user?/1)
+    else
+      _ -> nil
+    end
+  end
+
+  def prompt(_entries, %{prompt_entry: nil}), do: nil
+  def prompt(entries, _context), do: Enum.find(Enum.reverse(entries), &user?/1)
 
   defp user?(entry), do: entry.type == :user and not Transcript.stop_hook?(entry)
 
