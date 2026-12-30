@@ -605,11 +605,11 @@ defmodule Lemieux.TUI.ViewTest do
 
       rendered = screen(state)
 
-      assert rendered =~ "── 12s · 2 reqs · 1.5k tokens this turn"
-      assert unwrapped(state) =~ "1.2k in cache read >=100, write"
-      assert unwrapped(state) =~ ">=20 · 220 out"
-      assert unwrapped(state) =~ "2 tool calls"
-      assert rendered =~ "cost: $0.02"
+      assert rendered =~ "── 12s · 2 reqs · 1.5k tok · 2 tools · $0.02 ──"
+      assert {:summary, [detail | _]} = hd(state.lines)
+      assert detail =~ "1.2k in · cache read >=100, write >=20 · 220 out"
+      assert detail =~ "2 tool calls"
+      assert detail =~ "cost: $0.02"
       refute state.conversation.busy?
       assert is_nil(state.turn.started_at)
     end
@@ -666,7 +666,7 @@ defmodule Lemieux.TUI.ViewTest do
         )
         |> info({:finished, :stop})
 
-      assert {:summary, summary} = Elixir.List.first(state.lines)
+      assert {:summary, [summary | _]} = Elixir.List.first(state.lines)
       assert summary =~ "1 req · 1.3k tokens this turn"
       assert summary =~ "1 tool call"
       refute summary =~ "$0.0200"
@@ -740,7 +740,7 @@ defmodule Lemieux.TUI.ViewTest do
         tui(conversation: busy, started_at: 0, clock: fn -> 500 end)
         |> info({:finished, :stop})
 
-      assert {:summary, summary} = Elixir.List.first(state.lines)
+      assert {:summary, [summary | _]} = Elixir.List.first(state.lines)
 
       assert summary == "0s · 0 reqs · tokens unmeasured · 0 tool calls · cost: $0.00"
     end

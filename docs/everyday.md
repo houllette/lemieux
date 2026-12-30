@@ -86,9 +86,11 @@ For reference manuals, see [searching documents](mcp.md#search-a-handbook-with-a
 Edits, writes and patches are drawn as numbered unified diffs. Tool output is
 shortened in the transcript; **Ctrl-O** pages through the full output of
 recent calls. `/diff` shows the working tree's `git diff`, and `/context`
-draws what is filling the context window. Each turn ends with a summary line:
-how long it took, its requests, tokens and tool calls, and measured output
-tokens per second when available. The turn average divides measured output
+draws what is filling the context window. Each turn ends with a single line
+showing elapsed time, requests, tokens, tool calls, measured output speed and
+session cost as space allows. Widen the pane for the input, cache and output
+breakdown. A subtotal marked `known` excludes unpriced requests.
+The turn average divides measured output
 tokens by their combined request durations; it resets each turn. Costs show
 the session total rounded up to cents, with `~` marking estimates and
 `unknown` marking unavailable prices. A turn cut short by the model's output

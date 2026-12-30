@@ -176,6 +176,47 @@ defmodule Lemieux.TUI.ToolPresentationTest do
     assert text =~ "Read file2.ex\n\nDone."
   end
 
+  test "one transient blank row separates the last operation from live activity" do
+    busy = %{Lemieux.Conversation.new() | busy?: true}
+    state = tui(conversation: busy, started_at: 0, clock: fn -> 60_000 end)
+    bash = %{id: "shell", name: "bash", arguments: %{"command" => "mix test"}}
+    grep = %{id: "search", name: "grep", arguments: %{"pattern" => "mix"}}
+    read = %{id: "a", name: "read", arguments: %{"path" => "a.ex"}}
+    running = info(state, {:tool_call, bash})
+    streaming = info(running, {:tool_delta, %{name: "bash", call_id: "shell", text: "working"}})
+    padded = info(streaming, {:tool_delta, %{name: "bash", call_id: "shell", text: "\n  \n\n"}})
+
+    complete = fn state, call ->
+      entry =
+        Entry.new(:tool_result, %{"name" => call.name, "call_id" => call.id, "output" => "ok"})
+
+      info(state, {:entry, entry})
+    end
+
+    explored = state |> info({:tool_call, read}) |> complete.(read)
+
+    for active <- [
+          running,
+          streaming,
+          padded,
+          complete.(streaming, bash),
+          state |> info({:tool_call, grep}) |> complete.(grep),
+          explored,
+          info(explored, {:tool_call, %{read | id: "b", arguments: %{"path" => "b.ex"}}}),
+          %{running | lines: [{:space, ""} | running.lines]}
+        ] do
+      assert screen(active) =~ ~r/\S\n\n\S Processing \(1m\)/u
+      refute screen(info(active, {:finished, :stop})) =~ "Processing (1m)"
+    end
+
+    output = "first\n\nlast\n"
+    rows = ToolText.output_rows("shell", output)
+    assert Enum.map(rows, &elem(&1, 4)) == ["first", "", "last"]
+
+    assert ToolText.output_rows("shell", "last\n  \n\n") ==
+             [{:tool_output, "shell", :first, :ok, "last"}]
+  end
+
   test "replaying reused call IDs keeps every completed plan revision in its own place" do
     entries =
       Enum.flat_map(1..3, fn rev ->

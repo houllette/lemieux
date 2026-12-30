@@ -461,6 +461,49 @@ session's totals.
 
 ## The terminal
 
+### A new session takes a long time to open
+
+On a bare macOS or Linux launch, `Starting lmx...` covers the installation
+lock, release boot and terminal setup. A wait there can happen before lmx
+has read the model settings. Once **Preparing session** appears, the boot
+log identifies the work still in progress. Type or paste to reveal the
+composer while loading. The recent-session picker refreshes separately.
+
+To measure an installed release from a source checkout, run
+
+```sh
+python3 scripts/measure_startup.py ~/.local/bin/lmx --runs 6
+```
+
+The probe uses a temporary home, a private terminal and a loopback model
+catalog. It starts new sessions, types one printable character and quits without
+submitting it. Each round compares Codex Pooler with provider-scoped
+`xhigh` and default effort, plus a direct model with no catalog lookup.
+The order reverses each round. The final three JSON lines give the median
+and 95th percentile in milliseconds for each profile.
+
+- `feedback` is the first status text. `alternate` is a terminal switch.
+  `loading` is the first frame containing **Preparing session**. Those
+  timestamps measure terminal output bytes. To measure what you see,
+  capture the terminal viewport separately, starting at Enter.
+- `lock_wait` to `lock_acquired` measures contention. `release_exec` starts
+  the release script. `vm_start_estimate` to `application` includes OTP
+  boot and module loading up to the first lmx application callback.
+- `nif_start` to `nif_ready` measures native library loading. `options_start`
+  to `options_ready` includes reading the configuration. `runtime_start`
+  to `runtime_ready` covers the host supervisor. `terminal_start` follows
+  the palette query. `keyboard` marks the keyboard protocol query.
+- `first_frame` is the renderer's completion event. `preparation` starts
+  session work and `metadata` records the loopback server receiving a model
+  query. `composer` records the first echo of the draft, which can precede
+  `idle` while the session is still starting.
+
+Try `--delay-ms 750` to delay the catalog, `--history 50` to seed unindexed
+transcripts or `--silent-terminal` to withhold terminal replies. Change
+one variable at a time. `--interactive` measures lazy OTP module loading
+for comparison. It changes how the release boots for that probe only.
+Older releases provide only the milestones observable from outside.
+
 ### Text is invisible or very faint
 
 `lmx` draws for a dark background unless it learns that yours is light. With

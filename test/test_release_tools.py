@@ -322,6 +322,55 @@ class ReleaseToolsTest(unittest.TestCase):
             env["LMX_INSTALL_HOME"] = str(home)
         return env
 
+    @unittest.skipIf(os.name == "nt", "Unix launch protocol")
+    def test_interactive_feedback_precedes_install_lock_and_only_bare_tuis_show_it(self):
+        import pty
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "installation"
+            home.mkdir()
+            self.launcher(root, "printf BOOTED")
+            env = dict(self.launch_env(root, home), TERM="xterm-256color", LMX_STARTUP_TRACE="1")
+            lock = home / ".update-lock"
+            lock.write_text(str(os.getpid()))
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            exe = str(root / "bin/lmx")
+            with subprocess.Popen([exe], env=env, stdin=slave, stdout=slave, stderr=subprocess.PIPE) as cmd:
+                try:
+                    self.assertTrue(select.select([master], [], [], 3)[0])
+                    first = os.read(master, 1024)
+                    self.assertIn(b"Starting lmx", first)
+                    self.assertNotIn(b"BOOTED", first)
+                finally:
+                    lock.unlink()
+                _, trace = cmd.communicate(timeout=6)
+                self.assertEqual(cmd.returncode, 0, trace)
+                self.assertTrue(select.select([master], [], [], 3)[0])
+                self.assertIn(b"BOOTED", os.read(master, 1024))
+                self.assertEqual(trace.splitlines(), [
+                    b"lmx-startup launcher", b"lmx-startup lock_wait",
+                    b"lmx-startup lock_acquired", b"lmx-startup lease_ready",
+                    b"lmx-startup release_exec",
+                ])
+
+            for args in [[], ["--version"], ["run", "fixture"]]:
+                result = subprocess.run([exe] + args, env=self.launch_env(root), capture_output=True, timeout=5)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"BOOTED", b""))
+
+            for args, term in [([], "dumb"), (["--version"], "xterm"), (["run", "fixture"], "xterm")]:
+                fd, out = pty.openpty()
+                self.addCleanup(os.close, fd)
+                self.addCleanup(os.close, out)
+                env = dict(self.launch_env(root), TERM=term)
+                result = subprocess.run([exe] + args, env=env, stdin=out, stdout=out,
+                                        stderr=subprocess.PIPE, timeout=5)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertTrue(select.select([fd], [], [], 3)[0])
+                self.assertEqual(os.read(fd, 1024), b"BOOTED")
+
     def test_launcher_registers_before_boot_and_preserves_argument_bytes(self):
         if os.name == "nt":
             self.skipTest("Unix launch protocol")
@@ -390,6 +439,25 @@ class ReleaseToolsTest(unittest.TestCase):
                 self.assertIn("this installation belongs to another user", foreign.stderr)
             finally:
                 home.chmod(0o700)
+
+    def test_unpacked_launcher_reloads_configuration_without_an_install_pointer(self):
+        if os.name == "nt":
+            self.skipTest("Unix launch protocol")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.launcher(root, """
+if [ -s "$LMX_RESTART_FILE" ]; then
+    test ! -s "$LMX_ARGV_FILE"
+    cat "$LMX_RESTART_FILE"
+    exit 0
+fi
+printf '["--resume","original"]' > "$LMX_RESTART_FILE"
+exit 75
+""")
+            result = subprocess.run([str(root / "bin/lmx"), "--prompt", "once"],
+                                    env=self.launch_env(root), capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b'["--resume","original"]')
 
     def test_launcher_restarts_current_release_only_with_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -45,6 +45,10 @@ notice box. Esc dismisses the whole box; expiry during preparation stays dismiss
 After an edit in a workspace without a verification command, the transcript
 shows the reason once while that condition persists. `/verify status` shows
 the reason again on request. A check that runs has its own result.
+Unchanged snapshots and rejected calls finish quietly. If a command ran
+and its effects are unknown, the notice names the tool and why the
+workspace could not be compared, for example outside a Git work tree.
+This means the check did not run.
 
 ### Tab names in Rex
 
@@ -267,10 +271,17 @@ entries it missed.
 
 ## Interaction model
 
+On macOS and Linux, a bare installed `lmx` shows `Starting lmx...` while
+the launcher waits for the installation lock, boots the runtime and
+negotiates terminal support. The line disappears when drawing begins.
+It stays out of redirected output and other commands.
+
 The screen opens with a Habs-coloured marquee (GO HABS GO) and a boot log.
-Supervised tasks discover the workspace and provider and load the bundled model
+Once the first frame has been drawn, supervised tasks discover the
+workspace and provider and load the bundled model
 catalog. The first catalog lookup can take time even with a local model and
-an explicit context window. Look for **Load model catalog** in the log.
+an explicit context window. **Load model catalog** reads the provider
+index. **Build model picker** finds compatible models for this session.
 The `/provider`, `/model` and `/effort` pickers reuse this catalog. After you
 change models the session looks up the new context window in the background.
 You can keep choosing or submit a prompt. The first request waits up to five
@@ -287,8 +298,9 @@ error instead. The hidden `/habs` plays it again. The screen never
 waits on MCP servers: they connect in the background, and the session's
 `{:mcp_server, …}` and `{:ready, …}` events drive a `connecting NAME…` status
 and one line in the notice box when they settle (a failed server, or one that
-needs sign-in, gets its own). Keys and paste edit the input while it loads,
-and Enter queues the draft until the session is ready.
+needs sign-in, gets its own). The first key or paste dismisses the marquee
+and reveals your draft while the boot log stays visible. Enter queues
+the draft until the session is ready.
 
 What the screen says about its own setup goes to a temporary notice box
 inside the scrolling transcript: the permission banner, a line saying that
@@ -453,7 +465,9 @@ the spend); `thinking (40s)` is one moment of one turn and belongs beside the
 tool calls it describes. When the turn ends it is replaced by the turn's
 summary rule. It is drawn under the scrollback window rather than appended to
 the transcript, so it never becomes scrollback and never moves the transcript
-under a reader, and it wraps to at most two rows.
+under a reader, and it wraps to at most two rows. When there is room for
+both, a blank row separates the last visible operation from the spinner,
+including while a tool is running or several calls share one heading.
 
 The label is one word per turn rather than `Processing` forever (`Working`,
 `Percolating`, `Untangling`, `Forechecking`), drawn from
@@ -922,6 +936,16 @@ Polish layouts) are inserted, while Ctrl-Alt with an ASCII letter or digit
 stays a shortcut. Ctrl-R searches the input history shared across sessions
 (`~/.lmx/history.jsonl`, private and bounded).
 
+Pastes longer than 1,000 characters appear as a single item such as
+`[2,400 Characters]`. Arrow keys move across it in one step and Backspace
+or Delete removes it. Paste the same text again within 750 ms, before
+moving or editing, to expand it in place. Enter sends the full text at
+that position. Cutting and yanking with Ctrl-X and Ctrl-Y or undoing
+with Ctrl-Z keeps the original text with the marker. Tab while busy stages
+the full text, and Ctrl-G opens the full draft for editing. Commands
+beginning with `!` or `/` expand for
+review before they can run or be queued.
+
 **Ctrl-G** hands the draft to `$VISUAL`, else `$EDITOR`, else `vi`; arguments
 work (`code --wait`). The screen gives the terminal back (it restores the
 terminal's modes and leaves the alternate screen), runs the editor on the
@@ -975,6 +999,12 @@ In the input box, click to place the caret or drag to select draft text.
 The editor highlights the same range that Shift+arrow selects, including
 across soft wraps. Typing replaces it. A drag stays with the pane where it
 started, so releasing a draft selection over the transcript copies nothing.
+
+Each submitted prompt appears in a **You** block. Click the block to copy
+the full message or drag to select part of it. The label and rules stay out
+of the clipboard. Paragraph breaks, indentation and literal Markdown survive
+wrapping, including when you reopen a session. On replay, shell output or
+undo notes attached to a prompt appear above its block and stay out of the copy.
 
 Clicking and releasing a code snippet copies its source, including an
 unfinished block. Frames and fence labels stay out of the clipboard; tabs,
@@ -1137,17 +1167,22 @@ function.
 
 ### Replacing the follow-up hint
 
+In lmx, [prompt suggestions](configuration.md#prompt-suggestions) can
+use a model after each turn. This is off by default. Tab accepts a hint
+into the draft. Enter sends the draft.
+
 The grey text in the empty input box after a turn (`run the tests · tab`) is
 the other thing the screen says on its own account, and it is replaced the
 same way: pass `followups: MyApp.Followup` to `Lemieux.TUI.start_link/1`, and
 implement `Lemieux.TUI.Followup`'s one callback, `suggest/1`. It is given the
 turn's signals (how many files changed, commands ran, calls failed, files were
 read, and which kind came last) and returns a string to offer or `nil` to
-offer nothing; Tab puts the string in the box. The signals stay counters, so
-no path or command reaches the box by accident. `Lemieux.TUI.Followup` says
-why the guess is local rather than a model's, and the shipped rules are the
-default when nothing is passed; a turn that only read files is offered no
-"make the change" hint.
+offer nothing. The signals stay counters, so no path or command reaches
+the box by accident. The shipped rules are the default. A turn that only
+read files gets no "make the change" hint. For asynchronous suggestions a
+host can instead pass `suggest_prompt: fun`. The function gets the session
+pid, model and final answer id, and returns a string or `nil`. The screen
+discards a late result once the user edits the draft or changes sessions.
 
 ### Replacing a tool receipt
 
@@ -1203,9 +1238,25 @@ Output is still cut to its head and tail in the transcript, and Ctrl-O opens
 
 The model's plan (the `todo` tool's `lemieux.plan` entries) is drawn by
 `Lemieux.TUI.PlanPanel` above the input while a task is open, centred on the
-step in progress, live and when a session is loaded. Messages from the check
-after edits (`[lmx verify]`, from `Lemieux.Extensions.Verify`) are drawn as
-their own row type, marked `✓`, rather than as something the person typed.
+step in progress, live and when a session is loaded.
+
+While a check after edits runs, **Answer pending** marks the first answer.
+The result replaces that line. If the check leads to more work, **Findings**
+marks an investigation and **Revised answer** marks a subsequent change.
+The original failure or timeout stays visible even if the model concludes
+it predates the edit. **Task update** names a late result. Only an authorized
+continuation gets a separate **Follow-up** heading. A denied follow-up
+shows the reason. If an idle session has a check start but no final result
+on disk, reopening it marks that check **Verification incomplete**.
+You can paste a log beginning with `[lmx verify]` and it stays a **You**
+message when you reopen the session.
+
+During a follow-up the tools stream as usual. Once it settles, the heading
+counts routine calls and keeps the answer beside the findings. This also
+applies on resume. Failed calls and questions stay visible. F6 Tasks shows
+the retained check logs, Ctrl-O pages recent tool output, and `lmx log
+SESSION --jsonl` includes the full saved entries.
+
 Every other stop hook's message (`Lemieux.Extensions.Continuation` sending the
 model back to its plan or past a cut-off answer, or a command hook's feedback)
 is drawn marked `↻`, without its `[lmx …]` tag. A prompt that still ends at the

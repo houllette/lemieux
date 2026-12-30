@@ -24,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.PromptDispatch
@@ -54,22 +55,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # asking a session for its catalog, both of which can make HTTP calls.
       case Keyword.fetch(opts, :start_async) do
         {:ok, start} when is_function(start, 1) or is_function(start, 2) ->
-          app = self()
-          first = first_start(start)
-
-          task =
-            Task.Supervisor.async_nolink(Keyword.fetch!(opts, :task_supervisor), fn ->
-              start_async_session(first, app)
-            end)
-
+          # A supervised task can run before mount even returns. The local
+          # runtime commits its initial frame before serving the mailbox.
+          # Queue discovery behind it so provider I/O cannot win that race.
+          send(self(), :begin_startup)
           state = opts |> initial_state() |> start_startup()
-
-          {:ok,
-           put_in(state.resume, %{
-             state.resume
-             | initial_task: task,
-               startup_status: :loading
-           })}
+          {:ok, put_in(state.resume.startup_status, :loading)}
 
         :error ->
           case mount_started(opts) do
@@ -78,6 +69,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
           end
       end
     end
+
+    @doc false
+    @spec begin_startup(state :: TUI.t()) :: TUI.t()
+    def begin_startup(%{resume: %{startup_status: :loading, initial_task: nil} = resume} = state) do
+      app = self()
+      first = first_start(resume.start_async)
+
+      task =
+        Task.Supervisor.async_nolink(resume.task_supervisor, fn ->
+          start_async_session(first, app)
+        end)
+
+      put_in(state.resume.initial_task, task)
+    end
+
+    def begin_startup(state), do: state
 
     # `:infinity`, because nothing here waits on a network: a session answers
     # `snapshot/2` and `info/2` at once even while its MCP servers connect, and
@@ -95,6 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       with {:ok, session, ready_opts} <- start.(app) do
         send(app, {:startup_step, :screen, "Read session state", "busy"})
         snapshot = Session.snapshot(session, :infinity)
+        send(app, {:startup_step, :screen, "Build model picker", "busy"})
         # The first catalog can take over five seconds on Intel macOS.
         # A timeout here strands the new session before resume is reported.
         # Only the cancellable startup task gets the longer wait.
@@ -343,9 +351,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec starting_key(ExRatatui.Event.Key.t(), TUI.t()) :: reply() | {:stop, TUI.t()}
     def starting_key(event, state) do
       case Keys.action(state.status.keys, event) do
-        :interrupt -> Composer.interrupt(state)
-        :submit -> starting_submit(state, String.trim(Composer.typed_value(state)))
-        _other -> Composer.key(event, state)
+        :interrupt ->
+          Composer.interrupt(state)
+
+        :submit when state.resume.startup_status == :failed ->
+          Pastes.dispatch(state, fn source, state ->
+            starting_submit(state, String.trim(source))
+          end)
+
+        :submit ->
+          starting_submit(state, String.trim(Composer.typed_value(state)))
+
+        _other ->
+          Composer.key(event, state)
       end
     end
 
@@ -372,7 +390,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp starting_submit(state, _typed) do
       {:noreply, queued} = History.queue_draft(state)
-      {:noreply, Flash.show(queued, "queued · it is sent when the session is up")}
+
+      if queued.history.queued == state.history.queued,
+        do: {:noreply, queued},
+        else: {:noreply, Flash.show(queued, "queued · it is sent when the session is up")}
     end
 
     # Watching the session the screen shows, so a session that dies is a row
@@ -868,6 +889,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec cleared(TUI.t()) :: TUI.t()
     def cleared(state) do
+      state = put_in(state.session_view.suggestion, nil)
+
       %{
         state
         | lines: [],

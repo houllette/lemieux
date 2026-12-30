@@ -17,6 +17,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     Every notice goes to the notice box (`Lemieux.TUI.Notices`): an update is
     news about `lmx`, not part of the conversation.
 
+    A launcher with `restart` may also supply `config_status`. A pending file
+    change can use the same exact-session handoff offline. If installation
+    is already pending, a single explicit request covers both changes.
+    Only the session that requested the combined restart can receive it.
+
     A check may also answer `{:unverified, version, reason}`: a newer release
     exists but the host could not verify it (the installed `lmx` checks an
     Ed25519 signature over the release manifest). That is never staged, even
@@ -37,6 +42,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.TUI
     alias Lemieux.TUI.Notices
+    alias Lemieux.TUI.TaskPanel
 
     @type t :: %{
             host: map() | nil,
@@ -44,6 +50,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             task: Task.t() | nil,
             pending: term(),
             requested?: boolean(),
+            restart_session: pid() | nil,
             timer: {reference(), reference()} | nil,
             announced: {version :: String.t(), verdict :: :available | term()} | nil,
             installed: String.t() | nil,
@@ -59,6 +66,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         task: nil,
         pending: nil,
         requested?: false,
+        restart_session: nil,
         timer: nil,
         announced: nil,
         installed: nil,
@@ -114,7 +122,79 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec request(state :: TUI.t()) :: TUI.t()
-    def request(%{status: %{update: %{host: nil}}} = state),
+    def request(%{status: %{update: %{phase: :restart}}} = state), do: software(state)
+
+    def request(
+          %{status: %{update: %{host: %{restart: restart}} = update}, session: session} = state
+        )
+        when is_function(restart, 1) and is_pid(session) do
+      case config_status(state) do
+        :pending ->
+          with_idle_screen(state, &apply_pending/1)
+
+        :current
+        when update.phase == :check and is_binary(update.installed) and is_nil(update.pending) ->
+          with_idle_screen(state, &apply_pending/1)
+
+        :current ->
+          software(state)
+
+        {:error, reason} ->
+          restart_error(state, reason)
+      end
+    end
+
+    def request(state), do: software(state)
+
+    defp config_status(state) do
+      case state.status.update.host[:config_status] do
+        nil -> :current
+        check -> check.(state.session)
+      end
+    end
+
+    # A periodic check can wait on a network that is down. Only a release
+    # already offered or in progress belongs in the requested restart.
+    defp apply_pending(%{status: %{update: %{phase: :check} = update}} = state) do
+      Task.shutdown(update.task, :brutal_kill)
+
+      phase =
+        cond do
+          update.pending -> :available
+          update.installed -> :restart
+          true -> :idle
+        end
+
+      apply_pending(
+        put_in(state.status.update, %{update | phase: phase, task: nil, requested?: false})
+      )
+    end
+
+    defp apply_pending(
+           %{status: %{update: %{phase: :available, host: %{manual_install?: true}}}} = state
+         ),
+         do: prepare_restart(state)
+
+    defp apply_pending(%{status: %{update: %{phase: phase}}} = state)
+         when phase in [:available, :stage, :staged] do
+      state = put_in(state.status.update.restart_session, state.session)
+
+      state =
+        Notices.say(
+          state,
+          :info,
+          "After installation, lmx will restart and resume this session with the new config."
+        )
+
+      if phase == :available, do: software(state), else: state
+    end
+
+    defp apply_pending(%{status: %{update: %{phase: phase}}} = state)
+         when phase in [:idle, :restart], do: prepare_restart(state)
+
+    defp apply_pending(state), do: software(state)
+
+    defp software(%{status: %{update: %{host: nil}}} = state),
       do:
         Notices.say(
           state,
@@ -122,7 +202,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           "This host does not provide update installation callbacks."
         )
 
-    def request(%{status: %{update: %{host: %{install?: false}}}} = state),
+    defp software(%{status: %{update: %{host: %{install?: false}}}} = state),
       do:
         Notices.say(
           state,
@@ -130,30 +210,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
           "This host supports update checks only. Update through its installation manager."
         )
 
-    def request(%{status: %{update: %{phase: :restart, host: %{restart: restart}}}} = state)
-        when is_function(restart, 1), do: restart(state)
+    defp software(%{status: %{update: %{phase: :restart, host: %{restart: restart}}}} = state)
+         when is_function(restart, 1), do: restart(state)
 
-    def request(%{status: %{update: %{phase: :restart}}} = state),
+    defp software(%{status: %{update: %{phase: :restart}}} = state),
       do:
         state
         |> restart_notice()
         |> put_in([Access.key!(:status), :update, :requested?], true)
         |> request_check()
 
-    def request(%{status: %{update: %{phase: phase}}} = state)
-        when phase not in [:idle, :available, :staged],
-        do: Notices.say(state, :info, "An update is already in progress.")
+    defp software(%{status: %{update: %{phase: phase}}} = state)
+         when phase not in [:idle, :available, :staged],
+         do: Notices.say(state, :info, "An update is already in progress.")
 
-    def request(%{status: %{update: %{host: %{request: _request}}}} = state),
+    defp software(%{status: %{update: %{host: %{request: _request}}}} = state),
       do: state |> put_in([Access.key!(:status), :update, :requested?], true) |> request_check()
 
-    def request(%{status: %{update: %{phase: :available, pending: info}}} = state),
+    defp software(%{status: %{update: %{phase: :available, pending: info}}} = state),
       do:
         state
         |> put_in([Access.key!(:status), :update, :requested?], true)
         |> task(:stage, fn -> state.status.update.host.stage.(info) end)
 
-    def request(state) do
+    defp software(state) do
       state = put_in(state.status.update.requested?, true)
       if state.status.update.phase == :staged, do: tick(state), else: check(state)
     end
@@ -183,26 +263,70 @@ if Code.ensure_loaded?(ExRatatui.App) do
       is_function(update.host[:restart], 1) and Map.get(update.host, :auto?, true) and
         not update.interacted? and state.history.entries == [] and
         Enum.all?(state.lines, &match?({:notice_box, _, _}, &1)) and
-        restart_idle?(state) and ExRatatui.textarea_get_value(state.input) == ""
+        restart_idle?(state) and not draft?(state)
     end
 
     defp restart_idle?(state),
-      do: idle?(state) and is_binary(state.id) and is_pid(state.session)
+      do:
+        idle?(state) and is_binary(state.id) and is_pid(state.session) and
+          is_nil(state.resume.down) and is_nil(state.history.revising) and
+          is_nil(state.tools.pending_steer) and
+          not Enum.any?(TaskPanel.cache(state).rows, &TaskPanel.active?/1)
 
     defp restart(state) do
+      with_idle_screen(state, fn state ->
+        case config_status(state) do
+          {:error, reason} ->
+            restart_error(state, reason)
+
+          :current
+          when is_nil(state.status.update.installed) and state.status.update.phase != :restart ->
+            state
+
+          _ready ->
+            prepare_restart(state)
+        end
+      end)
+    end
+
+    defp restart_error(state, :busy),
+      do: Notices.say(state, :warning, "Wait for pending work before restarting with /update.")
+
+    defp restart_error(state, :unavailable),
+      do:
+        Notices.say(
+          state,
+          :warning,
+          "The session is unavailable. Reconnect before using /update."
+        )
+
+    defp restart_error(state, _reason),
+      do:
+        Notices.say(
+          state,
+          :error,
+          "Could not reload the config. Check the file and retry /update. Your session is still open."
+        )
+
+    defp draft?(state),
+      do: state.history.draft not in [nil, ""] or ExRatatui.textarea_get_value(state.input) != ""
+
+    defp with_idle_screen(state, next) do
       cond do
         not restart_idle?(state) ->
-          Notices.say(state, :warning, "Wait for pending work before restarting with /update.")
+          restart_error(state, :busy)
 
-        ExRatatui.textarea_get_value(state.input) != "" ->
+        draft?(state) ->
           Notices.say(state, :warning, "Save or clear your draft before restarting with /update.")
 
         true ->
-          restart_ready(
-            state,
-            state.status.update.host.restart.(%{id: state.id, cwd: state.references.cwd})
-          )
+          next.(state)
       end
+    end
+
+    defp prepare_restart(state) do
+      receipt = %{id: state.id, cwd: state.references.cwd}
+      restart_ready(state, state.status.update.host.restart.(receipt))
     end
 
     defp restart_ready(state, :ok) do
@@ -226,9 +350,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec result(state :: TUI.t(), result :: term()) :: TUI.t()
     def result(state, result) do
-      phase = state.status.update.phase
-      state = put_in(state.status.update.task, nil)
-      complete(state, phase, result)
+      update = state.status.update
+      state = complete(put_in(state.status.update.task, nil), update.phase, result)
+
+      # Download and activation can span edits, a new turn, or a switch to a
+      # different session. Recheck the file and the editor at the handoff.
+      if update.phase == :apply and result in [{:ok, :hot}, {:ok, :restart}] and
+           is_pid(update.restart_session) and state.session == update.restart_session and
+           state.status.update.phase != :restarting,
+         do: restart(state),
+         else: state
     end
 
     defp complete(state, :check, {:ok, %{"version" => version} = info}) when is_binary(version) do
@@ -451,7 +582,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         not state.conversation.busy? and not state.resume.busy? and
           state.resume.startup_status in [:idle, :ready] and state.history.queued == [] and
           state.turn.started_at == nil and state.modal == nil and state.overlay == nil and
-          tools_idle?(state.tools)
+          work_idle?(state) and tools_idle?(state.tools)
+
+    defp work_idle?(state),
+      do:
+        is_nil(state.turn.compacting) and is_nil(state.history[:dispatch]) and
+          is_nil(state.references.skill_load) and state.conversation.approvals == [] and
+          is_nil(state.conversation.asking)
 
     defp tools_idle?(tools),
       do:
@@ -501,6 +638,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         update
         | phase: if(update.installed, do: :restart, else: :idle),
           pending: nil,
+          restart_session: nil,
           requested?: false
       })
     end

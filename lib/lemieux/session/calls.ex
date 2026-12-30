@@ -44,6 +44,20 @@ defmodule Lemieux.Session.Calls do
   @doc "Dispatches a synchronous session request, allowing a deferred reply."
   @spec call(request :: term(), from :: GenServer.from(), state :: State.t()) ::
           {:reply, term(), State.t()} | {:noreply, State.t()}
+  # A speculative annotation cannot take priority over a prompt. Resolve
+  # its reservation in this same mailbox turn. Asking a host to cancel first
+  # would race the next dispatch and could cancel the wrong work.
+  def call(request, from, %{document_request: %{yield_to_input?: true}} = state)
+      when request in [:compact, :clear, :continue, :refresh, :retry] or
+             (is_tuple(request) and
+                elem(request, 0) in ~w(prompt follow_up aside deliver_notification set_model set_standard_model
+                  set_provider set_reasoning_effort set_priority set_fast_mode set_tools
+                  set_tool_access refresh_tools set_request_hooks replace_request_hooks
+                  set_mcp_enabled add_mcp_servers
+                  remove_mcp_server reconnect_mcp)a) do
+    call(request, from, DocumentRequest.cancel(state, :cancelled))
+  end
+
   def call(request, from, %{mcp_pending: pending} = state)
       when map_size(pending) > 0 and
              (request in [:mcp_status, :tool_status, :tool_catalog, :mcp_operation_complete] or

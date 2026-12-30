@@ -78,8 +78,11 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
 
   test "custom decoration opens in the first frame and disabling it keeps the boot log" do
     tasks = start_supervised!({Task.Supervisor, []})
+    owner = self()
 
     waiting = fn _app ->
+      send(owner, {:discovering, self()})
+
       receive do
         :finish -> {:error, "fixture"}
       end
@@ -114,8 +117,21 @@ defmodule Lemieux.TUI.ArtFeaturesTest do
     assert disabled.overlay == nil
     assert screen(disabled) =~ "Preparing session"
 
-    for task <- [state.resume.initial_task, disabled.resume.initial_task],
-        do: Task.shutdown(task, :brutal_kill)
+    # ExRatatui draws the frame returned from mount before it services
+    # the mailbox. Neither discovery nor a metadata lookup may start earlier.
+    assert state.resume.initial_task == nil
+    assert disabled.resume.initial_task == nil
+    refute_received {:discovering, _}
+
+    for initial <- [state, disabled] do
+      assert_receive :begin_startup
+      assert {:noreply, running, render?: false} = TUI.handle_info(:begin_startup, initial)
+      task = running.resume.initial_task
+      pid = task.pid
+      assert_receive {:discovering, ^pid}
+      assert {:noreply, ^running, render?: false} = TUI.handle_info(:begin_startup, running)
+      Task.shutdown(task, :brutal_kill)
+    end
   end
 
   test "a bounded appendable log keeps the pending handoff visible after many completed steps" do

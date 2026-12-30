@@ -38,6 +38,23 @@ defmodule Lemieux.Checkpoint.WindowTest do
     task
   end
 
+  test "effects preserve an unfinished or failed snapshot without exposing Git diagnostics",
+       %{store: store, ctx: ctx} do
+    assert :ok = Checkpoint.snapshot(store, ctx, :before)
+
+    assert {:ok, %{"c1" => %{"status" => "unknown", "cause" => "unfinished"}}} =
+             Checkpoint.effects(store, "s1", ["c1"])
+
+    [window] = windows(store, 1)
+    {:ok, record} = Store.json(window)
+    :ok = Store.put_json(window, Map.put(record, "after", %{"error" => "private detail"}))
+
+    assert {:ok, %{"c1" => %{"cause" => "after_failed"}} = effects} =
+             Checkpoint.effects(store, "s1", ["c1"])
+
+    refute inspect(effects) =~ "private detail"
+  end
+
   test "undo waits for a stopped command's recording, and does not skip it", %{
     store: store,
     work: work,

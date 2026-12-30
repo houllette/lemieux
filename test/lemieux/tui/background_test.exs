@@ -13,6 +13,17 @@ defmodule Lemieux.TUI.BackgroundTest do
 
   @term %{"TERM" => "xterm-256color"}
 
+  @tag :tmp_dir
+  test "the colour probe stops exactly at DA1 and leaves following keys alone", %{tmp_dir: dir} do
+    path = Path.join(dir, "reply")
+    File.write!(path, "c" <> @white <> "hello")
+
+    File.open!(path, [:read, :raw, :binary], fn device ->
+      assert Background.read_reply(device, 500) == "c" <> @white
+      assert :file.read(device, 5) == {:ok, "hello"}
+    end)
+  end
+
   defp detect(opts) do
     opts = Keyword.update(opts, :env, @term, &Map.merge(@term, &1))
 

@@ -7,6 +7,39 @@ Before 1.0, a minor release may change public APIs; each such change is listed
 with migration notes. [Support](docs/support.md) says what counts as public
 API.
 
+## Unreleased
+
+- Honor `session_summary` and `a2ui` in `disabled_extensions` so you can
+  skip automatic session gists or leave out the diagram preview tool.
+- Keep personal settings indented when lmx saves a change. Unknown fields
+  and nested values survive the private, atomic write. (#353)
+- Leave one blank row before live activity as commands start, finish
+  and group into an exploration. (#356)
+- Fit completed-turn summaries on one line. Wider screens show the full
+  breakdown, and partial costs always identify the known subtotal. (#360)
+- Show submitted prompts in wrapped **You** blocks on send and replay.
+  Copying preserves the text without the frame. (#361)
+- Collapse pastes longer than 1,000 characters in the composer. Paste the
+  same text again within 750 ms to edit it in place. (#365)
+- Skip verification quietly when a command never ran or the workspace
+  was unchanged. Missing observations identify the tool and cause.
+  Hosts can read the optional `unobserved` list on a verification result. (#357)
+- Mark answers pending during checks, distinguish findings from repairs
+  and label late task updates. Pasted verification logs stay visible as
+  user messages on replay. New verification records may include a
+  `review` outcome with the original check result. (#364)
+- Enable model-backed prompt suggestions with `"autocomplete": true`
+  or choose a separate suggestion model. Existing configurations keep
+  local hints and make no extra calls. Hosts can opt into `:if_current`
+  and `:yield_to_input` on `Session.generate_document/6` without changing
+  existing calls. (#363)
+- Use `/update` in the installed terminal app to restart and resume the
+  current session after a config change, a software update or both. (#366)
+- Show launch progress before the release boots on macOS and Linux,
+  finish the palette check as soon as the terminal replies and start
+  provider discovery after the first frame. Typing or pasting reveals
+  the draft while the session is still loading. (#367)
+
 ## 1.7.1 — 2026-12-29
 
 - Show the shell command or file path in ACP tool titles so editors

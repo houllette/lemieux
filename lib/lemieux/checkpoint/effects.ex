@@ -13,6 +13,8 @@ defmodule Lemieux.Checkpoint.Effects do
   Returns checkpoint effects keyed by call ID using each call's own before and after state.
   """
   @spec read(session :: Path.t(), call_ids :: [String.t()]) :: map()
+  def read(_session, []), do: %{}
+
   def read(session, call_ids) do
     wanted = MapSet.new(call_ids)
 
@@ -20,9 +22,22 @@ defmodule Lemieux.Checkpoint.Effects do
     |> Store.turns()
     |> Enum.flat_map(fn turn ->
       directory = Store.turn_dir(session, turn)
-      file_effects(directory, wanted) ++ command_effects(directory, session, wanted)
+
+      missing_windows(directory, wanted) ++
+        file_effects(directory, wanted) ++ command_effects(directory, session, wanted)
     end)
     |> Map.new(&{&1["call_id"], &1})
+  end
+
+  # An unrecorded note can also describe a background task or an MCP
+  # call. Only a failed before-snapshot carries a cause. Keep the subject,
+  # paths and raw Git diagnostics in the local undo store.
+  defp missing_windows(directory, wanted) do
+    for %{"call_id" => id, "cause" => cause} = note <-
+          Store.all_json(Path.join(directory, "unrecorded")),
+        is_binary(cause),
+        MapSet.member?(wanted, id),
+        do: unknown(note, cause)
   end
 
   defp file_effects(directory, wanted) do
@@ -63,7 +78,7 @@ defmodule Lemieux.Checkpoint.Effects do
          %{"before" => %{"tree" => before}, "after" => %{"tree" => later}} = window,
          session
        ) do
-    case Git.changed(window["root"], before, later, scratch: Store.scratch(session)) do
+    case compare(window["root"], before, later, session) do
       {:ok, changes} ->
         unsaved? = window["before"]["unsaved"] != window["after"]["unsaved"]
 
@@ -78,12 +93,22 @@ defmodule Lemieux.Checkpoint.Effects do
         }
 
       {:error, _reason} ->
-        unknown(window)
+        unknown(window, "comparison_failed")
     end
   end
 
-  defp command_effect(window, _session), do: unknown(window)
+  defp command_effect(%{"after" => _failed} = window, _session),
+    do: unknown(window, "after_failed")
 
-  defp unknown(window),
-    do: %{"call_id" => window["call_id"], "status" => "unknown", "paths" => []}
+  defp command_effect(window, _session), do: unknown(window, "unfinished")
+
+  # Equal tree IDs are conclusive even if the repository has since moved.
+  # Unsaved files are still compared separately above.
+  defp compare(_root, tree, tree, _session) when is_binary(tree), do: {:ok, []}
+
+  defp compare(root, before, later, session),
+    do: Git.changed(root, before, later, scratch: Store.scratch(session))
+
+  defp unknown(window, cause),
+    do: %{"call_id" => window["call_id"], "status" => "unknown", "paths" => [], "cause" => cause}
 end

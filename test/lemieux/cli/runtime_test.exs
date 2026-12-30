@@ -264,6 +264,38 @@ defmodule Lemieux.CLI.RuntimeTest do
     refute Enum.any?(prepared.harness.tools, &(Lemieux.Tool.name(&1) == "ask_user"))
   end
 
+  test "disabling session summaries prevents the two-turn request in an interactive session",
+       %{tmp_dir: dir} do
+    path = Paths.write_config(dir, %{"disabled_extensions" => ["session_summary"]})
+    assert {:ok, options} = Options.parse(["--config", path], command: :tui)
+    provider = Scripted.new(Enum.map(~w(first second unwanted), &Scripted.complete/1))
+
+    assert {:ok, session} =
+             Runtime.start_session(options,
+               provider: provider,
+               supervisor: SessionFixtures.new_runtime(),
+               store: JSONL.new(dir),
+               cwd: dir,
+               interactive?: true
+             )
+
+    assert :stop = SessionFixtures.prompt_and_wait(session, "one")
+    assert :stop = SessionFixtures.prompt_and_wait(session, "two")
+    assert length(Scripted.requests(provider)) == 2
+    assert {:ok, %{revision: 0}} = Session.document(session, "lmx.session_summary")
+  end
+
+  test "the documented a2ui opt-out omits diagram preview in the interactive catalog",
+       %{tmp_dir: dir} do
+    path = Paths.write_config(dir, %{"disabled_extensions" => ["a2ui"]})
+    assert {:ok, options} = Options.parse(["--config", path], command: :tui)
+
+    assert {:ok, tools} = Runtime.standard_tools(options, interactive?: true, a2ui: true)
+    names = Enum.map(tools, &Lemieux.Tool.name/1)
+    refute "diagram_preview" in names
+    assert "ask_user" in names
+  end
+
   # A tool an extension adds is part of what `/elixir` off goes back to.
   defmodule Ping do
     @behaviour Lemieux.Tool

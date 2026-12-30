@@ -384,7 +384,7 @@ defmodule Lemieux.Checkpoint do
       path
       |> Window.open(meta, opts)
       |> opened(path, watch, Keyword.put(opts, :supervisor, Map.get(context, :supervisor)))
-      |> noted(&note(session, turn, context, subject, &1))
+      |> noted(&note(session, turn, context, subject, &1, &2))
     end
   end
 
@@ -403,12 +403,20 @@ defmodule Lemieux.Checkpoint do
   # A command the turn could not bracket is recorded as unrecorded, so undo
   # can say so instead of answering as if the turn had not run it.
   defp noted(:skipped, note) do
-    _ = note.(not_a_repository())
+    _ = note.(not_a_repository(), "no_work_tree")
     :skipped
   end
 
   defp noted({:error, reason} = error, note) do
-    _ = note.(snapshot_failed(reason))
+    cause =
+      case reason do
+        :git_not_found -> "git_not_found"
+        :ignored_working_directory -> "ignored_directory"
+        :foreign_work_tree -> "foreign_work_tree"
+        _other -> "before_failed"
+      end
+
+    _ = note.(snapshot_failed(reason), cause)
     error
   end
 
@@ -473,13 +481,14 @@ defmodule Lemieux.Checkpoint do
     "`" <> shown <> if(more?, do: "…", else: "") <> "`"
   end
 
-  defp note(session, turn, context, subject, reason) do
+  defp note(session, turn, context, subject, reason, cause \\ nil) do
     record = %{
       "version" => 1,
       "call_id" => Map.get(context, :call_id),
       "cwd" => context.cwd,
       "subject" => subject,
       "reason" => reason,
+      "cause" => cause,
       "seq" => Store.seq(),
       "at" => now()
     }
@@ -551,7 +560,8 @@ defmodule Lemieux.Checkpoint do
 
   Each receipt says `changed`, `unchanged` or `unknown`, with bounded paths
   and, for commands, the before/after git trees. It compares per-call
-  checkpoints, never the user's dirty tree against HEAD. A missing receipt
+  checkpoints, never the user's dirty tree against HEAD. An unknown command
+  includes a short cause, separate from the private undo report. A missing receipt
   means the call was not observed. Snapshot exclusions and concurrent edits
   during a command retain the limits documented above; this is evidence of
   workspace changes, not a claim to observe external effects.

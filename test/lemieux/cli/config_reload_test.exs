@@ -48,6 +48,29 @@ defmodule Lemieux.CLI.ConfigReloadTest do
     File.rename!(temporary, path)
   end
 
+  test "/update rechecks the active file, including saves and reverts between polls", ctx do
+    GenServer.stop(ctx.watcher)
+    {:ok, config} = Config.load(ctx.path)
+    options = %Options{config: config}
+
+    {:ok, _} =
+      ConfigReload.start(ctx.session, self(), options, updates: %{restart: fn _ -> :ok end})
+
+    assert ConfigReload.restart_status(ctx.session) == :current
+    save(ctx.path, Map.put(ctx.settings, "notifications", false))
+    assert ConfigReload.restart_status(ctx.session) == :pending
+    assert_receive {:config_reload_notice, _, :warning, [notice]}
+    assert notice =~ "notifications"
+    assert notice =~ "/update"
+    assert notice =~ "resume"
+    save(ctx.path, ctx.settings)
+    assert ConfigReload.restart_status(ctx.session) == :current
+    File.write!(ctx.path, "{")
+    assert ConfigReload.restart_status(ctx.session) == {:error, :invalid_config}
+    save(ctx.path, put_in(ctx.settings, ["systemone_compaction", "max_evaluations"], 7))
+    assert ConfigReload.restart_status(ctx.session) == :current
+  end
+
   test "atomic saves apply live fields, warn about restart fields, and clear reverts", ctx do
     {:ok, _} = Session.put_document(ctx.session, "systemone_compaction", 0, %{"spent_usd" => 12})
     entries = Session.snapshot(ctx.session).entries

@@ -11,8 +11,12 @@ defmodule Lmx.Application do
 
   use Application
 
+  alias Lemieux.CLI.Startup.Display
+
   @impl Application
   def start(_type, _args) do
+    Display.mark(:application)
+
     Supervisor.start_link([{Task.Supervisor, name: Lmx.Tasks}],
       strategy: :one_for_one,
       name: Lmx.Supervisor

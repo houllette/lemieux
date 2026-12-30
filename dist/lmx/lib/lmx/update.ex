@@ -78,6 +78,7 @@ defmodule Lmx.Update do
 
       root ->
         %{
+          manual_install?: true,
           check: fn -> check() end,
           stage: fn _ -> {:error, :manual_install} end,
           apply: fn _, _ -> {:error, :manual_install} end,
@@ -340,9 +341,13 @@ defmodule Lmx.Update do
   defp predecessors?(values, version) when is_list(values) and length(values) <= 32 do
     Enum.all?(values, fn
       %{"version" => from, "build_id" => build} when is_binary(from) ->
-        with {:ok, %{pre: [], build: nil}} <- Version.parse(from),
-             do: digest?(build) and Version.compare(from, version) == :lt,
-             else: (_ -> false)
+        case Version.parse(from) do
+          {:ok, %{pre: [], build: nil}} ->
+            digest?(build) and Version.compare(from, version) == :lt
+
+          _ ->
+            false
+        end
 
       _ ->
         false
@@ -366,42 +371,44 @@ defmodule Lmx.Update do
     home = Keyword.fetch!(opts, :home)
 
     with {:ok, info} <- authenticated(offer, opts) do
-      locked(home, fn ->
-        directory =
-          Path.join([
-            home,
-            "versions",
-            info["version"] <> "-" <> String.slice(info["build_id"], 0, 12)
-          ])
+      locked(home, fn -> stage_verified(home, info, opts) end)
+    end
+  end
 
-        scratch = directory <> ".staging-" <> random()
-        File.mkdir_p!(Path.dirname(directory))
+  defp stage_verified(home, info, opts) do
+    directory =
+      Path.join([
+        home,
+        "versions",
+        info["version"] <> "-" <> String.slice(info["build_id"], 0, 12)
+      ])
 
-        with {:ok, %{type: :directory}} <- File.lstat(Path.dirname(directory)),
-             :ok <- File.mkdir(scratch) do
-          archive = Path.join(scratch, "download.tar.gz")
+    scratch = directory <> ".staging-" <> random()
+    File.mkdir_p!(Path.dirname(directory))
 
-          try do
-            with :ok <- download(info, archive, opts),
-                 true <- file_digest(archive) == info["sha256"],
-                 :ok <- Archive.validate(archive),
-                 :ok <-
-                   :erl_tar.extract(to_charlist(archive), [:compressed, cwd: to_charlist(scratch)]),
-                 {:ok, packaged} <- Release.read(scratch, info["version"]),
-                 true <- Map.drop(info, ["sha256"]) == packaged,
-                 :ok <- File.rm(archive),
-                 {:ok, payload} <- Payload.fingerprint(scratch),
-                 :ok <- publish_stage(scratch, directory, packaged, payload) do
-              {:ok, %{info: info, directory: directory, payload: payload}}
-            else
-              false -> {:error, :release_integrity}
-              error -> error
-            end
-          after
-            File.rm_rf(scratch)
-          end
+    with {:ok, %{type: :directory}} <- File.lstat(Path.dirname(directory)),
+         :ok <- File.mkdir(scratch) do
+      archive = Path.join(scratch, "download.tar.gz")
+
+      try do
+        with :ok <- download(info, archive, opts),
+             true <- file_digest(archive) == info["sha256"],
+             :ok <- Archive.validate(archive),
+             :ok <-
+               :erl_tar.extract(to_charlist(archive), [:compressed, cwd: to_charlist(scratch)]),
+             {:ok, packaged} <- Release.read(scratch, info["version"]),
+             true <- Map.drop(info, ["sha256"]) == packaged,
+             :ok <- File.rm(archive),
+             {:ok, payload} <- Payload.fingerprint(scratch),
+             :ok <- publish_stage(scratch, directory, packaged, payload) do
+          {:ok, %{info: info, directory: directory, payload: payload}}
+        else
+          false -> {:error, :release_integrity}
+          error -> error
         end
-      end)
+      after
+        File.rm_rf(scratch)
+      end
     end
   end
 
@@ -530,26 +537,31 @@ defmodule Lmx.Update do
   @doc "Activates an idle TUI's staged release, or selects it for the next launch."
   @spec activate(staged :: map(), tui :: pid(), opts :: keyword()) ::
           {:ok, :hot | :restart} | {:error, term()}
-  def activate(%{info: info, directory: directory, payload: payload}, tui, opts) do
-    locked(Keyword.fetch!(opts, :home), fn ->
-      home = Keyword.fetch!(opts, :home)
+  def activate(staged, tui, opts) do
+    home = Keyword.fetch!(opts, :home)
+    locked(home, fn -> activate_locked(staged, tui, opts, home) end)
+  end
 
-      with :ok <- verify_stage(directory, info, payload, home),
-           false <- File.exists?(Path.join([home, "failed-updates", info["build_id"]])),
-           {:ok, installed} <- Release.current(Path.join(home, "current")),
-           :ok <- newer_selection(info, installed),
-           {:ok, current} <- Release.read(Keyword.fetch!(opts, :root), Lemieux.version()) do
-        if hot?(current, info) and not opts[:extensions?] and active_leases(opts[:home]) <= 1 and
-             Callbacks.safe?(tui, Map.get(info, "hot_modules", [])) do
-          hot_install(directory, info, tui, opts)
-        else
-          select_for_restart(home, directory)
-        end
-      else
-        true -> {:error, :quarantined_update}
-        error -> error
-      end
-    end)
+  defp activate_locked(%{info: info, directory: directory, payload: payload}, tui, opts, home) do
+    with :ok <- verify_stage(directory, info, payload, home),
+         false <- File.exists?(Path.join([home, "failed-updates", info["build_id"]])),
+         {:ok, installed} <- Release.current(Path.join(home, "current")),
+         :ok <- newer_selection(info, installed),
+         {:ok, current} <- Release.read(Keyword.fetch!(opts, :root), Lemieux.version()) do
+      if hot_safe?(current, info, tui, opts),
+        do: hot_install(directory, info, tui, opts),
+        else: select_for_restart(home, directory)
+    else
+      true -> {:error, :quarantined_update}
+      error -> error
+    end
+  end
+
+  # Only a host that explicitly ruled out selected extensions can replace
+  # code in the running VM. An unknown host state still allows a restart.
+  defp hot_safe?(current, info, tui, opts) do
+    opts[:extensions?] == false and hot?(current, info) and active_leases(opts[:home]) <= 1 and
+      Callbacks.safe?(tui, Map.get(info, "hot_modules", []))
   end
 
   defp verify_stage(directory, info, payload, home) do
