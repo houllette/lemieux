@@ -484,19 +484,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp transcript(state, %Rect{} = pane, problem) do
       width = inner(pane.width)
-      live = live_rows(state, width)
+      {height, gap?, live} = live_layout(state, pane)
 
       view =
         Window.view(
           state.lines,
           width,
-          visible(state, pane),
+          height,
           state.scroll,
           row_renderer(state, width)
         )
 
       %Paragraph{
-        text: selected(state, view) ++ live,
+        text: selected(state, view) ++ activity_gap(gap?, view.rows) ++ live,
         # Already wrapped, to the same width the window measured against. Left
         # to the widget, the wrap would happen after the count of what fits,
         # and the pane would show fewer rows than it was asked for without
@@ -812,8 +812,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # second reason — `Lemieux.TUI.Selection` names rows by how many are newer
     # than them, and a row appearing and vanishing at the newest end would move
     # every selection and every scroll position with it.
-    defp live_rows(state, width) do
-      activity_rows(state, width) ++ steer_rows(state, width)
+    defp live_layout(state, pane) do
+      width = inner(pane.width)
+      activity = activity_rows(state, width)
+      live = activity ++ steer_rows(state, width)
+      remaining = max(inner(pane.height) - length(live), 0)
+
+      # Reserve the separator with the live strip so it never becomes a
+      # selectable row or pushes the last operation out of a tiny pane.
+      if activity != [] and state.lines != [] and remaining >= 2,
+        do: {remaining - 1, true, live},
+        else: {remaining, false, live}
+    end
+
+    defp activity_gap(false, _rows), do: []
+    defp activity_gap(true, []), do: []
+
+    defp activity_gap(true, rows) do
+      # A trailing newline or a spacer at the scroll boundary already
+      # provides the gap. Look at the visible row after wrapping.
+      if Enum.any?(List.last(rows).spans, &(String.trim(&1.content) != "")),
+        do: [Line.new([])],
+        else: []
     end
 
     defp steer_rows(%{tools: %{pending_steer: nil}}, _width), do: []
@@ -1048,7 +1068,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # moved a selection under a stationary pointer at the scroll boundary.
     @doc false
     @spec visible(TUI.t(), Rect.t()) :: non_neg_integer()
-    def visible(state, %Rect{} = pane),
-      do: max(inner(pane.height) - length(live_rows(state, inner(pane.width))), 0)
+    def visible(state, %Rect{} = pane), do: elem(live_layout(state, pane), 0)
   end
 end

@@ -11,6 +11,8 @@ API.
 
 - Keep personal settings indented when lmx saves a change. Unknown fields
   and nested values survive the private, atomic write. (#353)
+- Leave one blank row before live activity as commands start, finish
+  and group into an exploration. (#356)
 
 ## 1.7.1 — 2026-12-29
 

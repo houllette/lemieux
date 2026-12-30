@@ -453,7 +453,9 @@ the spend); `thinking (40s)` is one moment of one turn and belongs beside the
 tool calls it describes. When the turn ends it is replaced by the turn's
 summary rule. It is drawn under the scrollback window rather than appended to
 the transcript, so it never becomes scrollback and never moves the transcript
-under a reader, and it wraps to at most two rows.
+under a reader, and it wraps to at most two rows. When there is room for
+both, a blank row separates the last visible operation from the spinner,
+including while a tool is running or several calls share one heading.
 
 The label is one word per turn rather than `Processing` forever (`Working`,
 `Percolating`, `Untangling`, `Forechecking`), drawn from
