@@ -177,6 +177,53 @@ defmodule Lemieux.TUI.TeamWizardTest do
     end)
   end
 
+  test "a mode switch during a revised plan requires viewing the new mode", ctx do
+    script = [
+      draft("first", "Check the server"),
+      Scripted.complete("Read to verify"),
+      Scripted.tool_call("mode", "team", %{"action" => "mode", "mode" => "orchestrated"}),
+      Scripted.complete("Server checked"),
+      draft("next", "Check the client"),
+      Scripted.complete("Ready to verify the client")
+    ]
+
+    with_team(ctx, script, fn %{app: app} = run ->
+      await(app, ["enter"], &review?(&1, 1))
+
+      finished =
+        await(app, ["a", "enter"], fn state ->
+          is_nil(state.modal) and not state.conversation.busy? and
+            state.session_view.requests == 4 and is_nil(state.history[:dispatch])
+        end)
+
+      assert {:ok, %{"mode" => "orchestrated"}} = Team.roster(finished.session)
+      next = await(app, [{:paste, "/plan edit Include client"}, "enter"], &review?(&1, 2))
+      assert screen(next) =~ "Goal · Orchestrated"
+      await(app, ["a"], &match?(%{stage: :confirm}, &1.modal))
+      assert :ok = Team.mode(next.session, "swarm")
+
+      reopened =
+        await(app, ["enter"], fn state ->
+          review?(state, 2) and state.modal.review.spec.mode == "swarm"
+        end)
+
+      assert screen(reopened) =~ "Goal · Swarm"
+      assert {:error, :team_plan_not_approved} = TeamPlan.authorize(next.session)
+      assert length(Scripted.requests(run.planner)) == 6
+      assert Scripted.requests(run.member) == []
+      await(app, ["esc"], &is_nil(&1.modal))
+
+      redirected =
+        await(app, [{:paste, "/team orchestrate"}, "enter"], fn state ->
+          match?(%{spec: %{mode: "orchestrated"}}, state.session_view.team_review)
+        end)
+
+      assert {:error, :team_plan_not_approved} = TeamPlan.authorize(redirected.session)
+      assert screen(await(app, ["f5"], &review?(&1, 2))) =~ "Goal · Orchestrated"
+      assert :ok = Team.stop(next.session)
+    end)
+  end
+
   test "an interrupted turn leaves the saved assignments visible from F5", ctx do
     script = [
       draft("one", "Trace warm requests"),

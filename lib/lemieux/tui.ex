@@ -781,8 +781,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when status != :loading,
          do: handle_event(event, %{state | overlay: nil})
 
-    defp route_event(event, %{modal: %{kind: :team_setup, launching: _}} = state),
-      do: TeamLaunch.waiting(event, state)
+    # Keep learning the real terminal size during slow provider discovery.
+    # The review uses the last resize to decide whether approval is visible.
+    defp route_event(event, %{modal: %{kind: :team_setup, launching: _}} = state)
+         when not is_struct(event, ExRatatui.Event.Resize),
+         do: TeamLaunch.waiting(event, state)
 
     defp route_event(%ExRatatui.Event.Key{} = event, %__MODULE__{modal: %{}} = state),
       do: Modal.key(event, state)

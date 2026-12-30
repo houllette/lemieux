@@ -91,7 +91,7 @@ defmodule Lemieux.CLI.ProjectMemoryTest do
     end
 
     {session, provider} =
-      start(c, [before_check, Scripted.complete("OK")], ~w(--permission-mode full_auto))
+      start(c, [before_check, Scripted.complete("OK")], ~w(--team --permission-mode full_auto))
 
     say(session, "Verify this change")
     assert [_, checked] = Scripted.requests(provider)

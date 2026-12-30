@@ -97,6 +97,14 @@ defmodule Lemieux.TUI.TeamSetupTest do
     state = press(state, "enter")
     assert state.resume.busy?
 
+    assert {:noreply, resized} =
+             TUI.handle_event(%ExRatatui.Event.Resize{width: 25, height: 10}, state)
+
+    assert resized.modal.launching == state.modal.launching
+    assert resized.terminal.width == 25
+    assert resized.terminal.height == 10
+    assert press(resized, "enter").modal.launching == state.modal.launching
+
     assert_receive {:start,
                     %{
                       goal: "Investigate\ntime-outs",

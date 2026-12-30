@@ -641,6 +641,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
          ),
          do: {TeamReview.observe(state, value), effects}
 
+    # F5 can reopen a pending draft after /team swarm or /team orchestrate.
+    # Leave an already displayed draft alone. Confirmation checks the mode
+    # the person saw, and a late change requires another review.
+    defp present_event(
+           %{session_view: %{team_review: %{spec: _}}} = state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{
+                "namespace" => "lemieux.team",
+                "value" => %{"mode" => mode, "status" => status}
+              }
+            }},
+           effects
+         )
+         when mode in ~w(orchestrated swarm) and status in ~w(running paused),
+         do: {put_in(state.session_view.team_review.spec.mode, mode), effects}
+
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),
       do: {PlanPanel.observe(state, entry), effects}
 

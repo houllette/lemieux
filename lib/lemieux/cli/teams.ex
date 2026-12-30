@@ -182,15 +182,25 @@ defmodule Lemieux.CLI.Teams do
   @spec models(session :: pid()) :: %{lead: String.t(), member: String.t()}
   def models(session) do
     context = Session.delegation_context(session)
-
-    settings =
-      Enum.find_value(Session.tools(session), %{}, fn
-        %Team.Tool{role: :lead, policy: policy} -> policy.settings
-        _ -> nil
-      end)
-
-    %{lead: context.model, member: Policy.selection(settings, context)}
+    %{lead: context.model, member: Policy.selection(lead_settings(session), context)}
   end
+
+  @doc "The mode that will dispatch work, including an operator redirect after the original brief."
+  @spec planning_mode(session :: pid(), fallback :: String.t()) :: String.t()
+  def planning_mode(session, fallback) do
+    case Lemieux.Agent.Team.roster(session) do
+      {:ok, %{"status" => status, "mode" => mode}} when status in ~w(running paused) -> mode
+      _ -> Map.get(lead_settings(session), "mode", fallback)
+    end
+  end
+
+  defp lead_settings(session) do
+    Enum.find_value(Session.tools(session), %{}, &policy_settings/1)
+  end
+
+  defp policy_settings(%Team.Tool{role: :lead, policy: policy}), do: policy.settings
+  defp policy_settings(%Override{tool: tool}), do: policy_settings(tool)
+  defp policy_settings(_), do: nil
 
   @doc """
   Chooses a tool-capable route for future team members on this live session.

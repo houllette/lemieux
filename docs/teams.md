@@ -316,7 +316,9 @@ transaction.
 
 ## Resume and embedding
 
-Resuming a team session restores its planning requirement. If review
+Resuming a team session restores its planning requirement. When you
+switch modes, later plans use the current assignment mode. A wizard
+session remembers that mode across restarts. If review
 was pending, check the live lead and member choices before approval.
 The current host supplies the member preference again. To change it,
 use **Esc**, **F6**, **n**, then return to review with **F5**.

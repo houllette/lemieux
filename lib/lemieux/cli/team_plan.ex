@@ -1,6 +1,7 @@
 defmodule Lemieux.CLI.TeamPlan do
   @moduledoc false
 
+  alias Lemieux.CLI.Teams
   alias Lemieux.Extensions.Planning
   alias Lemieux.Extensions.Workflow
   alias Lemieux.Session
@@ -89,7 +90,7 @@ defmodule Lemieux.CLI.TeamPlan do
   def review(session) do
     with {:ok, %{value: workflow}} <- Workflow.read(session),
          true <- workflow["phase"] == "planning",
-         {:ok, spec} <- brief(workflow),
+         {:ok, spec} <- current_brief(session, workflow),
          {:ok, plan} <- Planning.read(session) do
       summary = if plan.revision > workflow["after_revision"], do: summary(plan.value), else: ""
       {:ok, %{spec: spec, revision: plan.revision, summary: summary}}
@@ -98,6 +99,13 @@ defmodule Lemieux.CLI.TeamPlan do
       {:error, :not_team_plan} -> :none
       error -> error
     end
+  end
+
+  # The coordinator can call authorize/1 while serving a tool. Only the
+  # planner and review screen may query it for the current assignment mode.
+  defp current_brief(session, workflow) do
+    with {:ok, spec} <- brief(workflow),
+         do: {:ok, %{spec | mode: Teams.planning_mode(session, spec.mode)}}
   end
 
   defp brief(%{"required_plan" => %{"kind" => "team", "brief" => data}}) when is_map(data) do
@@ -128,11 +136,16 @@ defmodule Lemieux.CLI.TeamPlan do
   end
 
   @doc "Commits approval of the displayed draft before returning the execution prompt."
-  @spec approve(session :: Session.session(), revision :: non_neg_integer()) ::
+  @spec approve(
+          session :: Session.session(),
+          revision :: non_neg_integer(),
+          mode :: String.t() | nil
+        ) ::
           {:ok, String.t()} | {:error, term()}
-  def approve(session, revision) do
+  def approve(session, revision, mode \\ nil) do
     with {:ok, %{revision: ^revision, summary: summary, spec: spec}} <- review(session),
          true <- summary != "",
+         :ok <- check_mode(mode, spec.mode),
          :ok <- ready(session),
          {:ok, _} <- Workflow.approve(session, revision) do
       {:ok, execute(spec, revision)}
@@ -144,12 +157,15 @@ defmodule Lemieux.CLI.TeamPlan do
     end
   end
 
+  defp check_mode(expected, mode) when expected in [nil, mode], do: :ok
+  defp check_mode(_, _), do: {:error, :stale_team_mode}
+
   @doc "Revokes execution permission before asking the lead for a revised draft."
   @spec revise(session :: Session.session(), feedback :: String.t()) ::
           {:ok, String.t()} | {:error, term()}
   def revise(session, feedback) do
     with {:ok, %{value: workflow}} <- Workflow.read(session),
-         {:ok, spec} <- brief(workflow),
+         {:ok, spec} <- current_brief(session, workflow),
          true <- valid_text?(:feedback, feedback),
          :ok <- ready(session),
          {:ok, _} <- Workflow.enter(session, "planning", %{"topic" => feedback}) do

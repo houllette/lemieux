@@ -897,25 +897,42 @@ defmodule Lemieux.CLI.Runtime do
       # A sitting with --no-team records a reduced catalog. Keep the earlier
       # mount separate from today's grants, or the next resume strands a
       # pending plan. A workflow document alone cannot grant team tools.
-      {recorded, team} = Enum.reduce(entries, {%{}, @no_team}, &snapshot_entry/2)
+      {recorded, team} = Enum.reduce(entries, {%{}, @no_team}, &snapshot_entry(&1, &2, id))
 
       {:ok, {id, recorded, Lemieux.Transcript.revision(entries), team}}
     end
   end
 
-  defp snapshot_entry(%{type: :session, payload: config}, {_, team}),
+  defp snapshot_entry(%{type: :session, payload: config}, {_, team}, _id),
     do: {config, %{team | recorded?: team.recorded? or Teams.recorded?(config)}}
 
   defp snapshot_entry(
          %{type: :extension_state} = entry,
-         {config, %{plan?: false} = team} = previous
+         {config, %{plan?: false} = team} = previous,
+         _id
        ) do
     if TeamPlan.required_entry?(entry),
       do: {config, %{team | plan?: true, mode: recorded_mode(entry)}},
       else: previous
   end
 
-  defp snapshot_entry(_entry, previous), do: previous
+  # An operator can change how the team assigns work after launch. Only
+  # the current lead's own checkpoints can supersede its original brief.
+  defp snapshot_entry(
+         %{
+           type: :extension_state,
+           payload: %{
+             "namespace" => "lemieux.team",
+             "value" => %{"lead_id" => id, "mode" => mode}
+           }
+         },
+         {config, %{plan?: true} = team},
+         id
+       )
+       when mode in ~w(orchestrated swarm),
+       do: {config, %{team | mode: mode}}
+
+  defp snapshot_entry(_entry, previous, _id), do: previous
 
   # A wizard can close before the first coordinator exists. Recover the
   # chosen mode from its brief. Model routes remain current host decisions.

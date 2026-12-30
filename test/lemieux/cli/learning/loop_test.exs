@@ -53,7 +53,8 @@ defmodule Lemieux.CLI.Learning.LoopTest do
   end
 
   test "team mail cannot replace the user's goal in learning or create an orphan capture", ctx do
-    options = %{ctx.options | delegate: true, given: Keyword.delete(ctx.options.given, :delegate)}
+    given = ctx.options.given |> Keyword.delete(:delegate) |> Keyword.put(:team, true)
+    options = %{ctx.options | delegate: true, given: given}
     root = options.host.state_dir
     path = Storage.directory(Path.join(root, "capture"), Storage.scope(ctx.cwd))
     observer = self()

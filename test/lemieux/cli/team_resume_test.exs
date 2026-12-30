@@ -65,6 +65,9 @@ defmodule Lemieux.CLI.TeamResumeTest do
     explicit = options(["--resume", id, "--team"])
     assert {:ok, prepared} = Runtime.prepare(explicit, ctx.host)
     assert Diagnostics.report(explicit, prepared)["teams"]["mode"] == "orchestrated"
+    assert {:ok, explicit_lead} = Runtime.start(prepared)
+    assert {:ok, %{spec: %{mode: "orchestrated"}}} = TeamPlan.review(explicit_lead)
+    SessionFixtures.stop(ctx, explicit_lead)
 
     resume = options(["--resume", id])
     assert {:ok, prepared} = Runtime.prepare(resume, ctx.host)
@@ -79,6 +82,35 @@ defmodule Lemieux.CLI.TeamResumeTest do
     assert Scripted.requests(ctx.host[:provider]) == []
     assert :ok = Team.stop(lead)
     GenServer.stop(lead)
+  end
+
+  test "replanning follows a mode change, including after a cold restart", ctx do
+    id = pending_plan(ctx, ["--swarm"])
+    resume = options(["--resume", id])
+    assert {:ok, lead} = Runtime.start_session(resume, ctx.host)
+    assert {:ok, _} = TeamPlan.approve(lead, 1)
+    tool = Enum.find(Session.tools(lead), &(Tool.name(&1) == "team"))
+    mode = %{"action" => "mode", "mode" => "swarm"}
+    assert {:ok, _} = Tool.invoke(tool, mode, %{session: lead, offered?: true})
+    assert :ok = Team.mode(lead, "orchestrated")
+    assert {:ok, prompt} = TeamPlan.revise(lead, "Check both clients")
+    assert prompt =~ "mode is orchestrated"
+
+    assert {:ok, _} =
+             Planning.new(lead, [%{"title" => "Check both clients", "status" => "pending"}])
+
+    assert {:ok, %{revision: 2, spec: %{mode: "orchestrated"}}} = TeamPlan.review(lead)
+    assert :ok = Team.stop(lead)
+    SessionFixtures.stop(ctx, lead)
+    assert {:ok, prepared} = Runtime.prepare(resume, ctx.host)
+    assert Diagnostics.report(resume, prepared)["teams"]["mode"] == "orchestrated"
+    assert {:ok, lead} = Runtime.start(prepared)
+    assert {:ok, %{revision: 2, spec: %{mode: "orchestrated"}}} = TeamPlan.review(lead)
+    assert {:ok, execute} = TeamPlan.approve(lead, 2)
+    assert execute =~ "Assign scoped work directly"
+    refute execute =~ "peers to claim"
+    assert Scripted.requests(ctx.host[:provider]) == []
+    SessionFixtures.stop(ctx, lead)
   end
 
   test "a wizard resume refuses missing planning hooks before starting a session", ctx do

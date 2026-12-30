@@ -28,8 +28,13 @@ defmodule Lemieux.CLI.TeamPlanTest do
   ]
   setup {SessionFixtures, :runtime}
 
-  defp start(ctx, script \\ []) do
-    {:ok, team} = Team.init(workspace: [directory: Path.join(ctx.tmp_dir, "work")])
+  defp start(ctx, script \\ [], mode \\ "orchestrated") do
+    {:ok, team} =
+      Team.init(
+        settings: %{"mode" => mode},
+        workspace: [directory: Path.join(ctx.tmp_dir, "work")]
+      )
+
     {:ok, continuation} = Continuation.init([])
 
     harness =
@@ -108,7 +113,7 @@ defmodule Lemieux.CLI.TeamPlanTest do
   end
 
   test "a stale review or a failed refinement cannot approve an older draft", ctx do
-    {session, _, _} = start(ctx)
+    {session, _, _} = start(ctx, [], "swarm")
     spec = %{@brief | mode: "swarm", success: "", constraints: ""}
     assert {:ok, _} = Planning.set(session, @tasks)
     assert {:ok, prompt} = TeamPlan.begin(session, spec)

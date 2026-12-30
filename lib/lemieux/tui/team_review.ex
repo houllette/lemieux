@@ -202,7 +202,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp action(state, :approve), do: stage(state, :confirm)
 
     defp action(%{modal: %{stage: :confirm, review: review}} = state, :submit),
-      do: request(state, "approve", fn session -> TeamPlan.approve(session, review.revision) end)
+      do:
+        request(state, "approve", fn session ->
+          TeamPlan.approve(session, review.revision, review.spec.mode)
+        end)
 
     defp action(%{modal: %{stage: :revise}} = state, :submit) do
       feedback = state.modal.editor |> ExRatatui.textarea_get_value() |> String.trim()
@@ -310,6 +313,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
           else: "Changes requested · waiting for a revised plan"
 
       {:noreply, state |> Modal.close() |> TeamLaunch.submit(prompt, note)}
+    end
+
+    def answer(
+          %{session: session, modal: %{kind: :team_review, session: session, stage: :saving}} =
+            state,
+          session,
+          {:decision, :confirm, {:error, reason}}
+        )
+        when reason in [:stale_team_mode, :stale_plan] do
+      {:noreply,
+       state
+       |> Modal.close()
+       |> Transcript.say(:lmx, "The plan or team mode changed · review again")
+       |> refresh()}
     end
 
     def answer(%{session: session} = state, session, {:decision, _, {:error, reason}}),
