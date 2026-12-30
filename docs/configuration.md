@@ -2162,6 +2162,18 @@ definitions reload together while idle. Existing compaction decisions and
 budget history remain in place. A running turn keeps its original settings
 through all tool calls.
 
-Other settings require a restart; a notice names the pending fields. Reverting
-those edits clears the notice. Invalid, unreadable or unsupported-version files
-leave the last working settings active. `--config none` disables monitoring.
+For other settings a notice names the pending fields. On macOS and Linux,
+run **`/update`** in the release TUI to restart in the same terminal and
+resume the exact session. A config-only restart works offline. If a verified
+software update is already pending, one restart picks up both changes.
+Finish active and queued work first, and save or clear your draft.
+
+The launcher preserves the workspace, config source (including `--config`)
+and applicable CLI overrides. The [resume rules](#resume-precedence) still
+apply. Changing `sessions_dir` affects fresh launches. The restart keeps
+the current store so the open transcript remains accessible. A one-time
+`--prompt` is never repeated.
+
+Reverting the edits clears the notice. Invalid, unreadable or unsupported
+files leave the last working settings active. `--config none` disables
+monitoring. Hosts without a restart launcher show a manual restart notice.

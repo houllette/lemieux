@@ -31,6 +31,8 @@ API.
   local hints and make no extra calls. Hosts can opt into `:if_current`
   and `:yield_to_input` on `Session.generate_document/6` without changing
   existing calls. (#363)
+- Use `/update` in the installed terminal app to restart and resume the
+  current session after a config change, a software update or both. (#366)
 
 ## 1.7.1 — 2026-12-29
 

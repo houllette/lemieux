@@ -391,6 +391,25 @@ class ReleaseToolsTest(unittest.TestCase):
             finally:
                 home.chmod(0o700)
 
+    def test_unpacked_launcher_reloads_configuration_without_an_install_pointer(self):
+        if os.name == "nt":
+            self.skipTest("Unix launch protocol")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.launcher(root, """
+if [ -s "$LMX_RESTART_FILE" ]; then
+    test ! -s "$LMX_ARGV_FILE"
+    cat "$LMX_RESTART_FILE"
+    exit 0
+fi
+printf '["--resume","original"]' > "$LMX_RESTART_FILE"
+exit 75
+""")
+            result = subprocess.run([str(root / "bin/lmx"), "--prompt", "once"],
+                                    env=self.launch_env(root), capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, b'["--resume","original"]')
+
     def test_launcher_restarts_current_release_only_with_a_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

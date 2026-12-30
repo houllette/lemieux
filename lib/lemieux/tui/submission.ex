@@ -115,11 +115,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       effects = command_effects(typed, effects)
       notes = state.conversation.pending_context -- conversation.pending_context
 
-      case Enum.find(effects, &match?({:steer, _text}, &1)) do
-        {:steer, text} ->
+      cond do
+        :update in effects and state.history.draft not in [nil, ""] ->
+          {:noreply, Flash.show(state, "Save or clear your history draft before /update.")}
+
+        steer = Enum.find(effects, &match?({:steer, _text}, &1)) ->
+          {:steer, text} = steer
           queue_steer(state, conversation, typed, text)
 
-        nil ->
+        true ->
           state
           |> record_input(conversation, typed)
           |> echo_input(typed, effects)
@@ -387,6 +391,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
       draft = Pastes.text(state)
       state = %{state | history: History.advance(state.history)}
 
+      # Sending a queued command temporarily clears the editor. A restart
+      # accepted in that gap would discard the restored text on shutdown.
+      if match?({_, [:update]}, command) and draft != "" do
+        {:noreply, Flash.show(state, "Skipped queued /update. Save or clear your draft first.")}
+      else
+        dispatch_command(state, next, command, draft)
+      end
+    end
+
+    defp dispatch_command(state, next, command, draft) do
       case send_input(next, state, command) do
         {:noreply, sent} ->
           :ok = Editor.replace(sent.input, draft)

@@ -3,6 +3,7 @@ defmodule Lemieux.TUI.UpdatesTest do
   alias Lemieux.TUI
   alias Lemieux.TUI.Notices
   alias Lemieux.TUI.QuestionFlow
+  alias Lemieux.TUI.Submission
   alias Lemieux.TUI.Updates
 
   # Update notices are news about lmx, so they go to the notice box rather
@@ -346,6 +347,179 @@ defmodule Lemieux.TUI.UpdatesTest do
 
   defp restart_screen(id, host) do
     TUI.new(test_mode: {80, 24}, id: id, session: self(), model: "test:model", updates: host)
+  end
+
+  defp config_host(tasks) do
+    owner = self()
+
+    %{
+      tasks: tasks,
+      auto?: false,
+      config_status: fn ^owner -> :pending end,
+      check: fn -> send(owner, :unexpected_check) end,
+      restart: fn receipt ->
+        send(owner, {:prepared, receipt})
+        :ok
+      end
+    }
+  end
+
+  test "config alone bypasses checks, including a stalled automatic check" do
+    host = config_host(start_supervised!(Task.Supervisor))
+    state = restart_screen("current", host)
+    state = put_in(state.references.cwd, "/my work")
+    assert Updates.request(state).status.update.phase == :restarting
+    assert_receive {:prepared, %{id: "current", cwd: "/my work"}}
+    assert_receive :restart_update
+    refute_received :unexpected_check
+
+    owner = self()
+
+    hold = fn ->
+      send(owner, {:checking, self()})
+
+      receive do
+        :finish -> :current
+      end
+    end
+
+    checking = restart_screen("exact", %{host | check: hold}) |> Updates.check()
+    assert_receive {:checking, pid}
+    ref = Process.monitor(pid)
+    assert Updates.request(checking).status.update.phase == :restarting
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    assert_receive {:prepared, %{id: "exact"}}
+    assert_receive :restart_update
+  end
+
+  test "already installed software can restart while a periodic check is stalled" do
+    owner = self()
+
+    host = %{
+      config_host(start_supervised!(Task.Supervisor))
+      | config_status: fn ^owner -> :current end,
+        check: fn ->
+          send(owner, {:checking, self()})
+
+          receive do
+            :finish -> :current
+          end
+        end
+    }
+
+    checking =
+      restart_screen("installed", host)
+      |> put_in([Access.key!(:status), :update, :phase], :check)
+      |> Updates.result({:installed, "2.0.0"})
+      |> Updates.check()
+
+    assert_receive {:checking, pid}
+    ref = Process.monitor(pid)
+    assert Updates.request(checking).status.update.phase == :restarting
+    assert_receive {:DOWN, ^ref, :process, ^pid, _}
+    assert_receive {:prepared, %{id: "installed"}}
+    assert_receive :restart_update
+  end
+
+  test "one explicit request handles a verified release and pending config after either activation" do
+    tasks = start_supervised!(Task.Supervisor)
+    owner = self()
+
+    for kind <- [:hot, :restart] do
+      host =
+        Map.merge(config_host(tasks), %{
+          stage: fn info -> {:ok, %{info: info}} end,
+          apply: fn %{info: %{"version" => "2.0.0"}}, ^owner ->
+            send(owner, {:applied, kind})
+            {:ok, kind}
+          end
+        })
+
+      offered =
+        restart_screen("both", host)
+        |> put_in([Access.key!(:status), :update, :phase], :check)
+        |> Updates.result({:ok, %{"version" => "2.0.0"}})
+
+      assert offered.status.update.phase == :available
+      applied = offered |> Updates.request() |> await_result() |> await_result()
+      assert applied.status.update.phase == :restarting
+      assert_receive {:applied, ^kind}
+      assert_receive {:prepared, %{id: "both"}}
+      assert_receive :restart_update
+      refute_received {:prepared, _}
+      refute_received :unexpected_check
+    end
+  end
+
+  test "the combined request cannot restart past a new draft, changed file or session switch" do
+    host = config_host(start_supervised!(Task.Supervisor))
+
+    stage =
+      restart_screen("installing", host)
+      |> put_in([Access.key!(:status), :update, :phase], :stage)
+
+    stage = Updates.request(stage)
+    assert stage.status.update.restart_session == self()
+    applying = put_in(stage.status.update.phase, :apply)
+    switched = %{applying | id: "other", session: host.tasks}
+    assert Updates.result(switched, {:ok, :restart}).status.update.phase == :restart
+
+    invalid =
+      put_in(applying.status.update.host.config_status, fn _ -> {:error, :invalid_config} end)
+
+    assert Updates.result(invalid, {:ok, :restart}).status.update.phase == :restart
+    reverted = put_in(applying.status.update.host.config_status, fn _ -> :current end)
+    assert Updates.result(reverted, {:ok, :hot}).status.update.phase == :idle
+
+    browsing = put_in(applying.history.draft, "hidden by history")
+    deferred = Updates.result(browsing, {:ok, :restart})
+    assert deferred.status.update.phase == :restart
+    assert newest_notice(deferred).text =~ "draft"
+
+    :ok = ExRatatui.textarea_set_value(applying.input, "new work")
+    guarded = Updates.result(applying, {:ok, :restart})
+    assert guarded.status.update.phase == :restart
+    assert newest_notice(guarded).text =~ "draft"
+    assert ExRatatui.textarea_get_value(guarded.input) == "new work"
+    refute_received {:prepared, _}
+    refute_received :restart_update
+  end
+
+  test "pending config with installed software shares one restart, guarded by live work and drafts" do
+    host = config_host(start_supervised!(Task.Supervisor))
+    state = restart_screen("combined", host)
+    state = put_in(state.status.update.phase, :restart)
+    state = put_in(state.status.update.installed, "2.0.0")
+
+    for held <- [
+          put_in(state.history.queued, ["later"]),
+          put_in(state.conversation.busy?, true),
+          put_in(state.resume.busy?, true),
+          put_in(state.turn.compacting, %{}),
+          put_in(state.session_view[:tasks], %{rows: [%{running?: true, watching?: false}]}),
+          put_in(state.history[:dispatch], %{waiting: true}),
+          put_in(state.status.update.host.config_status, fn _ -> {:error, :invalid_config} end)
+        ] do
+      assert Updates.request(held).status.update.phase == :restart
+    end
+
+    :ok = ExRatatui.textarea_set_value(state.input, "keep me")
+    assert Updates.request(state).status.update.phase == :restart
+
+    assert {:noreply, queued} =
+             state
+             |> put_in([Access.key!(:history), :queued], ["/update"])
+             |> Submission.continue_queued()
+
+    assert queued.status.update.phase == :restart
+    assert ExRatatui.textarea_get_value(queued.input) == "keep me"
+    refute_received {:prepared, _}
+    :ok = ExRatatui.textarea_set_value(state.input, "")
+    assert Updates.request(state).status.update.phase == :restarting
+    assert_receive {:prepared, %{id: "combined"}}
+    assert_receive :restart_update
+    refute_received {:prepared, _}
+    refute_received :unexpected_check
   end
 
   test "a pristine screen automatically restarts an installed update, but interaction opts out" do

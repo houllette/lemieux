@@ -58,19 +58,40 @@ defmodule Lemieux.CLI.ConfigReload do
   @spec before_prompt(session :: pid()) :: :ok
   def before_prompt(session), do: notify(session, :poll)
 
+  @doc """
+  Checks the current file for an explicit restart. The last notice may have
+  expired or been dismissed, or a save may have landed between polls.
+  """
+  @spec restart_status(session :: pid()) :: :current | :pending | {:error, atom()}
+  def restart_status(session) do
+    info = Session.info(session)
+
+    if info.status == :idle and info.queued_steers == [] and info.queued_follow_ups == [] and
+         not Enum.any?(
+           Lemieux.Background.list_tree(info.supervisor, info.id),
+           &(&1.status == :running)
+         ) do
+      notify_info(info, :restart_status, :current)
+    else
+      {:error, :busy}
+    end
+  catch
+    :exit, _disconnected -> {:error, :unavailable}
+  end
+
   @doc "Acknowledges just the browser fields saved and applied by this screen."
   @spec browser_saved(session :: pid(), choice :: map()) :: :ok
   def browser_saved(session, choice), do: notify(session, {:browser_saved, choice})
 
-  defp notify(session, message) do
-    info = Session.info(session)
+  defp notify(session, message), do: notify_info(Session.info(session), message, :ok)
 
+  defp notify_info(info, message, default) do
     case Registry.lookup(
            Lemieux.Supervisor.background_registry(info.supervisor),
            {:config_reload, info.id}
          ) do
       [{watcher, _}] -> GenServer.call(watcher, message)
-      [] -> :ok
+      [] -> default
     end
   end
 
@@ -97,6 +118,8 @@ defmodule Lemieux.CLI.ConfigReload do
       startup: options.config,
       active: options.config,
       live: if(live?, do: @live, else: []),
+      restart?: match?(%{restart: fun} when is_function(fun, 1), opts[:updates]),
+      status: :current,
       notice: nil
     }
 
@@ -114,6 +137,11 @@ defmodule Lemieux.CLI.ConfigReload do
 
   @impl true
   def handle_call(:poll, _from, state), do: {:reply, :ok, refresh(state)}
+
+  def handle_call(:restart_status, _from, state) do
+    state = refresh(state)
+    {:reply, state.status, state}
+  end
 
   def handle_call({:browser_saved, choice}, _from, state) do
     startup = state.startup
@@ -134,7 +162,7 @@ defmodule Lemieux.CLI.ConfigReload do
         update(state, config)
 
       {:error, _reason} ->
-        notice(state, :warning, [
+        notice(%{state | status: {:error, :invalid_config}}, :warning, [
           "Config could not be reloaded. Fix the file or schema version; the last working settings remain active."
         ])
     end
@@ -162,24 +190,31 @@ defmodule Lemieux.CLI.ConfigReload do
         applied =
           if changed == [], do: [], else: ["Config reloaded: #{Enum.join(changed, ", ")}."]
 
-        restart =
-          if pending == [],
-            do: [],
-            else: ["Config changed. Restart lmx to apply: #{Enum.join(pending, ", ")}."]
-
-        notice(state, if(pending == [], do: :info, else: :warning), applied ++ restart)
+        status = if pending == [], do: :current, else: :pending
+        kind = if pending == [], do: :info, else: :warning
+        notice(%{state | status: status}, kind, applied ++ restart_notice(state, pending))
 
       {:error, :busy} ->
-        notice(state, :info, [
+        notice(%{state | status: {:error, :busy}}, :info, [
           "Config changed. Supported changes will apply after the active turn finishes."
         ])
 
       {:error, _reason} ->
-        notice(state, :warning, [
+        notice(%{state | status: {:error, :invalid_config}}, :warning, [
           "Config could not be applied. Check the System One provider settings; the last working settings remain active."
         ])
     end
   end
+
+  defp restart_notice(_state, []), do: []
+
+  defp restart_notice(%{restart?: true}, fields),
+    do: [
+      "Config changed (#{Enum.join(fields, ", ")}) · /update to restart and resume this session."
+    ]
+
+  defp restart_notice(_state, fields),
+    do: ["Config changed. Restart lmx to apply: #{Enum.join(fields, ", ")}."]
 
   defp apply_live(state, _config, []), do: {:ok, state}
 

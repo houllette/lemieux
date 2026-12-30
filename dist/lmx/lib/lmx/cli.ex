@@ -41,6 +41,11 @@ defmodule Lmx.CLI do
   Elixir evaluation node boots from the release's ERTS and needs it.
   """
 
+  alias Lemieux.CLI.ConfigReload
+  alias Lemieux.CLI.Options
+  alias Lemieux.CLI.ProgramResume
+  alias Lemieux.Environment.Inherited
+
   @type option ::
           {:configure, (-> :ok)}
           | {:native_loader, (-> :ok)}
@@ -70,7 +75,7 @@ defmodule Lmx.CLI do
   end
 
   defp run_cli(argv) do
-    updates = &update_host(&1, argv)
+    updates = &update_host/1
     # The Unix launcher stays alive across VM restarts, forwards terminal
     # signals, and is the foreground job Rex originally launched. The stable
     # installer wrapper restores LMX_INSTALL_HOME for updates on a fresh shell.
@@ -82,58 +87,49 @@ defmodule Lmx.CLI do
       end
 
     launch = if executable && File.regular?(executable), do: {:release, executable}
-    resume = Lemieux.CLI.ProgramResume.claim(launch, System.get_env("LMX_LAUNCHER_PID"))
+    resume = ProgramResume.claim(launch, System.get_env("LMX_LAUNCHER_PID"))
     # Legacy ACP terminal tasks need a native executable. The Unix script is
     # also present in the Windows archive, where it cannot launch that task.
     acp_launcher = if match?({:unix, _}, :os.type()), do: launch
     Lemieux.CLI.run(argv, [updates: updates, acp_launcher: acp_launcher] ++ resume)
   end
 
-  defp update_host(options, argv) do
+  @doc false
+  @spec update_host(options :: Options.t()) :: map() | nil
+  def update_host(options) do
     host = Lmx.Update.host(options)
 
-    case {host, System.get_env("LMX_RESTART_FILE"), System.get_env("LMX_INSTALL_HOME")} do
-      {%{apply: _apply}, path, home} when is_binary(path) and is_binary(home) ->
+    case {host, System.get_env("LMX_RESTART_FILE")} do
+      {%{apply: _apply}, path} when is_binary(path) ->
         host
-        |> Map.put(:restart, &prepare_restart(argv, &1, path))
-        |> Map.put(:refresh, fn -> update_host(options, argv) end)
+        |> Map.put(:config_status, &ConfigReload.restart_status/1)
+        |> Map.put(:restart, &prepare_restart(options, &1, path))
+        |> Map.put(:refresh, fn -> update_host(options) end)
 
       _other ->
         host
     end
   end
 
-  # The launcher owns a private one-use receipt. Restart never repeats --prompt
-  # or guesses the latest session, which might belong to another screen.
+  # A receipt only needs the invocation overrides. Use the parsed switches
+  # so a spelling like --continue=true cannot compete with the exact ID.
+  # As in Runtime.resume_options/2, leave the model and tools to the
+  # transcript. Pin its store even when the new config moves future sessions.
+  @one_shot ~w(resume continue prompt model system mcp_config elixir recall_key sessions_dir)a
   @doc false
-  @spec prepare_restart(argv :: [String.t()], receipt :: map(), path :: Path.t()) ::
+  @spec prepare_restart(options :: Options.t(), receipt :: map(), path :: Path.t()) ::
           :ok | {:error, term()}
-  def prepare_restart(argv, %{id: id, cwd: cwd}, path) do
-    args = restart_flags(drop_tui(argv)) ++ ["--resume", id] ++ if(cwd, do: ["-C", cwd], else: [])
+  def prepare_restart(options, %{id: id, cwd: cwd}, path) do
+    flags =
+      options.given
+      |> Keyword.drop(@one_shot)
+      # Keep values attached. A directory named "--plugin" is still a path.
+      |> Enum.map(fn option -> Enum.join(OptionParser.to_argv([option]), "=") end)
+
+    store = ["--sessions-dir", Path.expand(options.sessions_dir)]
+    args = flags ++ store ++ ["--resume", id] ++ if(cwd, do: ["-C", cwd], else: [])
     with :ok <- File.write(path, JSON.encode!(args)), do: File.chmod(path, 0o600)
   end
-
-  defp drop_tui(["tui" | rest]), do: rest
-  defp drop_tui(argv), do: argv
-
-  # Match complete option/value pairs, not arbitrary tokens: a config path
-  # named "tui" is still a path. Like Runtime.resume_options/2, do not replay
-  # the initial model/system/tool instructions over changes saved in-session.
-  @restart_values ~w(--resume --prompt -C --cwd --model -m --system --mcp-config --recall-key)
-  @restart_booleans ~w(-c --continue --no-continue --elixir --no-elixir)
-  defp restart_flags([flag, _value | rest]) when flag in @restart_values,
-    do: restart_flags(rest)
-
-  defp restart_flags([flag | rest]) when flag in @restart_booleans,
-    do: restart_flags(rest)
-
-  defp restart_flags([flag | rest]) do
-    if Enum.any?(@restart_values, &String.starts_with?(flag, &1 <> "=")),
-      do: restart_flags(rest),
-      else: [flag | restart_flags(rest)]
-  end
-
-  defp restart_flags([]), do: []
 
   defp restart_arguments(argv, nil), do: argv
 
@@ -160,7 +156,7 @@ defmodule Lmx.CLI do
   as the release boots (`Lmx.Boot.main/0`).
   """
   @spec inherit(env :: %{optional(String.t()) => String.t()}) :: :ok
-  def inherit(env \\ System.get_env()), do: Lemieux.Environment.Inherited.put(inherited(env))
+  def inherit(env \\ System.get_env()), do: Inherited.put(inherited(env))
 
   @doc """
   The changes, from the VM's environment `env`, that give a process started
@@ -178,7 +174,7 @@ defmodule Lmx.CLI do
   those variables are removed, since nothing says which were the person's.
   """
   @spec inherited(env :: %{optional(String.t()) => String.t()}) ::
-          Lemieux.Environment.Inherited.changes()
+          Inherited.changes()
   def inherited(env) when is_map(env) do
     recorded = for {@recorded <> name, value} <- env, name != "", into: %{}, do: {name, value}
     path = path_name(env)

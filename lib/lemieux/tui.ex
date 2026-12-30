@@ -651,7 +651,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
                   task: nil,
                   pending: nil,
                   requested?: false,
+                  restart_session: nil,
                   timer: nil,
+                  installed: nil,
+                  interacted?: false,
                   announced: nil
                 }
               },

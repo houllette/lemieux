@@ -4,6 +4,7 @@ defmodule Lmx.CLITest do
 
   import ExUnit.CaptureIO
 
+  alias Lemieux.CLI.Options
   alias Lmx.CLI
 
   test "the release host dispatches provider-free learning controls through the library host" do
@@ -109,29 +110,54 @@ defmodule Lmx.CLITest do
   end
 
   @tag :tmp_dir
+  test "a new config location for future sessions cannot redirect the restart", %{tmp_dir: dir} do
+    path = Path.join(dir, "restart.json")
+    store = Path.join(dir, "original store")
+    receipt = %{id: "open-session", cwd: dir}
+    config = Path.join(dir, "my config.json")
+
+    for override <- [[], ["--sessions-dir", store], ["--sessions-dir=" <> store]] do
+      File.write!(config, JSON.encode!(%{"sessions_dir" => store}))
+      File.chmod!(config, 0o600)
+      flags = ["--config=" <> config, "--no-mouse", "--prompt=once"] ++ override ++ ["--"]
+      assert {:ok, startup} = Options.parse(flags, command: :tui)
+      File.write!(config, JSON.encode!(%{"sessions_dir" => "other", "mouse" => true}))
+      assert :ok = CLI.prepare_restart(startup, receipt, path)
+      args = path |> File.read!() |> JSON.decode!()
+      assert ["-C", ^dir] = Enum.take(args, -2)
+      assert {:ok, options} = Options.parse(Enum.drop(args, -2), command: :tui)
+      assert options.resume == receipt.id
+      assert options.sessions_dir == store
+      assert options.config.path == config
+      refute options.host.mouse
+      refute options.given[:prompt]
+    end
+  end
+
+  @tag :tmp_dir
   test "a restart receipt preserves launch flags but removes one-shot and old resume arguments",
        %{tmp_dir: dir} do
     argv = [
-      "tui",
       "--config",
-      "state dir",
+      "none",
       "--model",
       "openai:gpt-5.6",
       "--prompt",
       "do not repeat",
       "--resume=old",
-      "--cwd",
-      "/old project",
-      "-c"
+      "--sessions-dir",
+      dir
     ]
 
+    assert {:ok, options} = Options.parse(argv, command: :tui)
     path = Path.join(dir, "restart.json")
-    assert :ok = CLI.prepare_restart(argv, %{id: "exact-session", cwd: "/work space"}, path)
+    assert :ok = CLI.prepare_restart(options, %{id: "exact-session", cwd: "/work space"}, path)
     assert {:ok, bytes} = File.read(path)
 
     assert JSON.decode!(bytes) == [
-             "--config",
-             "state dir",
+             "--config=none",
+             "--sessions-dir",
+             dir,
              "--resume",
              "exact-session",
              "-C",
@@ -147,43 +173,44 @@ defmodule Lmx.CLITest do
   @tag :tmp_dir
   test "a restart receipt is owner-only on Unix", %{tmp_dir: dir} do
     path = Path.join(dir, "restart.json")
-    assert :ok = CLI.prepare_restart([], %{id: "exact-session", cwd: dir}, path)
+
+    assert :ok =
+             CLI.prepare_restart(
+               %Options{sessions_dir: dir},
+               %{id: "exact-session", cwd: dir},
+               path
+             )
+
     assert {:ok, %File.Stat{type: :regular, mode: mode}} = File.stat(path)
     assert Bitwise.band(mode, 0o777) == 0o600
   end
 
   @tag :tmp_dir
   test "restart flag values are not mistaken for command names or one-shot flags", %{tmp_dir: dir} do
-    argv = [
-      "--config",
-      "tui",
-      "--model=openai:gpt-5.6",
-      "--prompt=hello",
-      "--recall-key=export.format",
-      "--recall-key",
-      "release.notes",
-      "--agent-memory",
-      "project",
-      "--system",
-      "initial instructions",
-      "--mcp-config",
-      "old.json",
-      "--no-mouse",
-      "--sessions-dir",
-      "my sessions"
-    ]
+    options = %Options{
+      given: [
+        config: "tui",
+        model: "openai:gpt-5.6",
+        prompt: "hello",
+        recall_key: "export.format",
+        recall_key: "release.notes",
+        agent_memory: "project",
+        system: "initial instructions",
+        mcp_config: "old.json",
+        mouse: false
+      ],
+      sessions_dir: Path.join(dir, "my sessions")
+    }
 
     path = Path.join(dir, "restart.json")
-    assert :ok = CLI.prepare_restart(argv, %{id: "changed-session", cwd: "/project"}, path)
+    assert :ok = CLI.prepare_restart(options, %{id: "changed-session", cwd: "/project"}, path)
 
     assert JSON.decode!(File.read!(path)) == [
-             "--config",
-             "tui",
-             "--agent-memory",
-             "project",
+             "--config=tui",
+             "--agent-memory=project",
              "--no-mouse",
              "--sessions-dir",
-             "my sessions",
+             options.sessions_dir,
              "--resume",
              "changed-session",
              "-C",

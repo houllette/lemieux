@@ -8,7 +8,7 @@ defmodule Lemieux.Conversation.Command.Update do
   def spec,
     do: %{
       name: "update",
-      description: "update the installed release or source checkout",
+      description: "update lmx or restart and resume to apply config changes",
       action: :update
     }
 

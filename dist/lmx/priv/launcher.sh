@@ -247,8 +247,10 @@ lmx_restore_terminal
 # Only a successful TUI handoff restarts. Read the current pointer again: the
 # installed update can change both ERTS and the release script. The launcher's
 # lease is reclaimed before boot so activation cannot race that startup window.
-if [ "$lmx_status" -ne 75 ] || [ ! -s "$LMX_RESTART_FILE" ] || [ -z "${LMX_INSTALL_HOME:-}" ]; then break; fi
-lmx_register current
+if [ "$lmx_status" -ne 75 ] || [ ! -s "$LMX_RESTART_FILE" ]; then break; fi
+# An unpacked archive has no installation pointer or lease. A config-only
+# restart there reuses this release and cannot install another one.
+if [ -n "${LMX_INSTALL_HOME:-}" ]; then lmx_register current; fi
 # Boot consumes the argv file on every launch. The private receipt replaces
 # these empty arguments inside the new CLI; never replay the initial prompt.
 rm -f "$LMX_ARGV_FILE"
