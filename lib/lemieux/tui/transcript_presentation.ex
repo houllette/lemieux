@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.TUI.Activity
     alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.ReplayRows
+    alias Lemieux.TUI.Snippets
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.Usage
@@ -223,6 +224,19 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       %{replay | rows: rows, calls: Map.put(replay.calls, call["id"] || "tool", {call, slot})}
     end
 
+    # The TUI sends shell results and undo notes ahead of the prompt. Keep
+    # them visible on replay, outside the block a click copies. Only split
+    # the exact suffix recorded by Effects.prompt_options/2.
+    defp user_rows(%{meta: %{"authored_ranges" => [[start, size]]}}, text)
+         when is_integer(start) and start >= 2 and is_integer(size) and size > 0 and
+                start + size == byte_size(text) and binary_part(text, start - 2, 2) == "\n\n" do
+      context = binary_part(text, 0, start - 2)
+      source = binary_part(text, start, size)
+      split_lines(:lmx, "Attached context\n" <> context) ++ Snippets.message(source)
+    end
+
+    defp user_rows(_entry, text), do: Snippets.message(text)
+
     # A message a stop hook sent the model is the harness talking, not the
     # person; `harness_lines/1` says it in that voice.
     defp entry_lines(%{type: :user, payload: %{"source" => "notification"}}), do: []
@@ -231,7 +245,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       do: [{:lmx, question_answer(payload)}]
 
     defp entry_lines(%{type: :user, payload: %{"text" => text}} = entry) do
-      harness_lines(entry) || split_lines(:you, text)
+      harness_lines(entry) || user_rows(entry, text)
     end
 
     defp entry_lines(%{

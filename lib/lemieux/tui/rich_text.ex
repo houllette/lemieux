@@ -93,6 +93,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
              | :interrupted
              | :hook, String.t()}
             | {:summary, [String.t()]}
+            | {:you, :first | :body | :last, String.t()}
             | {:verification, term(), String.t()}
             | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:compacting, reference(), String.t()}
@@ -132,6 +133,12 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
         {:summary, text} ->
           summary(text, width, theme)
+
+        {:you, text} ->
+          message(:single, text, width, theme)
+
+        {:you, edge, text} ->
+          message(edge, text, width, theme)
 
         {:notice, text} ->
           notice(text, width, theme)
@@ -258,11 +265,24 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         Wrap.wrap([{"  " <> result["summary"], %Style{fg: theme.text.plain}}], width)
     end
 
+    defp message(edge, text, width, theme) do
+      style = %Style{fg: theme.voices.you, modifiers: [:bold]}
+
+      frame = fn label ->
+        Line.new([Span.new(ruled(label, width), style: style)]) |> Map.put(:copy, :decoration)
+      end
+
+      top = if edge in [:single, :first], do: [frame.("╭─ You ")], else: []
+      body = Snippets.prose(text, width, %Style{fg: theme.text.plain, bg: theme.blocks.code_bg})
+      bottom = if edge in [:single, :last], do: [frame.("╰")], else: []
+      top ++ body ++ bottom
+    end
+
     defp styled({:model, text}, theme), do: Inline.parse(text, %Style{}, theme)
     defp styled({:space, ""}, _theme), do: [{"", %Style{}}]
     defp styled({:compact_space, _tick}, _theme), do: [{"", %Style{}}]
 
-    defp styled({:you, text}, theme) do
+    defp styled({:tool_answer, _id, text}, theme) do
       [
         {"› ", %Style{fg: theme.voices.you, modifiers: [:bold]}},
         {text, %Style{fg: theme.voices.you_text}}
@@ -357,8 +377,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       ] ++
         option_description(description, theme)
     end
-
-    defp styled({:tool_answer, _id, text}, theme), do: styled({:you, text}, theme)
 
     defp styled({:tool_code, _id, change, spans}, theme) do
       {marker, style} = diff_marker(change, theme)

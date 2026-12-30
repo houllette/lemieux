@@ -48,16 +48,19 @@ defmodule Lemieux.TUI.RichTextTest do
   end
 
   test "user and lemieux rows get semantic styles without interpreting user markdown" do
-    [user, notice, error] =
+    [top, user, bottom, notice, error] =
       rendered([
         {:you, "send **literally**"},
         {:lmx, "working on it"},
         {:lmx, "error: unavailable"}
       ])
 
-    assert [%{content: "› ", style: %Style{fg: :cyan, modifiers: modifiers}} | _] = user.spans
+    assert [%{content: "╭─ You " <> _, style: %Style{fg: :cyan, modifiers: modifiers}}] =
+             top.spans
+
     assert :bold in modifiers
-    assert Enum.map_join(user.spans, & &1.content) == "› send **literally**"
+    assert text([user]) == "send **literally**"
+    assert text([bottom]) =~ "╰─"
 
     assert Enum.all?(notice.spans, &(&1.style.fg == :gray))
     assert Enum.all?(notice.spans, &(:italic in &1.style.modifiers))

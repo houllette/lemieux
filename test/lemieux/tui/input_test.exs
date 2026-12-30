@@ -816,7 +816,7 @@ defmodule Lemieux.TUI.InputTest do
                {:model, "finished"}
              ]
 
-      assert screen(sent) =~ "finished\n\n› next task"
+      assert screen(sent) =~ ~r/finished\n\n╭─ You ─+\nnext task\n╰─/u
 
       id = Lemieux.Session.id(session)
       assert_receive {:lemieux, ^id, {:finished, :stop}}

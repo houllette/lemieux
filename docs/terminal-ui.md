@@ -978,6 +978,12 @@ The editor highlights the same range that Shift+arrow selects, including
 across soft wraps. Typing replaces it. A drag stays with the pane where it
 started, so releasing a draft selection over the transcript copies nothing.
 
+Each submitted prompt appears in a **You** block. Click the block to copy
+the full message or drag to select part of it. The label and rules stay out
+of the clipboard. Paragraph breaks, indentation and literal Markdown survive
+wrapping, including when you reopen a session. On replay, shell output or
+undo notes attached to a prompt appear above its block and stay out of the copy.
+
 Clicking and releasing a code snippet copies its source, including an
 unfinished block. Frames and fence labels stay out of the clipboard; tabs,
 blank lines and source spacing are retained, and visual wraps are rejoined.

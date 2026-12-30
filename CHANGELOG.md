@@ -15,6 +15,8 @@ API.
   and group into an exploration. (#356)
 - Fit completed-turn summaries on one line. Wider screens show the full
   breakdown, and partial costs always identify the known subtotal. (#360)
+- Show submitted prompts in wrapped **You** blocks on send and replay.
+  Copying preserves the text without the frame. (#361)
 
 ## 1.7.1 — 2026-12-29
 
