@@ -13,6 +13,8 @@ API.
   and nested values survive the private, atomic write. (#353)
 - Leave one blank row before live activity as commands start, finish
   and group into an exploration. (#356)
+- Fit completed-turn summaries on one line. Wider screens show the full
+  breakdown, and partial costs always identify the known subtotal. (#360)
 
 ## 1.7.1 — 2026-12-29
 

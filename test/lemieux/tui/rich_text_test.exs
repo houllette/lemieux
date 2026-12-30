@@ -107,18 +107,50 @@ defmodule Lemieux.TUI.RichTextTest do
     assert [%Line{spans: [%{content: ""}]}] = rendered([{:space, ""}], 10)
   end
 
-  test "summary rows wrap and close the final row with a width-sized rule" do
-    lines = rendered([{:summary, "12s · 2 reqs · 1.5k tok · 2 tool calls"}], 24)
-    rendered_lines = Enum.map(lines, &Enum.map_join(&1.spans, fn span -> span.content end))
+  test "turn summaries fit one row and drop only whole stats as the pane shrinks" do
+    alias Lemieux.TUI.{TestSupport, Turn, Width}
 
-    assert hd(rendered_lines) |> String.starts_with?("── 12s")
-    assert List.last(rendered_lines) |> String.ends_with?("───")
-    assert Enum.all?(rendered_lines, &(String.length(&1) <= 24))
-    assert String.length(List.last(rendered_lines)) == 24
+    session = %{
+      Lemieux.Conversation.new()
+      | spent_usd: nil,
+        measured_spent_usd: 0.01,
+        unmeasured_requests: 22
+    }
 
-    assert Enum.all?(lines, fn line ->
-             Enum.all?(line.spans, &(&1.style.fg == :gray and :dim in &1.style.modifiers))
-           end)
+    state = TestSupport.tui(conversation: session, started_at: 0, clock: fn -> 32_000 end)
+
+    usage = %{
+      state.turn.usage
+      | requests: 5,
+        tool_calls: 4,
+        measured?: true,
+        input: 2600,
+        cache_read: 100_900,
+        output: 1000,
+        tokens: 104_500,
+        rate: {36, 1_000_000},
+        cache_reporting: %{"read" => true, "write" => false}
+    }
+
+    [summary] = Turn.finish_processing(put_in(state.turn.usage, usage)).lines
+
+    for width <- 1..200 do
+      assert [row] = rendered([summary], width)
+      line = text([row])
+      assert Width.of(line) == width
+      assert Enum.all?(row.spans, &(&1.style.fg == :gray and :dim in &1.style.modifiers))
+      if line =~ "$", do: assert(line =~ "$0.01 known" and line =~ "22 unpriced")
+      refute line =~ "write 0"
+      refute line =~ "…"
+    end
+
+    assert text(rendered([summary], 100)) =~
+             "── 32s · 5 reqs · 104.5k tok · 4 tools · 36 tok/s · $0.01 known + 22 unpriced ──"
+
+    assert text(rendered([summary], 200)) =~ "cache read 100.9k, write unavailable"
+    assert text(rendered([summary], 24)) =~ "── 32s · 104.5k tok ──"
+    assert text(rendered([summary], 9)) == "── 32s ──"
+    assert text(rendered([summary], 6)) == "──────"
   end
 
   describe "a delegated child's row" do

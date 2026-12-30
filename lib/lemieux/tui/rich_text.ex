@@ -92,6 +92,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
              | :notice
              | :interrupted
              | :hook, String.t()}
+            | {:summary, [String.t()]}
             | {:verification, term(), String.t()}
             | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:compacting, reference(), String.t()}
@@ -445,23 +446,14 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       )
     end
 
-    defp summary(text, width, theme) do
-      style = output_style(:ok, theme)
+    defp summary(variants, width, theme) do
+      text =
+        case Enum.find(List.wrap(variants), &(Width.of(&1) + 6 <= width)) do
+          nil -> String.duplicate("─", width)
+          stats -> "── " <> stats <> " " <> String.duplicate("─", width - Width.of(stats) - 4)
+        end
 
-      text
-      |> String.split(" · ")
-      |> Enum.reduce([], &summary_segment(&1, &2, width))
-      |> Enum.reverse()
-      |> Enum.flat_map(&Wrap.wrap([{&1, style}], width))
-      |> close_rule(width, style)
-    end
-
-    defp summary_segment(segment, [], _width), do: ["── " <> segment]
-
-    defp summary_segment(segment, [last | rest] = rows, width) do
-      if Width.of(last <> " · " <> segment) <= width - 4,
-        do: [last <> " · " <> segment | rest],
-        else: [segment | rows]
+      [Line.new([Span.new(text, style: output_style(:ok, theme))])]
     end
 
     defp heading(level, text, width, theme) do
@@ -649,21 +641,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     defp context_glyph(:free), do: "░"
     defp context_glyph(_key), do: "█"
-
-    defp close_rule(lines, width, style) do
-      {last, rest} = Elixir.List.pop_at(lines, -1)
-      used = Enum.reduce(last.spans, 0, fn span, total -> total + Width.of(span.content) end)
-      available = max(width - used, 0)
-
-      suffix =
-        case available do
-          0 -> ""
-          1 -> "─"
-          amount -> " " <> String.duplicate("─", amount - 1)
-        end
-
-      rest ++ [%{last | spans: last.spans ++ [%Span{content: suffix, style: style}]}]
-    end
 
     defp output_style(:error, theme), do: %Style{fg: theme.text.error}
     defp output_style(_tone, theme), do: %Style{fg: theme.text.muted, modifiers: [:dim]}
