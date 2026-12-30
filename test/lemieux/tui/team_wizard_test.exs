@@ -119,6 +119,31 @@ defmodule Lemieux.TUI.TeamWizardTest do
     end
   end
 
+  test "a compact paste reaches the planner in full and stays out of the new composer", ctx do
+    script = [draft("first", "Trace retries"), Scripted.complete("Check both paths")]
+    %{app: app} = run = launch(ctx, script, [])
+    goal = String.duplicate("Reproduce the timeout. ", 55) <> "Verify the fix."
+
+    try do
+      tasks = await(app, [{:paste, goal}, "f6"], &match?(%{modal: %{kind: :tasks}}, &1))
+      assert tasks.terminal.pastes
+      assert TUI.Pastes.text(tasks) == goal
+      wizard = await(app, ["g"], &match?(%{modal: %{kind: :team_setup}}, &1))
+      assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == goal
+      brief(app)
+      assert Scripted.requests(run.planner) == []
+      planned = await(app, ["enter"], &review?(&1, 1))
+      assert planned.modal.review.spec.goal == goal
+      assert planned.terminal.pastes == nil
+      assert TUI.Pastes.text(planned) == ""
+      assert Scripted.requests(run.direct) == []
+      assert Scripted.requests(run.member) == []
+    after
+      GenServer.stop(app)
+      Runtime.stop_sessions(ctx.runtime)
+    end
+  end
+
   test "slash commands send literal revisions and open the current draft for confirmation", ctx do
     File.write!(Path.join(ctx.tmp_dir, "private.txt"), "File contents are outside the brief")
 

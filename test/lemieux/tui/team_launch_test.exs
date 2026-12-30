@@ -167,6 +167,7 @@ defmodule Lemieux.TUI.TeamLaunchTest do
     flags = ["--swarm", "--prompt", goal]
     opening = Host.opening_app(options(flags), [], [])
     refute opening[:prompt]
+    assert opening[:team_request] == {"swarm", goal}
     state = mount(ctx, flags)
     assert %{kind: :team_setup} = state.modal
     assert state.history.queued == []

@@ -32,6 +32,20 @@ defmodule Lmx.RestartTest do
     %{receipt: receipt}
   end
 
+  test "restart resumes the current chat without replaying team setup or its routing", ctx do
+    for mode <- ["--team", "--swarm", "--swarm=false", "--no-team"] do
+      flags = if mode == "--no-team", do: [mode], else: [mode, "--team-model", "test:reader"]
+      assert {:ok, options} = Options.parse(~w(--config none) ++ flags, command: :tui)
+      assert :ok = CLI.update_host(options).restart.(%{id: "after-new", cwd: ctx.tmp_dir})
+      argv = ctx.receipt |> File.read!() |> JSON.decode!()
+      assert {:ok, resumed} = Options.parse(Enum.drop(argv, -2), command: :tui)
+      assert resumed.resume == "after-new"
+      assert resumed.given[:team] == if(mode == "--no-team", do: false)
+      refute Keyword.has_key?(resumed.given, :swarm)
+      refute Keyword.has_key?(resumed.given, :team_model)
+    end
+  end
+
   test "restart handles every spelling of continue and preserves repeatable host options", ctx do
     for flags <- [~w(--continue=true), ~w(-c=true), ~w(-cc), ~w(-cm test:other)] do
       args =

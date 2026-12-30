@@ -19,6 +19,7 @@ defmodule Lemieux.CLI.ConfigReload do
   use GenServer
   alias Lemieux.CLI.Browser.Settings, as: BrowserSettings
   alias Lemieux.CLI.{Config, SystemOneCompaction, SystemOneInference}
+  alias Lemieux.CLI.Tasks.Agents
   alias Lemieux.{Harness, Session}
   @live ~w(systemone_compaction systemone_providers)
 
@@ -67,6 +68,7 @@ defmodule Lemieux.CLI.ConfigReload do
     info = Session.info(session)
 
     if info.status == :idle and info.queued_steers == [] and info.queued_follow_ups == [] and
+         Agents.team_settled?(session, info) and
          not Enum.any?(
            Lemieux.Background.list_tree(info.supervisor, info.id),
            &(&1.status == :running)

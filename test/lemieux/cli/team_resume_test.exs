@@ -2,7 +2,7 @@ defmodule Lemieux.CLI.TeamResumeTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.Agent.Team
-  alias Lemieux.CLI.{Diagnostics, Options, ProviderMux, Runtime, TeamPlan, Teams}
+  alias Lemieux.CLI.{ConfigReload, Diagnostics, Options, ProviderMux, Runtime, TeamPlan, Teams}
   alias Lemieux.Conversation.Command
   alias Lemieux.Entry
   alias Lemieux.Extensions.Planning
@@ -79,8 +79,10 @@ defmodule Lemieux.CLI.TeamResumeTest do
     offer = %{"action" => "offer", "task" => "Review the client"}
     assert {:ok, _} = Tool.invoke(tool, offer, %{session: lead, offered?: true})
     assert {:ok, %{"mode" => "swarm"}} = Team.roster(lead)
+    assert {:error, :busy} = ConfigReload.restart_status(lead)
     assert Scripted.requests(ctx.host[:provider]) == []
     assert :ok = Team.stop(lead)
+    assert :current = ConfigReload.restart_status(lead)
     GenServer.stop(lead)
   end
 

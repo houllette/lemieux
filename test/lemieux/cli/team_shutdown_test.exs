@@ -2,6 +2,7 @@ defmodule Lemieux.CLI.TeamShutdownTest do
   use ExUnit.Case, async: true, group: :team_worktrees
 
   alias Lemieux.Agent.Team
+  alias Lemieux.CLI.ConfigReload
   alias Lemieux.CLI.Runtime
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
@@ -31,6 +32,7 @@ defmodule Lemieux.CLI.TeamShutdownTest do
     assert {:ok, %{"members" => [%{"status" => "idle"}]}} =
              Team.command(ctx.parent, %{"action" => "wait"})
 
+    assert {:error, :busy} = ConfigReload.restart_status(ctx.parent)
     assert :ok = Runtime.stop_session(ctx.parent)
     assert %{"id" => team, "members" => [%{"preserved_digest" => digest}]} = saved(ctx, id)
     assert File.exists?(Path.join([dir, team, "artifacts", digest <> ".manifest.json"]))

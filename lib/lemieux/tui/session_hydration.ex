@@ -167,6 +167,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         &(&1.type == :user and &1.payload["stop_hook"] != true and
             &1.payload["source"] != "notification")
       )
+      |> Enum.reject(&match?(%{meta: %{"authored_ranges" => []}}, &1))
       |> Enum.map(&Map.get(&1.payload, "text"))
       |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
       |> Enum.take(limit)

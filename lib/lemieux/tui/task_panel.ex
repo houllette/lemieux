@@ -19,10 +19,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Conversation
     alias Lemieux.TUI
     alias Lemieux.TUI.Choices
-    alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.TaskForm
     alias Lemieux.TUI.TaskModels
     alias Lemieux.TUI.TaskPanel.View
@@ -468,7 +468,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       mode = if action == :start_team, do: "orchestrated", else: "swarm"
 
       if decision(state, :open) == :allow,
-        do: TeamSetup.open(state, mode, Composer.typed_value(state)),
+        do: TeamSetup.open(state, mode, Pastes.text(state)),
         else: state
     end
 

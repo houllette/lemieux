@@ -45,6 +45,7 @@ defmodule Lmx.CLI do
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.ProgramResume
   alias Lemieux.CLI.Startup.Display
+  alias Lemieux.CLI.Teams
   alias Lemieux.Environment.Inherited
 
   @type option ::
@@ -120,11 +121,15 @@ defmodule Lmx.CLI do
   # so a spelling like --continue=true cannot compete with the exact ID.
   # As in Runtime.resume_options/2, leave the model and tools to the
   # transcript. Pin its store even when the new config moves future sessions.
-  @one_shot ~w(resume continue prompt model system mcp_config elixir recall_key sessions_dir)a
+  @one_shot ~w(resume continue prompt model team_model swarm system mcp_config elixir recall_key sessions_dir)a
   @doc false
   @spec prepare_restart(options :: Options.t(), receipt :: map(), path :: Path.t()) ::
           :ok | {:error, term()}
   def prepare_restart(options, %{id: id, cwd: cwd}, path) do
+    # The user may have cancelled setup, switched modes or opened another
+    # chat. Resume the receipt's session under current policy. Keep --no-team.
+    options = Teams.ordinary_options(options)
+
     flags =
       options.given
       |> Keyword.drop(@one_shot)

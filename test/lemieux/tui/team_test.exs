@@ -6,6 +6,7 @@ defmodule Lemieux.TUI.TeamTest do
 
   alias ExRatatui.Frame
   alias Lemieux.Agent.Team
+  alias Lemieux.CLI.ConfigReload
   alias Lemieux.CLI.Tasks
   alias Lemieux.Conversation.Command.Team, as: Command
   alias Lemieux.Entry
@@ -13,6 +14,7 @@ defmodule Lemieux.TUI.TeamTest do
   alias Lemieux.Session
   alias Lemieux.TUI
   alias Lemieux.TUI.TaskPanel
+  alias Lemieux.TUI.Updates
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
@@ -84,6 +86,47 @@ defmodule Lemieux.TUI.TeamTest do
     assert {:noreply, stale} = TUI.handle_info({:team_result, {self(), "old chat"}}, state)
     refute lmx_text(stale) =~ "old chat"
     assert Scripted.requests(lead) == []
+  end
+
+  test "restart can leave a settled reader but rechecks work queued since the last refresh",
+       ctx do
+    launch(ctx.parent, [Scripted.complete("read"), Scripted.complete("rechecked")])
+    settle_team(ctx.parent)
+    owner = self()
+
+    host = %{
+      config_status: &ConfigReload.restart_status/1,
+      restart: fn receipt ->
+        send(owner, {:prepared, receipt})
+        :ok
+      end
+    }
+
+    state = ctx.state |> press("f6") |> loaded() |> press("esc")
+    state = put_in(state.status.update.host, host)
+    state = put_in(state.status.update.phase, :restart)
+    assert [%{agent_type: :team, active?: true, status: "idle"}] = TaskPanel.cache(state).rows
+    assert :ok = Team.pause(ctx.parent)
+
+    assert {:ok, _} =
+             Team.command(ctx.parent, %{
+               "action" => "assign",
+               "name" => "qa",
+               "task" => "Check again"
+             })
+
+    assert {:error, :busy} = ConfigReload.restart_status(ctx.parent)
+    assert Updates.request(state).status.update.phase == :restart
+    refute_received {:prepared, _}
+
+    assert :ok = Team.resume(ctx.parent)
+    settle_team(ctx.parent)
+    assert :current = ConfigReload.restart_status(ctx.parent)
+    assert Updates.request(state).status.update.phase == :restarting
+    id = state.id
+    assert_received {:prepared, %{id: ^id}}
+    assert_received :restart_update
+    assert :ok = Team.stop(ctx.parent)
   end
 
   test "an idle retained member is reachable without a spinner or background polling",

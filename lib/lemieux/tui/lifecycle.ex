@@ -114,7 +114,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp initial_state(opts), do: opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts)
+    defp initial_state(opts) do
+      opts |> Setup.new() |> Setup.sized(opts) |> equipped(opts) |> TeamLaunch.prefill(nil)
+    end
 
     defp mount_started(opts) do
       # Started here rather than handed in, because this process has to be one
@@ -238,6 +240,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Appearance.detected()
         |> hydrate(details)
         |> carry_queue(state)
+        |> TeamLaunch.prefill(state.resume.team_request)
         |> Appearance.retitle()
         |> Setup.welcome(opts[:welcome])
         |> Setup.notices(opts[:notices])
@@ -327,6 +330,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
 
       state
+      |> Pastes.clear()
+      |> TeamLaunch.prefill(nil)
       |> put_in([Access.key!(:resume), :initial_task], task)
       |> put_in([Access.key!(:resume), :startup_status], :loading)
       |> Transcript.say(:lmx, "starting again with #{describe_overrides(overrides)}")
@@ -350,9 +355,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     A key while the session is starting or failed to start.
 
     Everything edits the input box as usual, so a person can type ahead.
-    Enter queues what was typed to be sent when the session is up; after a
-    failure it takes the three commands that still mean something without a
-    session — `/model`, `/provider` and `/quit`.
+    Enter queues an ordinary prompt or leaves a team goal for the setup
+    wizard. After a failure it takes the three commands that still mean
+    something without a session — `/model`, `/provider` and `/quit`.
     """
     @spec starting_key(ExRatatui.Event.Key.t(), TUI.t()) :: reply() | {:stop, TUI.t()}
     def starting_key(event, state) do
@@ -393,6 +398,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
          )}
 
     defp starting_submit(state, ""), do: {:noreply, state}
+
+    # Enter while discovery runs must not queue the proposed team goal as
+    # an ordinary prompt. The wizard takes the editable draft once ready.
+    defp starting_submit(%{resume: %{team_request: {_, _}}} = state, _typed),
+      do: {:noreply, Flash.show(state, "Team setup will open with this draft.")}
 
     defp starting_submit(state, _typed) do
       {:noreply, queued} = History.queue_draft(state)

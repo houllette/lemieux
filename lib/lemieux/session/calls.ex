@@ -51,7 +51,7 @@ defmodule Lemieux.Session.Calls do
       when request in [:compact, :clear, :continue, :refresh, :retry] or
              (is_tuple(request) and
                 elem(request, 0) in ~w(prompt follow_up aside deliver_notification set_model set_standard_model
-                  set_provider set_reasoning_effort set_priority set_fast_mode set_tools
+                  set_provider set_reasoning_effort set_priority set_fast_mode set_tools set_delegation_choice
                   set_tool_access refresh_tools set_request_hooks replace_request_hooks
                   set_mcp_enabled add_mcp_servers
                   remove_mcp_server reconnect_mcp)a) do

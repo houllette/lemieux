@@ -45,6 +45,21 @@ defmodule Lemieux.TUI.TeamSetupTest do
     %{state: put_in(state.resume[:team_setup], setup), provider: provider}
   end
 
+  test "F6 copies the full paste into the goal and cancellation preserves the compact draft",
+       ctx do
+    goal = String.duplicate("Trace the cold path. ", 60) <> "Include timings."
+    assert {:noreply, pasted} = TUI.handle_event(%Paste{content: goal}, ctx.state)
+    label = typed(pasted)
+    assert label =~ "Characters]"
+
+    wizard = pasted |> press("f6") |> loaded() |> press("g")
+    assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == goal
+    cancelled = press(wizard, "esc")
+    assert typed(cancelled) == label
+    assert TUI.Pastes.text(cancelled) == goal
+    assert Scripted.requests(ctx.provider) == []
+  end
+
   test "F6 offers guided startup, copies a draft into its own editor and restores the cursor",
        ctx do
     state = ctx.state |> type("keep this") |> press("left")

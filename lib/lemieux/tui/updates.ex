@@ -271,7 +271,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         idle?(state) and is_binary(state.id) and is_pid(state.session) and
           is_nil(state.resume.down) and is_nil(state.history.revising) and
           is_nil(state.tools.pending_steer) and
-          not Enum.any?(TaskPanel.cache(state).rows, &TaskPanel.active?/1)
+          not Enum.any?(TaskPanel.cache(state).rows, &blocks_restart?/1)
+
+    defp blocks_restart?(%{blocks_restart?: blocks?}), do: blocks?
+    defp blocks_restart?(row), do: TaskPanel.active?(row)
 
     defp restart(state) do
       with_idle_screen(state, fn state ->

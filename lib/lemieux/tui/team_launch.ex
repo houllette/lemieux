@@ -15,22 +15,29 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Provider
     alias Lemieux.Session
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Choices, Composer, Editor, History, Lifecycle, Modal, PromptDispatch}
+    alias Lemieux.TUI.{Choices, Editor, History, Lifecycle, Modal, Pastes, PromptDispatch}
     alias Lemieux.TUI.{TeamModelChoices, TeamSetup, Transcript}
 
     @doc false
     @spec ordinary?(state :: TUI.t()) :: boolean()
     def ordinary?(state), do: not Enum.any?(state.tool_choices.statuses, &(&1.name == "team"))
 
+    @doc "Prefills the editor once, before typing can change or erase the proposed goal."
+    @spec prefill(state :: TUI.t(), previous :: {String.t(), String.t()} | nil) :: TUI.t()
+    def prefill(%{resume: %{team_request: {_, goal}}} = state, nil) when goal != "" do
+      if Pastes.text(state) == "", do: Editor.replace(state.input, goal)
+      state
+    end
+
+    def prefill(state, _previous), do: state
+
     @doc "Holds the initial goal until provider setup and repository trust have finished."
     @spec offer(state :: TUI.t()) :: TUI.t()
-    def offer(%{resume: %{team_request: {mode, goal}}, modal: nil} = state) do
+    def offer(%{resume: %{team_request: {mode, _}}, modal: nil} = state) do
       if History.held?(state.history) do
         state
       else
-        if goal != "" and Composer.typed_value(state) == "", do: Editor.replace(state.input, goal)
-        state = put_in(state.resume.team_request, nil)
-        open(state, mode, if(goal == "", do: Composer.typed_value(state), else: goal))
+        open(put_in(state.resume.team_request, nil), mode, Pastes.text(state))
       end
     end
 
@@ -176,6 +183,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state =
         state
+        |> Pastes.clear()
         |> Modal.close()
         |> Lifecycle.switched(details, sessions, nil)
         |> Transcript.say(:you, goal)

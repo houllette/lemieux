@@ -11,7 +11,8 @@ keeps that default.
 Press **F6** in an idle coding session. Choose **Start team** (**g**) for
 direct assignments or **Start swarm** (**u**) to let members claim work.
 You can also type `/team` or `/team swarm`. With a draft in the composer,
-F6 copies it into the wizard. **Esc** keeps the original chat and draft.
+F6 copies it into the wizard, including the full text of collapsed pastes.
+**Esc** keeps the original chat and draft.
 
 1. **Describe the goal.** Give the lead the result you want and where to
    start. Include any context it needs from the current conversation.
@@ -56,8 +57,11 @@ lmx --team --prompt "Investigate retries and duplicate requests"
 lmx run --swarm --max-total-requests 80 "Review all importers for inconsistent error handling. Compare evidence and report the exceptions."
 ```
 
-`--prompt` prefills the wizard's goal. **`lmx run --team` and
-`lmx run --swarm` start directly** with your configured provider.
+`--prompt` prefills the wizard's goal. While the terminal starts, you can
+edit the goal. Pressing **Enter** during startup leaves it for the wizard.
+
+**`lmx run --team` and `lmx run --swarm` start directly** with your
+configured provider.
 Include the goal, constraints and required checks in the prompt.
 The interactive approval step does not run in this mode.
 
@@ -324,6 +328,12 @@ The current host supplies the member preference again. To change it,
 use **Esc**, **F6**, **n**, then return to review with **F5**.
 Resuming an ordinary conversation keeps its original scope. Start a
 new team from that conversation with **F6**.
+
+In the installed app, `/update` resumes the current session, even if you
+started with `--swarm` and later used `/new`. It keeps `--no-team` and
+reads member defaults from the updated configuration. Idle readers
+permit a restart. Before restarting, resolve open assignments and
+integrate any patches you want to keep, or retire the team with `/team stop`.
 
 A restart restores history. No previous queue, credential or write grant
 is replayed. The lead can explicitly `reopen` a previously settled reader

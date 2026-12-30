@@ -382,10 +382,13 @@ defmodule Lemieux.CLI.TUI do
   @spec opening_app(options :: Options.t(), opts :: keyword(), runtime :: keyword()) ::
           keyword()
   def opening_app(%Options{} = options, opts, runtime) when is_list(opts) and is_list(runtime) do
+    request = team_request(options)
+
     options
     |> app_options(opts, Keyword.put(runtime, :harness, opening_harness(options, opts)))
     |> Keyword.merge(host_fields(options, opts))
-    |> Keyword.put(:prompt, unless(Teams.requested_mode(options), do: options.given[:prompt]))
+    |> Keyword.put(:team_request, request)
+    |> Keyword.put(:prompt, unless(request, do: options.given[:prompt]))
   end
 
   defp opening_harness(options, opts) do

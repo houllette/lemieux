@@ -224,6 +224,26 @@ defmodule Lemieux.CLI.Tasks.Agents do
 
   defp restricted?(_payload, _parent), do: false
 
+  @doc "Check the live team, including unclaimed offers that have no member row."
+  @spec team_settled?(parent :: pid(), info :: Session.info()) :: boolean()
+  def team_settled?(parent, info) do
+    # A restart must not abandon queued work or an unintegrated checkout.
+    # Skip the transcript fallback for ordinary sessions and archived teams.
+    with {:ok, _} <- Team.lookup(info.supervisor, info.id),
+         {:ok, team} <- Team.roster(parent) do
+      not Enum.any?(team["tasks"], &(&1["status"] in ~w(pending queued running))) and
+        not Enum.any?(team["members"], &holds_work?/1)
+    else
+      {:error, :no_team} -> true
+      {:error, _} -> false
+    end
+  end
+
+  # An idle reader remains selectable for follow-ups. Its transcript is
+  # enough to reopen it. An idle writer still owns a separate checkout.
+  defp holds_work?(%{"status" => "idle", "paths" => []}), do: false
+  defp holds_work?(member), do: member["status"] in ~w(running queued idle blocked)
+
   defp team_rows(parent, parent_id) do
     case Team.roster(parent) do
       {:ok, team} -> Enum.map(team["members"], &team_member(&1, team, parent_id))
@@ -252,6 +272,7 @@ defmodule Lemieux.CLI.Tasks.Agents do
       status: status,
       status_label: Record.status_name(status),
       active?: active?,
+      blocks_restart?: active? and holds_work?(member),
       running?: active? and status == "running",
       elapsed: if(active? or not is_nil(row.finished_at), do: row.elapsed, else: ""),
       steerable?: active?,
