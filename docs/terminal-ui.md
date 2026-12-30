@@ -1225,9 +1225,25 @@ Output is still cut to its head and tail in the transcript, and Ctrl-O opens
 
 The model's plan (the `todo` tool's `lemieux.plan` entries) is drawn by
 `Lemieux.TUI.PlanPanel` above the input while a task is open, centred on the
-step in progress, live and when a session is loaded. Messages from the check
-after edits (`[lmx verify]`, from `Lemieux.Extensions.Verify`) are drawn as
-their own row type, marked `✓`, rather than as something the person typed.
+step in progress, live and when a session is loaded.
+
+While a check after edits runs, **Answer pending** marks the first answer.
+The result replaces that line. If the check leads to more work, **Findings**
+marks an investigation and **Revised answer** marks a subsequent change.
+The original failure or timeout stays visible even if the model concludes
+it predates the edit. **Task update** names a late result. Only an authorized
+continuation gets a separate **Follow-up** heading. A denied follow-up
+shows the reason. If an idle session has a check start but no final result
+on disk, reopening it marks that check **Verification incomplete**.
+You can paste a log beginning with `[lmx verify]` and it stays a **You**
+message when you reopen the session.
+
+During a follow-up the tools stream as usual. Once it settles, the heading
+counts routine calls and keeps the answer beside the findings. This also
+applies on resume. Failed calls and questions stay visible. F6 Tasks shows
+the retained check logs, Ctrl-O pages recent tool output, and `lmx log
+SESSION --jsonl` includes the full saved entries.
+
 Every other stop hook's message (`Lemieux.Extensions.Continuation` sending the
 model back to its plan or past a cut-off answer, or a command hook's feedback)
 is drawn marked `↻`, without its `[lmx …]` tag. A prompt that still ends at the

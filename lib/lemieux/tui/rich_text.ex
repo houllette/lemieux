@@ -95,6 +95,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
             | {:summary, [String.t()]}
             | {:you, :first | :body | :last, String.t()}
             | {:verification, term(), String.t()}
+            | {:handoff, :task | :review | :settled, String.t()}
             | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:compacting, reference(), String.t()}
             | {:compact_space, reference()}
@@ -254,6 +255,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       colour = if success?, do: theme.children.ok, else: theme.children.fail
 
       heading = [
+        {"Task update · ", %Style{fg: theme.voices.activity}},
         {if(success?, do: "✓ ", else: "! "), %Style{fg: colour, modifiers: [:bold]}},
         {result["name"], %Style{fg: theme.children.name, modifiers: [:bold]}},
         {"  " <> result["status"], %Style{fg: colour, modifiers: [:bold]}},
@@ -261,8 +263,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
          %Style{fg: theme.text.muted}}
       ]
 
-      Wrap.wrap(heading, width) ++
-        Wrap.wrap([{"  " <> result["summary"], %Style{fg: theme.text.plain}}], width)
+      Wrap.wrap(heading ++ [{" · " <> result["summary"], %Style{fg: theme.text.plain}}], width)
     end
 
     defp message(edge, text, width, theme) do
@@ -305,8 +306,19 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {text, %Style{fg: theme.text.muted, modifiers: [:italic, :dim]}}
       ]
 
+    defp styled({:verification, {:pending, _id}, command}, theme),
+      do:
+        styled(
+          {:verification, nil,
+           "Answer pending · verifying #{command} · F6 Tasks to inspect or stop"},
+          theme
+        )
+
     defp styled({:verification, _id, text}, theme),
       do: [{text, %Style{fg: theme.voices.activity}}]
+
+    defp styled({:handoff, _kind, text}, theme),
+      do: [{text, %Style{fg: theme.voices.activity, modifiers: [:bold]}}]
 
     # Any other stop hook sending the model back to work — an unfinished plan,
     # an answer cut off, a host's own rule — in the same voice, with a mark

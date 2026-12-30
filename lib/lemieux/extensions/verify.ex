@@ -54,7 +54,10 @@ defmodule Lemieux.Extensions.Verify do
   is read from the transcript, never kept in a process: it survives resume,
   and a cancelled check leaves nothing half-updated. The toggle and the last
   result are a session document (`lemieux.verify`), so a screen that
-  follows `{:entry, entry}` events can show them.
+  follows `{:entry, entry}` events can show them. A review without another
+  observed change keeps the original result and logs. Its separate review
+  outcome lets a reopened screen distinguish an investigation from a fix
+  without guessing from tool names or model prose.
 
   ## Where it runs
 
@@ -278,6 +281,33 @@ defmodule Lemieux.Extensions.Verify do
   @spec marker() :: String.t()
   def marker, do: @marker
 
+  # Before stop hooks carried a mark, Verify wrote the failed check right
+  # before its repair message. Match that old pair in memory. A person can
+  # paste even the exact feedback into a new prompt without spending a
+  # repair attempt or losing their message when reopening the session.
+  @doc false
+  @spec mark_legacy_feedback(entries :: [Entry.t()]) :: [Entry.t()]
+  def mark_legacy_feedback(entries), do: Enum.scan(entries, nil, &legacy_entry/2)
+
+  defp legacy_entry(
+         %{type: :user, payload: %{"text" => @marker <> _rest = text}} = entry,
+         %{
+           type: :extension_state,
+           payload: %{
+             "namespace" => @namespace,
+             "value" => %{"last" => %{"status" => status, "command" => command} = last}
+           }
+         }
+       )
+       when status in ["failed", "timed_out", "output_limit"] and is_binary(command) and
+              not is_map_key(last, "through_seq") do
+    if String.starts_with?(text, @marker <> " After your changes, `#{command}` ("),
+      do: put_in(entry.payload["stop_hook"], true),
+      else: entry
+  end
+
+  defp legacy_entry(entry, _previous), do: entry
+
   @doc """
   Turns verification on or off for this session, from now on — what a host's
   `/verify` does. Recorded in the transcript, so it survives resume.
@@ -323,11 +353,12 @@ defmodule Lemieux.Extensions.Verify do
     with {:ok, document} <- Session.document(session, @namespace),
          true <- enabled?(config, document.value),
          %{entries: entries} <- Session.snapshot(session, :timer.seconds(30)) do
-      run = current_run(entries)
+      newest = entries |> mark_legacy_feedback() |> Enum.reverse()
+      run = current_run(newest)
       through = get_in(document.value || %{}, ["last", "through_seq"]) || -1
       since = run |> since_last_check() |> Enum.filter(&(&1.seq > through))
       effects = effects(config, session, since)
-      evidence = evidence(entries, since, effects, config)
+      evidence = evidence(newest, since, effects, config)
       verify(config, context, cwd, run, since, effects, evidence)
     else
       _skip -> :allow
@@ -347,6 +378,8 @@ defmodule Lemieux.Extensions.Verify do
         if used == 0 do
           skip = no_changes(evidence["unobserved"])
           record(session, Map.merge(skip, evidence), no_discovery())
+        else
+          record_review(session, evidence)
         end
 
         :allow
@@ -368,6 +401,19 @@ defmodule Lemieux.Extensions.Verify do
 
       true ->
         discover_and_check(config, context, cwd, since, effects, evidence, used)
+    end
+  end
+
+  defp record_review(session, evidence) do
+    with {:ok, %{value: %{"last" => last}}} <- Session.document(session, @namespace),
+         true <- last["prompt_id"] == evidence["prompt_id"] do
+      review = %{
+        "outcome" => if(evidence["unobserved"] == [], do: "unchanged", else: "unknown"),
+        "through_seq" => evidence["through_seq"],
+        "unobserved" => evidence["unobserved"]
+      }
+
+      record_latest(session, Map.put(last, "review", review))
     end
   end
 
@@ -470,19 +516,19 @@ defmodule Lemieux.Extensions.Verify do
     end
   end
 
-  defp evidence(entries, since, effects, config) do
+  defp evidence([latest | _] = newest, since, effects, config) do
     changes =
       for %Entry{type: :tool_result} = entry <- since,
           edit?(entry, config.editing_tools, effects),
           do: receipt(entry, effects)
 
-    prompt = entries |> Enum.reverse() |> Enum.find(&prompt?/1)
+    prompt = Enum.find(newest, &prompt?/1)
 
     %{
       "changes" => changes,
       "unobserved" => unobserved(since, effects, config.checkpoints),
       "prompt_id" => prompt && prompt.id,
-      "through_seq" => List.last(entries).seq
+      "through_seq" => latest.seq
     }
   end
 
@@ -605,24 +651,21 @@ defmodule Lemieux.Extensions.Verify do
 
   # Everything since the person last spoke. A message any stop hook wrote —
   # this one's, or another's sending the model back to its plan — is a
-  # continuation, not a prompt, so it does not end the run. The marker
-  # check is for transcripts written before the session marked them.
-  defp current_run(entries) do
-    entries
-    |> Enum.reverse()
+  # continuation, so it does not end the run.
+  defp current_run(newest) do
+    newest
     |> Enum.take_while(&(not prompt?(&1)))
     |> Enum.reverse()
   end
 
-  defp prompt?(%Entry{type: :user} = entry) do
-    not Transcript.stop_hook?(entry) and not ours?(entry)
-  end
-
+  defp prompt?(%Entry{type: :user} = entry), do: not Transcript.stop_hook?(entry)
   defp prompt?(_entry), do: false
 
   defp continuations(run), do: Enum.count(run, &ours?/1)
 
-  defp ours?(%Entry{type: :user, payload: %{"text" => @marker <> _rest}}), do: true
+  defp ours?(%Entry{type: :user, payload: %{"text" => @marker <> _rest}} = entry),
+    do: Transcript.stop_hook?(entry)
+
   defp ours?(_entry), do: false
 
   defp since_last_check(run) do

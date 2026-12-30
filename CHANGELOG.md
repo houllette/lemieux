@@ -22,6 +22,10 @@ API.
 - Skip verification quietly when a command never ran or the workspace
   was unchanged. Missing observations identify the tool and cause.
   Hosts can read the optional `unobserved` list on a verification result. (#357)
+- Mark answers pending during checks, distinguish findings from repairs
+  and label late task updates. Pasted verification logs stay visible as
+  user messages on replay. New verification records may include a
+  `review` outcome with the original check result. (#364)
 
 ## 1.7.1 — 2026-12-29
 

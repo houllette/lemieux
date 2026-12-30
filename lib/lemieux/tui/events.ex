@@ -16,6 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Followup
+    alias Lemieux.TUI.Handoff
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
@@ -352,7 +353,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       elapsed = Screen.elapsed(state)
 
-      state = Turn.finish_processing(state)
+      state = state |> Handoff.settle() |> Turn.finish_processing()
       finish_attention(state, reason, elapsed)
     end
 
@@ -399,6 +400,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
            effects
          ),
          do: {Transcript.say(state, :lmx, "error: " <> Diagnostic.message(diagnostic)), effects}
+
+    # A denied notification prompt ends in an error entry before a turn
+    # starts. There is no :finished event to settle its pending heading.
+    defp present_event(
+           %{turn: %{started_at: nil}} = state,
+           {:entry, %{type: :error, payload: %{"reason" => reason}}},
+           effects
+         )
+         when is_binary(reason) do
+      case Handoff.settle(state) do
+        ^state -> {state, effects}
+        settled -> {Transcript.say(settled, :lmx, "error: " <> reason), effects}
+      end
+    end
 
     defp present_event(%{turn: %{compacting: %{}}} = state, {:compacted, _data}, effects) do
       report = first_say(effects)
@@ -600,11 +615,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
             }},
            effects
          ) do
-      state = Transcript.complete_tasks(state, value["background_results"] || [])
+      {results, rows} = TranscriptPresentation.notification_view(value)
 
       state =
         state
-        |> Transcript.append_rows(TranscriptPresentation.notification_rows(value))
+        |> Transcript.complete_tasks(results)
+        |> Transcript.append_rows(rows)
         |> Notify.result()
 
       {state, effects}
@@ -620,7 +636,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            effects
          ) do
       rows = TranscriptPresentation.verification_rows(entry, state.lines)
-      {Transcript.append_rows(state, rows), effects}
+      {Handoff.verify(state, entry, rows), effects}
     end
 
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),

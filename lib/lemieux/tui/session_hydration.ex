@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     """
 
     alias Lemieux.Conversation
+    alias Lemieux.Extensions.Verify
     alias Lemieux.ModelSpec
     alias Lemieux.TUI.AccessProgram
     alias Lemieux.TUI.Assistant
@@ -29,10 +30,11 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       # idempotent over an already merged list, so the resolved commands are
       # handed back in as the host's.
       conversation = conversation(state.conversation, snapshot)
+      entries = Verify.mark_legacy_feedback(snapshot.entries)
 
       lines =
-        snapshot.entries
-        |> TranscriptPresentation.newest_first(opts.view)
+        entries
+        |> TranscriptPresentation.newest_first(Map.put(opts.view, :busy?, conversation.busy?))
         |> restore_question_rows(conversation.question)
 
       %{
@@ -68,7 +70,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
           # The session's own inputs for up-arrow; what other sittings typed
           # stays where Ctrl-R finds it, with the file it is appended to.
           history: %{
-            entries: remembered(snapshot.entries, opts.history_limit),
+            entries: remembered(entries, opts.history_limit),
             index: nil,
             draft: nil,
             queued: [],
@@ -160,7 +162,10 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     defp remembered(entries, limit) do
       entries
       |> Enum.reverse()
-      |> Enum.filter(&(&1.type == :user))
+      |> Enum.filter(
+        &(&1.type == :user and &1.payload["stop_hook"] != true and
+            &1.payload["source"] != "notification")
+      )
       |> Enum.map(&Map.get(&1.payload, "text"))
       |> Enum.filter(&(is_binary(&1) and String.trim(&1) != ""))
       |> Enum.take(limit)
