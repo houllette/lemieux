@@ -38,9 +38,10 @@ defmodule Lemieux.CLI.Config.Validation do
                                 input_per_million output_per_million)
   @systemone_typesafe_fields ~w(api_key model input_per_million output_per_million)
   @systemone_ixway_fields ~w(base_url model input_per_million output_per_million)
-  @shipped_extensions ~w(mcp interactive web browser elixir workspace delegation a2a systemone_compaction systemone_inference
-                         environment_context planning continuation verify budget search
-                         apply_patch checkpoints mcp_discovery capture watches learning agent_memory project_memory)
+  @shipped_extensions ~w(mcp interactive web browser elixir workspace delegation session_summary a2a a2ui
+                         systemone_compaction systemone_inference environment_context planning continuation
+                         verify budget search apply_patch checkpoints mcp_discovery capture watches
+                         learning agent_memory project_memory)
 
   @doc "Translates an input modality that passed validation into its catalog atom."
   @spec modality!(name :: String.t()) :: :text | :image | :pdf

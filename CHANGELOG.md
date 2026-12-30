@@ -9,6 +9,8 @@ API.
 
 ## Unreleased
 
+- Honor `session_summary` and `a2ui` in `disabled_extensions` so you can
+  skip automatic session gists or leave out the diagram preview tool.
 - Keep personal settings indented when lmx saves a change. Unknown fields
   and nested values survive the private, atomic write. (#353)
 - Leave one blank row before live activity as commands start, finish

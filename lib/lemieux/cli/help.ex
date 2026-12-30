@@ -355,7 +355,7 @@ defmodule Lemieux.CLI.Help do
       disabled_extensions   shipped extensions to leave out: planning, verify,
                             continuation, budget, search, apply_patch,
                             checkpoints, environment_context, mcp_discovery,
-                            elixir, delegation, …
+                            elixir, delegation, session_summary, a2ui, …
     """
   end
 

@@ -283,14 +283,20 @@ The default [permission policy](#permissions) is `auto`, with an OS
 Hooks remain off unless selected explicitly.
 
 `"disabled_extensions"` leaves shipped extensions out by name: `planning`,
-`continuation`, `verify`, `search`, `apply_patch`, `checkpoints`, `capture`,
-`environment_context`, `mcp_discovery`, `mcp`, `interactive`, `web`, `elixir`,
+`continuation`, `verify`, `budget`, `search`, `apply_patch`, `checkpoints`,
+`capture`, `learning`, `watches`, `environment_context`, `mcp_discovery`,
+`mcp`, `interactive`, `web`, `browser`, `elixir`,
 `workspace`, `delegation`, `session_summary` (one session-gist request after
 two completed interactive exchanges), `a2a`, `agent_memory` (the memory
 recipe), `project_memory` (workspace enrollment, keeping session memory),
 `a2ui` (terminal visualization instructions),
 `systemone_compaction`, and `systemone_inference`. Your own
 extensions and an embedding host's policy are not affected.
+
+To skip the request for a session gist after the second exchange, set
+`"disabled_extensions": ["session_summary"]`. The picker can still show
+the first prompt. This setting is independent of [prompt suggestions](#prompt-suggestions).
+Adding `"a2ui"` to the list also omits the diagram preview tool.
 
 ### Running with no configuration
 
