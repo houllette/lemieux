@@ -84,6 +84,7 @@ defmodule Lemieux.CLI.ProgramResume do
     :permission_mode,
     :max_turns,
     :max_requests,
+    :time_limit,
     :max_cost_usd,
     :max_total_requests,
     :max_total_cost_usd

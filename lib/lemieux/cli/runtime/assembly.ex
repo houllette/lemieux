@@ -175,7 +175,8 @@ defmodule Lemieux.CLI.Runtime.Assembly do
   defp unchanged?(harness, original, base) do
     base == (harness.tools || Tools.default()) and original.system == harness.system and
       is_nil(harness.max_turns) and is_nil(harness.max_requests) and
-      is_nil(harness.max_cost_usd) and is_nil(harness.job_limits)
+      is_nil(harness.max_cost_usd) and is_nil(harness.job_limits) and
+      is_nil(harness.time_limit_at_ms)
   end
 
   defp name({module, _opts}), do: inspect(module)

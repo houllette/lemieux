@@ -59,7 +59,10 @@ defmodule Lemieux.CLI.Errors do
   def category(stop_reason, nil) when stop_reason in [:stop, :end_turn], do: :ok
   def category(:cancelled, _error), do: :cancelled
   def category({:budget, _payload}, _error), do: :limit
-  def category(reason, _error) when reason in [:max_turns, :no_progress], do: :limit
+
+  def category(reason, _error) when reason in [:max_turns, :no_progress, :deadline_exceeded],
+    do: :limit
+
   def category(_stop_reason, error) when not is_nil(error), do: error_category(error)
   def category(_stop_reason, _error), do: :other
 
@@ -67,6 +70,7 @@ defmodule Lemieux.CLI.Errors do
   @spec error_category(reason :: term()) :: category()
   def error_category({:missing_api_key, _provider, _hint}), do: :auth
   def error_category({:budget, _payload}), do: :limit
+  def error_category(:deadline_exceeded), do: :limit
   def error_category({:session_locked, _holder}), do: :other
   def error_category({:unknown_model, _spec, _hint}), do: :usage
 
@@ -151,6 +155,12 @@ defmodule Lemieux.CLI.Errors do
 
   def describe({:unknown_model, spec, hint}, context),
     do: unknown_model(spec, hint, Keyword.get(context, :program, "lmx"))
+
+  def describe(:deadline_exceeded, _context),
+    do: "The session reached its time limit. Start a new session to continue working."
+
+  def describe(:nothing_to_retry, _context),
+    do: "No failed provider request to retry in this session."
 
   def describe(:stale_resume, _context),
     do: "The transcript changed during startup. Resume again to use its latest settings."

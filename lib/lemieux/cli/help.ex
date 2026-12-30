@@ -128,7 +128,7 @@ defmodule Lemieux.CLI.Help do
     Common options:
       -m, --model PROVIDER:MODEL    #{model_option()}
       -c, --continue                Resume the newest session from this directory
-          --resume SESSION          Resume a session by id or name (wayne-gretzky)
+          --resume SESSION          Resume by id or name. lmx run allows --retry
       -C, --cwd DIR                 Work in DIR instead of the current directory
           --permission-mode MODE    ask, accept_edits, auto, full_auto, read_only
                                     Default: auto (lmx help permissions)
@@ -137,13 +137,13 @@ defmodule Lemieux.CLI.Help do
           --max-total-requests N    Whole-job request ceiling (children included)
           --max-total-cost-usd N    Whole-job dollar ceiling, including paid tools
           --max-turns N             Model turns per prompt (default 400)
+          --time-limit DURATION     Session limit (e.g. 15m). Offline time counts.
           --output-format F         lmx run only: text | json | stream-json
           --config PATH|none        Settings file (default ~/.lmx/config.json)
           --router MODE             Routing: direct, ixway or a route (LMX_ROUTER)
           --ixway URL               Ixway (LMX_IXWAY_URL and IXWAY_API_KEY)
           --base-url URL            Provider API gateway (or set $LMX_BASE_URL)
-      -h, --help                    Show this message
-      -v, --version                 Show the version
+      -h, --help | -v, --version    Show help or the installed version
 
     #{claude_code()}
     Exit status (lmx run): 0 answered, 1 other, 2 usage, 3 credentials,
@@ -633,6 +633,10 @@ defmodule Lemieux.CLI.Help do
     lists sessions by last activity. A transcript is written by one lmx at
     a time; opening one that is already open says where.
 
+    After a provider failure, type /retry or use lmx run --resume SESSION --retry
+    without a prompt. This reuses recorded tool results. A --time-limit cutoff
+    and the remaining request allowance of a timed session survive restart.
+
       lmx log SESSION [--jsonl]    print it, or every entry as JSON lines
       lmx request SESSION ID       print one recorded model request
       lmx fork SESSION [CUT]       copy it, printing the new id; CUT is
@@ -774,6 +778,9 @@ defmodule Lemieux.CLI.Help do
           --max-total-cost-usd N Whole-job dollar ceiling, including paid tools
                            Limits also accept LMX_MAX_TURNS, LMX_MAX_REQUESTS,
                            LMX_MAX_COST_USD and personal config settings.
+          --time-limit DURATION
+                           End the session's work after a positive whole number
+                           of ms, s, m or h (e.g. 15m). Time offline counts.
       -m, --model SPEC     Model to use (or $LMX_MODEL; without one, the model
                            the terminal UI last started on because you named
                            it, else one your keys or a local Ollama can
@@ -789,6 +796,8 @@ defmodule Lemieux.CLI.Help do
           --system TEXT    System prompt
           --resume SESSION Continue a stored session, by id or by its name
                            (e.g. wayne-gretzky, shown when it started)
+          --retry          lmx run only. With --resume SESSION, retry the last
+                           failed provider request without another prompt.
           --prompt TEXT    Terminal UI only: send TEXT as the first message
                            once the session is up (--prompt=TEXT when it
                            starts with a dash); lmx run takes its prompt as

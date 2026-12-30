@@ -13,7 +13,12 @@ defmodule Lemieux.CLI.Runtime.Inputs do
   @spec resolve(options :: Options.t(), recorded :: map(), overrides :: keyword()) ::
           {String.t(), keyword()}
   def resolve(options, recorded, overrides) do
-    opts = options |> Options.limits() |> Limits.restore(recorded) |> Limits.merge(overrides)
+    opts =
+      options
+      |> Options.limits()
+      |> Limits.restore(recorded, overrides[:clock])
+      |> Limits.merge(overrides)
+
     {requested_model(options, recorded), opts}
   end
 

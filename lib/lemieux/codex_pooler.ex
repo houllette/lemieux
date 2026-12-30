@@ -310,6 +310,14 @@ defmodule Lemieux.CodexPooler do
           :max_retries
         ])
 
+      # A transparent HTTP retry would consume another Pooler attempt
+      # without consulting the timed session's clock or request allowance.
+      # Let the session handle retries so each attempt is recorded.
+      generation =
+        if request.context[:time_limited?],
+          do: Keyword.put(generation, :max_retries, 0),
+          else: generation
+
       {:ok,
        {model,
         generation ++

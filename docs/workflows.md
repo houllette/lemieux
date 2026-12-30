@@ -139,11 +139,13 @@ work, and the check runs once the plan is finished.
 
 ## Tell the model what is left
 
-A host can bound a session with `:max_requests`, or with a deadline it
-enforces itself and passes as `:deadline_ms`. Nothing told the model, which
-then worked as though it had all the time it wanted: a benchmark task ended
-at its hour with a working model in `/tmp` and none where the task required
-it. `Lemieux.Extensions.Budget` appends a notice starting `[lmx budget]` to
+Set a [session time limit](cli.md#session-time-limit) with
+`lmx --time-limit 15m`. A host can set `:time_limit_at_ms` to an absolute
+UTC cutoff, set `:max_requests`, or supply an advisory `:deadline_ms` that
+it enforces itself. The default budget extension tells the model a fixed
+cutoff and lets it check UTC using `curr_time`.
+
+`Lemieux.Extensions.Budget` appends a notice starting `[lmx budget]` to
 a tool result after each of 50%, 75% and 90% of the budget is used (of the time or the
 requests, whichever is further along), saying what is left:
 

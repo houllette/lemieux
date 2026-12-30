@@ -2,10 +2,12 @@ defmodule Lemieux.CodexPoolerTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.CLI.{Config, Options, ProviderMux, Routes, Runtime, TUI}
+  alias Lemieux.Clock.Manual
   alias Lemieux.{CodexPooler, Entry, Provider, Request, Session, Store, Usage}
   alias Lemieux.Providers.ReqLLM, as: Adapter
   alias Lemieux.Tools.Read
   alias LemieuxTest.HTTPFixture
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
   @model "codex_pooler:pool-model"
@@ -190,6 +192,114 @@ defmodule Lemieux.CodexPoolerTest do
 
     assert {:error, {:reasoning_effort_unsupported, ^spec, "persistent", _}} =
              request(provider, spec, reasoning_effort: "persistent")
+  end
+
+  test "a failed Astra handoff replays one ordinary clock call and the original cutoff", %{
+    tmp_dir: dir
+  } do
+    now = 1_900_000_000_000
+    clock = start_supervised!({Manual, now: now})
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
+    path = config(dir, interrupted_clock_server())
+
+    base = [
+      "run",
+      "--config",
+      path,
+      "--bare",
+      "--no-delegate",
+      "--no-sandbox",
+      "--output-format",
+      "json"
+    ]
+
+    spec = "codex_pooler:gpt-6.3-astra"
+    host = [cwd: dir, supervisor: runtime, store: store, clock: clock, provider_retry: false]
+
+    first =
+      LemieuxTest.CLI.lmx(
+        base ++ ["--model", spec, "--max-requests", "3", "--time-limit", "90s", "Check UTC."],
+        [reasoning_effort: "low"] ++ host
+      )
+
+    assert first.status == {:error, 6}
+    assert %{"session_id" => id} = JSON.decode!(first.stdout)
+    assert_receive {:wire, "/prefix/v1/responses", _, initial}
+    assert_receive {:wire, "/prefix/v1/responses", _, interrupted}
+
+    Manual.advance(clock, 35_000)
+    retried = LemieuxTest.CLI.lmx(base ++ ["--resume", id, "--retry"], host)
+    assert retried.status == :ok
+    assert %{"text" => "ok", "session_id" => ^id} = JSON.decode!(retried.stdout)
+    assert_receive {:wire, "/prefix/v1/responses", _, resumed}
+
+    cutoff = DateTime.to_iso8601(DateTime.from_unix!(now + 90_000, :millisecond))
+
+    for raw <- [initial, interrupted, resumed] do
+      body = JSON.decode!(raw)
+      assert %{"model" => "gpt-6.3-astra", "store" => false, "stream" => true} = body
+      assert get_in(body, ["reasoning", "effort"]) == "low"
+      assert raw =~ cutoff
+      refute get_in(body, ["reasoning", "experimental"])
+      refute Map.has_key?(body, "previous_response_id")
+      refute Enum.any?(body["tools"], &(&1["type"] == "clock"))
+      assert [%{"type" => "function"}] = Enum.filter(body["tools"], &(&1["name"] == "curr_time"))
+    end
+
+    replay = JSON.decode!(resumed)["input"]
+    assert replay == JSON.decode!(interrupted)["input"]
+
+    assert [
+             %{"name" => "curr_time", "call_id" => "call_1"},
+             %{"type" => "function_call_output", "call_id" => "call_1", "output" => utc}
+           ] =
+             Enum.filter(replay, &(&1["type"] in ["function_call", "function_call_output"]))
+
+    assert utc =~ DateTime.to_iso8601(DateTime.from_unix!(now, :millisecond))
+    assert {:ok, entries} = Store.read(store, id)
+    assert length(Enum.filter(entries, &(&1.type == :tool_result))) == 1
+    assert length(Enum.filter(entries, &(&1.type == :request))) == 3
+  end
+
+  defp interrupted_clock_server do
+    counter = :atomics.new(1, [])
+
+    reply = fn ->
+      case :atomics.add_get(counter, 1, 1) do
+        1 -> tool_call("curr_time", %{})
+        # Close the connection after reading the request, before sending headers.
+        2 -> :sent
+        _ -> answer()
+      end
+    end
+
+    server(catalog([%{"id" => "gpt-6.3-astra", "context_length" => 200_000}]), 12, reply: reply)
+  end
+
+  test "a time limit cannot enable native persistent reasoning on Pooler", %{tmp_dir: dir} do
+    spec = "codex_pooler:gpt-6.3-astra"
+    path = config(dir, server(catalog([%{"id" => "gpt-6.3-astra"}]), 4, reply: answer()))
+    config = path |> File.read!() |> JSON.decode!()
+
+    File.write!(
+      path,
+      JSON.encode!(put_in(config, ["providers", "codex_pooler", "effort"], "persistent"))
+    )
+
+    %{runtime: runtime, store: store} = SessionFixtures.runtime(dir)
+
+    result =
+      LemieuxTest.CLI.lmx(
+        ["run", "--bare", "--config", path, "--model", spec, "--time-limit", "15m", "hello"],
+        cwd: dir,
+        store: store,
+        supervisor: runtime,
+        provider_retry: false
+      )
+
+    assert match?({:error, _}, result.status)
+    assert result.stderr =~ "persistent"
+    refute_receive {:wire, "/prefix/v1/responses", _, _}, 50
   end
 
   test "a pool without the native catalog keeps ordinary service available" do
@@ -386,6 +496,9 @@ defmodule Lemieux.CodexPoolerTest do
             path == "/prefix/backend-api/codex/models" ->
               %{status: 404, body: "{}"}
 
+            is_function(reply, 0) ->
+              reply.()
+
             reply ->
               reply
 
@@ -396,15 +509,18 @@ defmodule Lemieux.CodexPoolerTest do
               tool_call()
           end
 
-        Map.put_new(result, :headers, [])
+        fixture_response(result)
       end,
       requests: requests
     )
   end
 
-  defp tool_call do
-    args = JSON.encode!(%{path: "fixture"})
-    item = %{type: "function_call", id: "fc_1", call_id: "call_1", name: "read", arguments: args}
+  defp fixture_response(:sent), do: :sent
+  defp fixture_response(result), do: Map.put_new(result, :headers, [])
+
+  defp tool_call(name \\ "read", arguments \\ %{path: "fixture"}) do
+    args = JSON.encode!(arguments)
+    item = %{type: "function_call", id: "fc_1", call_id: "call_1", name: name, arguments: args}
 
     stream(
       [

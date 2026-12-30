@@ -155,8 +155,8 @@ defmodule Lemieux.Session.Accounting do
           emit :: Provider.emit(),
           fetch :: (-> {:ok, Provider.t(), Request.t()} | {:error, term()})
         ) :: :ok | {:error, term()}
-  def run_admitted(%{limiter: nil}, _params, metadata, emit, fetch),
-    do: dispatch(fetch, metadata, emit)
+  def run_admitted(%{limiter: nil} = route, _params, metadata, emit, fetch),
+    do: dispatch(route, fetch, metadata, emit)
 
   def run_admitted(route, params, metadata, emit, fetch) do
     %{limiter: limiter, limit_key: key, root_session_id: root_session_id} = route
@@ -181,7 +181,7 @@ defmodule Lemieux.Session.Accounting do
 
         try do
           result =
-            dispatch(fetch, metadata, fn event ->
+            dispatch(route, fetch, metadata, fn event ->
               penalize_provider(limiter, key, event)
               reconcile_provider_usage(limiter, lease, event)
               emit.(event)
@@ -204,17 +204,18 @@ defmodule Lemieux.Session.Accounting do
     end
   end
 
-  defp dispatch(fetch, metadata, emit) do
+  defp dispatch(route, fetch, metadata, emit) do
     with {:ok, provider, request} <- fetch.(),
-         do: run_provider_request(provider, request, metadata, emit)
+         do: run_provider_request(provider, request, route, metadata, emit)
   end
 
-  defp run_provider_request(provider, request, metadata, emit) do
+  defp run_provider_request(provider, request, route, metadata, emit) do
     context =
       Instrumentation.correlation(metadata)
       |> Map.merge(Map.take(request.context, [:request_local_tail, :single_use]))
       |> Map.put(:route_result_sink, request.context[:route_result_sink])
       |> Map.put(:route_task_supervisor, request.context[:route_task_supervisor])
+      |> Map.put(:time_limited?, route[:time_limited?] || nil)
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     context =

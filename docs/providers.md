@@ -185,8 +185,23 @@ exact model ID, `/fast on` requests `priority` and `/fast ultrafast`
 requests `ultrafast`. `/priority` lists the available choices. Missing
 native metadata leaves standard service usable; an advertised tier doesn't
 guarantee that an eligible account is available for the request.
-Persistent reasoning is not supported on this route, including on
-`gpt-6.3-astra`: Pooler's public Responses API rejects `reasoning.experimental`.
+
+On `gpt-6.3-astra`, Pooler's public Responses endpoint
+[rejects native persistent reasoning and the hosted clock](https://github.com/icoretech/codex-pooler/issues/743).
+Use an ordinary supported effort and an optional
+[session time limit](cli.md#session-time-limit) instead.
+
+```sh
+lmx run --model codex_pooler:gpt-6.3-astra --time-limit 15m --max-requests 40 "Review the pending changes"
+```
+
+Lemieux enforces the cutoff locally. The default budget extension offers
+`curr_time` as an ordinary function. Pooler requests keep `store: false`
+and carry prior inputs, including the saved UTC reading, in order. During
+a timed session Lemieux manages Pooler retries so each attempt counts.
+The [maintainer's recovery test](https://github.com/icoretech/codex-pooler/issues/743#issuecomment-8225934492)
+showed that a client could resume after a disconnect. It found no evidence
+that time reminders increased reasoning effort.
 
 For an embedded session, pass the prepared provider and resolved model
 to `Lemieux.start_session/1`.
