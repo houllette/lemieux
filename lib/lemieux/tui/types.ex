@@ -261,6 +261,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
+            suggestion: Lemieux.TUI.Suggestions.t() | nil,
             assistants: %{
               active: String.t() | nil,
               ids: %{optional(String.t()) => :draft | :committed}

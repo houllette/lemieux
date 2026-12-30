@@ -35,6 +35,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Status
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Theme
@@ -964,12 +965,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # The guess at what comes next, offered only between turns and only into an
     # empty box: mid-turn it would describe work still happening, and over typed
-    # text it would hint at a prompt nobody is writing. `Lemieux.TUI.Followup` says
-    # why the guess is local rather than a model's.
+    # text it would hint at a prompt nobody is writing. Model-backed hints
+    # arrive asynchronously, so rendering can read either source locally.
     @doc false
     @spec followup(TUI.t()) :: String.t() | nil
     def followup(%TUI{turn: %{started_at: nil, signals: signals}} = state) do
-      if ExRatatui.textarea_get_value(state.input) == "", do: followups(state).suggest(signals)
+      cond do
+        state.status.suggest_prompt -> Suggestions.offered(state)
+        ExRatatui.textarea_get_value(state.input) == "" -> followups(state).suggest(signals)
+        true -> nil
+      end
     end
 
     def followup(_state), do: nil

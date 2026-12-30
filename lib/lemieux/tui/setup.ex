@@ -150,6 +150,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           words: Keyword.get(opts, :processing),
           startup_animation: StartupAnimation.resolve(Keyword.get(opts, :startup_animation)),
           followups: Keyword.get(opts, :followups),
+          suggest_prompt: Keyword.get(opts, :suggest_prompt),
           renderers: renderers,
           keys: keys_option(Keyword.get(opts, :keys)),
           layout: layout_option(Keyword.get(opts, :layout)),

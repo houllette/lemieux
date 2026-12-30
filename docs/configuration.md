@@ -109,6 +109,7 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `startup_animation` | Habs marquee | `false` disables the decoration; a data object customizes the piece, text, speed, colours and duration ([Startup animation](terminal-ui.md#startup-animation)) |
 | `mouse` | `true` | `false` gives the mouse back to the terminal |
 | `notifications` | `true` | `false` stops the notification when a turn ends or needs you |
+| `autocomplete` | `false` | [Suggest the next prompt](#prompt-suggestions) using a model after a turn |
 | `rex_tab_name` | `true` | The local interactive CLI names its owning single-pane Rex tab when it still has its generated label. Set to `false` to opt out |
 | `program_status_title` | `false` | `true` includes the displayed session name in OSC 7501 status reports for terminals and other consumers. Follows `/name`, `/new` and `/resume`; does not change session identity |
 
@@ -859,6 +860,38 @@ runtime. A source run (`mix lmx`) passes on the environment its VM runs
 with: the one it was started in, the `ERL_CRASH_DUMP` that `lmx` sets
 ([Crash dumps](cli.md#crash-dumps)) and, from the repository root, what the
 checkout's `.env` set.
+
+## Prompt suggestions
+
+By default the terminal offers occasional hints from local rules. To use
+the session's model for these hints, set `"autocomplete": true` in your
+personal config. The next turn after a model switch uses the new selection.
+You can also give hints their own model. For example, with a local Ollama
+model installed, add this setting to `~/.lmx/config.json`.
+
+```json
+{
+  "autocomplete": {"enabled": true, "model": "ollama:qwen3:4b"}
+}
+```
+
+The override applies only to suggestions. If the model is unavailable you
+get no hint. A global `base_url` directs all requests to one endpoint, so
+cross-provider suggestions are skipped in that case. Use provider-specific
+addresses to keep the two destinations separate.
+
+When enabled, lmx can send **one extra request** after a completed turn
+if the input box stays empty. It sends up to 1,200 characters of your
+submitted prompt and up to two public reply excerpts of that size. Each
+excerpt is also limited to 4,800 UTF-8 bytes. The
+request has no tools and excludes drafts, attachments, reasoning and tool
+results. It counts toward the session's request and cost limits. The
+session records the request receipt, usage and suggestion separately from
+the conversation. An interrupted request can leave its cost unknown.
+
+**Tab** fills the input box. You can edit the suggestion before pressing
+**Enter** to send it. Typing, Esc or a new task result dismisses the hint. Sending your own message
+cancels a pending request. An error or timeout leaves the composer usable.
 
 ## Models and providers
 

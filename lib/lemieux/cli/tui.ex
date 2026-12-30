@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.TUI do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.AccountUsage
+  alias Lemieux.CLI.Autocomplete
   alias Lemieux.CLI.Browser.Controls, as: BrowserControls
   alias Lemieux.CLI.CodexModels.Watcher
   alias Lemieux.CLI.Config
@@ -953,6 +954,7 @@ defmodule Lemieux.CLI.TUI do
       [
         welcome: Keyword.get(opts, :welcome),
         updates: Keyword.get(opts, :updates),
+        suggest_prompt: Autocomplete.callback(options),
         account_usage:
           Keyword.get_lazy(opts, :account_usage, fn ->
             fn -> AccountUsage.fetch(options, opts) end

@@ -882,6 +882,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec cleared(TUI.t()) :: TUI.t()
     def cleared(state) do
+      state = put_in(state.session_view.suggestion, nil)
+
       %{
         state
         | lines: [],

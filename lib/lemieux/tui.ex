@@ -169,6 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Setup
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.ToolsPanel
@@ -208,6 +209,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     `:status_line` draws the row under the transcript (`Lemieux.TUI.Status`),
     and `:followups` guesses the next prompt offered in the empty input box
     (`Lemieux.TUI.Followup`). Each defaults to the shipped implementation.
+    A host can opt into asynchronous hints with `:suggest_prompt`. This
+    function receives the session pid, model and last answer id after a
+    completed turn and returns a suggestion or `nil`. It replaces the local
+    guess and runs outside the screen process.
     `:renderers` maps tool names to `Lemieux.TUI.Renderer` modules, merged
     over the built-ins, and is how a host's own tool or an MCP tool gets a
     receipt of its own rather than `Ran NAME`. `:commands` is a list of
@@ -498,6 +503,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               words: [String.t()] | nil,
               startup_animation: map() | false,
               followups: module() | nil,
+              suggest_prompt: Suggestions.callback() | nil,
               renderers: Renderer.registry() | nil,
               keys: module() | Keys.t() | nil,
               layout: module() | nil,
@@ -635,6 +641,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 compact_at: nil,
                 words: nil,
                 followups: nil,
+                suggest_prompt: nil,
                 renderers: nil,
                 keys: nil,
                 layout: nil,
@@ -678,6 +685,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # `t:session_view/0`.
               session_view: %{
                 assistants: %{active: nil, ids: %{}},
+                suggestion: nil,
                 requested_access_program: nil,
                 confirmed_access_program: nil,
                 access_request_id: nil,
@@ -998,6 +1006,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # The last opening question was answered with something staged, or a
     # session started before the screen left a `:prompt` to send; see
     # `Lemieux.TUI.History.answered/2`.
+    defp route_info({:suggest_prompt, token}, state),
+      do: {:noreply, Suggestions.request(state, token)}
+
+    defp route_info({:prompt_suggestion, token, text}, state),
+      do: {:noreply, Suggestions.arrive(state, token, text)}
+
     defp route_info(:continue_queued, state), do: Submission.continue_queued(state)
 
     # SIGTERM, through the trap a host asked `mount/1` to set: leave as

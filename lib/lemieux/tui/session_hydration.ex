@@ -92,6 +92,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
             state.session_view
             |> Map.merge(AccessProgram.restore(snapshot.entries, snapshot.model))
             |> Map.put(:assistants, Assistant.restore(snapshot.entries))
+            |> Map.put(:suggestion, nil)
             |> Map.put(:throughput, throughput(snapshot.entries))
             |> Map.put(:standard_access?, get_in(snapshot, [:params, :standard_access]) == true),
           turn: opts.idle_turn

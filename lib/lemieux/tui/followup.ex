@@ -2,14 +2,12 @@ defmodule Lemieux.TUI.Followup do
   @moduledoc """
   Guesses what a person is likely to type next, from what the turn just did.
 
-  The guess is local. A model call would read better — it has the transcript
-  and this has four counters — but it would also bill somebody for a sentence
-  they may never accept, put a request between the answer landing and the
-  input becoming usable, and send the transcript somewhere on a keystroke
-  nobody pressed. A hint is not worth any of those, so this reads the turn's
-  own tool activity instead and stays a pure function over it. Being pure is
-  also what lets it be tested without a provider, for the same reason
-  `Lemieux.Conversation` is.
+  The default guess stays local. It reads the turn's own tool activity
+  without sending conversation text or billing somebody for a sentence
+  they may never accept. A host that opts into an asynchronous request
+  supplies a separate `:suggest_prompt` callback. The screen can evaluate
+  these local rules on every paint, so doing I/O here would both block
+  typing and multiply the number of requests.
 
   The rules are deliberately few, and `nil` is the ordinary answer. A wrong
   hint is one more thing to read and dismiss on every turn, so anything this

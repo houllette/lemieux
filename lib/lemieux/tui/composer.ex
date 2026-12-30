@@ -36,6 +36,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Transcript
 
@@ -199,7 +200,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp act(:toggle_notifications, _event, state), do: {:noreply, Notify.toggle(state)}
 
     defp act(:dismiss, _event, state) do
-      state = state |> History.restore_revising() |> Notices.dismiss() |> Pastes.clear()
+      state =
+        state
+        |> History.restore_revising()
+        |> Notices.dismiss()
+        |> Pastes.clear()
+        |> Suggestions.clear()
+
       :ok = Editor.replace(state.input, "")
 
       {:noreply,
@@ -557,7 +564,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec edited(TUI.t()) :: TUI.t()
     def edited(state) do
       typed = typed_value(state)
-      state = Pastes.sync(state, typed)
+      state = state |> Suggestions.clear() |> Pastes.sync(typed)
       model_tab = if String.starts_with?(typed, "/model "), do: state.model_tab, else: "Automatic"
       # The chosen slash tab holds while the name is still being typed, so
       # narrowing within it works; a completed command, or anything else,

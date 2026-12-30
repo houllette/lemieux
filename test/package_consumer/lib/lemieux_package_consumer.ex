@@ -105,6 +105,20 @@ defmodule LemieuxPackageConsumer do
     File.write!(Path.join(directory, "session-id"), id)
     :ok = Session.prompt(session, "Report the scoped count")
     :ok = finished(id, :stop)
+
+    # A superseded annotation must leave the next foreground request's
+    # budget and the durable transcript untouched, even without the TUI.
+    {:error, :conflict} =
+      Session.generate_document(
+        session,
+        "annotation",
+        0,
+        Lemieux.Request.new("test:model", system: "Label this turn"),
+        fn _ -> %{} end,
+        if_current: {"test:model", "stale"},
+        yield_to_input: true
+      )
+
     requests = Scripted.requests(provider)
     expected = if phase == "tighten", do: [], else: ["scoped_query"]
     true = Enum.all?(requests, &(Enum.map(&1.tools, fn tool -> Tool.name(tool) end) == expected))

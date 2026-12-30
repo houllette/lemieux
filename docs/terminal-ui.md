@@ -1159,17 +1159,22 @@ function.
 
 ### Replacing the follow-up hint
 
+In lmx, [prompt suggestions](configuration.md#prompt-suggestions) can
+use a model after each turn. This is off by default. Tab accepts a hint
+into the draft. Enter sends the draft.
+
 The grey text in the empty input box after a turn (`run the tests · tab`) is
 the other thing the screen says on its own account, and it is replaced the
 same way: pass `followups: MyApp.Followup` to `Lemieux.TUI.start_link/1`, and
 implement `Lemieux.TUI.Followup`'s one callback, `suggest/1`. It is given the
 turn's signals (how many files changed, commands ran, calls failed, files were
 read, and which kind came last) and returns a string to offer or `nil` to
-offer nothing; Tab puts the string in the box. The signals stay counters, so
-no path or command reaches the box by accident. `Lemieux.TUI.Followup` says
-why the guess is local rather than a model's, and the shipped rules are the
-default when nothing is passed; a turn that only read files is offered no
-"make the change" hint.
+offer nothing. The signals stay counters, so no path or command reaches
+the box by accident. The shipped rules are the default. A turn that only
+read files gets no "make the change" hint. For asynchronous suggestions a
+host can instead pass `suggest_prompt: fun`. The function gets the session
+pid, model and final answer id, and returns a string or `nil`. The screen
+discards a late result once the user edits the draft or changes sessions.
 
 ### Replacing a tool receipt
 

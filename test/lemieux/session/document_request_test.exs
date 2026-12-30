@@ -27,6 +27,23 @@ defmodule Lemieux.Session.DocumentRequestTest do
   defp build({:ok, text}), do: %{"text" => text}
   defp build({:error, _reason}), do: %{"failed" => true}
 
+  test "a superseded model or entry refuses speculative work before reservation", %{tmp_dir: dir} do
+    {session, provider, _context} = start(dir, [])
+    assert {:ok, _} = Session.put_document(session, "other", 0, %{"x" => 1})
+    %{id: last} = session |> Session.snapshot() |> Map.fetch!(:entries) |> List.last()
+
+    for snapshot <- [{"test:old", last}, {"test:model", "old"}] do
+      assert {:error, :conflict} =
+               Session.generate_document(session, "label", 0, request(), &build/1,
+                 if_current: snapshot,
+                 yield_to_input: true
+               )
+    end
+
+    assert Session.budget(session).requests == 0
+    assert Scripted.requests(provider) == []
+  end
+
   test "refuses stale revisions and cost ceilings before contacting the provider", %{tmp_dir: dir} do
     {session, provider, _context} = start(dir, [], max_cost_usd: 0.001)
 

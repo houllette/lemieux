@@ -27,6 +27,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SubagentPresentation
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
@@ -101,6 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sync_event(state, {:model_changed, _old, model}) do
       state
+      |> Suggestions.clear()
       |> reset_access_program()
       |> Choices.selected(model)
     end
@@ -354,7 +356,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       elapsed = Screen.elapsed(state)
 
       state = state |> Handoff.settle() |> Turn.finish_processing()
-      finish_attention(state, reason, elapsed)
+
+      case finish_attention(state, reason, elapsed) do
+        {:noreply, state} -> {:noreply, Suggestions.after_turn(state, reason)}
+        result -> result
+      end
     end
 
     defp finish_event(result, _event), do: result
@@ -619,6 +625,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state =
         state
+        |> Suggestions.clear()
         |> Transcript.complete_tasks(results)
         |> Transcript.append_rows(rows)
         |> Notify.result()
@@ -646,7 +653,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # was already drawn at submission.
     defp present_event(state, {:entry, %{type: :user} = entry}, effects) do
       rows = TranscriptPresentation.harness_lines(entry) || []
-      {Transcript.append_rows(state, rows), effects}
+      {state |> Suggestions.clear() |> Transcript.append_rows(rows), effects}
     end
 
     defp present_event(state, {:text_delta, %{id: id, text: text}}, effects) do
@@ -654,7 +661,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp present_event(state, {:entry, %{type: :assistant, id: id, payload: payload}}, effects) do
-      {Assistant.commit(state, id, payload), effects}
+      {state |> Assistant.commit(id, payload) |> Suggestions.answer(id, payload), effects}
     end
 
     defp present_event(state, _event, effects), do: {state, effects}

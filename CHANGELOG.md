@@ -26,6 +26,11 @@ API.
   and label late task updates. Pasted verification logs stay visible as
   user messages on replay. New verification records may include a
   `review` outcome with the original check result. (#364)
+- Enable model-backed prompt suggestions with `"autocomplete": true`
+  or choose a separate suggestion model. Existing configurations keep
+  local hints and make no extra calls. Hosts can opt into `:if_current`
+  and `:yield_to_input` on `Session.generate_document/6` without changing
+  existing calls. (#363)
 
 ## 1.7.1 — 2026-12-29
 
