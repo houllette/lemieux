@@ -93,7 +93,8 @@ What you would expect from a coding agent is here too:
   switch at any time.
 - **[Lemieux Teams](docs/teams.md).** For larger tasks the lead can keep
   specialists working in parallel, route each to a configured model and
-  review isolated patches. Use `/team` to see their assignments and messages.
+  review isolated patches. In **F6**, choose models for the lead and new
+  teammates. Use `/team` to see their assignments and messages.
   Use `--no-team` to work without them.
 - **Cited memory.** After a long task is summarized, `lmx` can recover a
   relevant decision. Type `/agent-memory why` to see its source.

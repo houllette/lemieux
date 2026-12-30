@@ -136,7 +136,7 @@ defmodule Lemieux.Agent.Team.Members do
       hooks: hooks(ctx.hooks, state, name, paths),
       max_requests: spec.requests,
       max_cost_usd: spec.cost,
-      max_turns: spec.requests,
+      max_turns: spec.turns,
       params: if(spec.cost, do: [max_tokens: 8192], else: []),
       clock: state.policy.clock,
       deadline_ms: max(Policy.remaining(state.policy), 1),

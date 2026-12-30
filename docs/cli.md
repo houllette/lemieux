@@ -493,6 +493,7 @@ links to the docs, issues and questions at the end.
 | `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/team` | [Inspect the lead's team](teams.md#inspect-or-direct-the-work), including members, tasks and messages. Send guidance, pause dispatch, switch modes or stop the team |
+| `/team lead PROVIDER:MODEL` and `/team model PROVIDER:MODEL` | Choose the lead and new teammates independently. For teammates, `lead` follows the lead and `auto` restores role defaults |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
 | `/browser` | [Configure browsing](browser.md#configure-the-browser-in-the-terminal), including the engine, origin list, input, rendering and limits |
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
@@ -951,6 +952,7 @@ flags are in `lmx help mcp` and the builder flags in `lmx help learning`.
 | `--sessions-dir PATH` | Where transcripts are written |
 | `--elixir` | Use the Elixir evaluator as the built-in tool; the terminal UI keeps `ask_user` |
 | `--team`, `--swarm` | Ask the lead to manage [retained specialists](teams.md). A swarm also lets peers claim open work |
+| `--team-model SPEC` | Choose a [model for new teammates](teams.md#models-and-limits). Use `provider:model`, `lead` or `auto`. The lead uses `--model` |
 | `--no-team` | Withhold Teams, including writers, and keep the scout available |
 | `--no-delegate` | Withhold Teams and the read-only [repository scout](#delegated-repository-investigation) |
 | `--no-mouse` | Give the mouse back to the terminal (terminal UI only) |

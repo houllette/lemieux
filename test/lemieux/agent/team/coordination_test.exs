@@ -30,7 +30,7 @@ defmodule Lemieux.Agent.Team.CoordinationTest do
           team("wait", "wait")
         ] ++ List.duplicate(Scripted.complete("Done"), 6)
 
-    {lead, model, peers} = start(ctx, script, peers)
+    {lead, model, peers} = start(ctx, script, peers, %{"max_tasks" => 32})
     run = Task.async(fn -> Session.await(lead, "Complete the analysis") end)
 
     for _ <- 1..2 do
@@ -324,6 +324,36 @@ defmodule Lemieux.Agent.Team.CoordinationTest do
     assert [%{"text" => "answered"}] = inbox(second)
     assert [%{"text" => "followed up"}] = inbox(again) ++ inbox(last)
     stop(ctx, lead)
+  end
+
+  test "a retained specialist can answer twelve handoffs and continue beyond 32 tasks", ctx do
+    script = [hire("reader"), team("ready", "wait"), Scripted.complete("noted")]
+    peer = for n <- 1..34, do: Scripted.complete("Report #{n}")
+    {lead, _, peers} = start(ctx, script, %{"reader" => peer})
+    assert :stop = SessionFixtures.prompt_and_wait(lead, "Review")
+    assert {:ok, %{"members" => [%{"session_id" => member}]}} = Team.roster(lead)
+
+    for n <- 1..12 do
+      assert :ok = Team.message(lead, "reader", "Handoff #{n}")
+      assert_idle(lead, n + 1)
+    end
+
+    assert :ok = Team.message(lead, "reader", "Wait for the next assignment")
+    assert_idle(lead, 13)
+
+    for n <- 14..34 do
+      assignment = %{"action" => "assign", "name" => "reader", "task" => "Review #{n}"}
+      assert {:ok, _} = Team.command(lead, assignment)
+    end
+
+    assert_idle(lead, 34)
+    requests = Scripted.requests(peers["reader"])
+    assert length(requests) == 34
+    assert [%{"text" => "Wait for the next assignment"}] = inbox(Enum.at(requests, 13))
+    assert Enum.all?(requests, &(&1.context.agent_id == member))
+    stop(ctx, lead)
+    assert {:ok, %{"tasks" => tasks}} = Team.roster(lead)
+    assert length(tasks) == 34
   end
 
   test "one wake reaches a handoff behind a full page without reporting a premature answer",

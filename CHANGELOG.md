@@ -13,6 +13,8 @@ API.
   can retain specialists, assign follow-ups, exchange direct and topic
   messages, run a swarm with claimable tasks and integrate reviewed patches
   from isolated Git writers. Use `/team` or Tasks for human oversight.
+  In **F6**, choose the lead and new teammate models independently.
+  Set `--team-model` or `teams.member_model` for new members at launch.
   `--no-team` withholds Teams. `--no-delegate` now withholds both Teams
   and the read-only scout.
 - Keep `lmx run`'s direct `usage` field and report `delegated_usage` and

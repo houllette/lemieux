@@ -6,7 +6,10 @@ defmodule Lemieux.Agent.Team.Tasks do
 
   @done ~w(reported integrated)
   @failed ~w(failed blocked cancelled interrupted)
-  @max_tasks 32
+
+  @doc "Maximum task graph that fits a complete team checkpoint."
+  @spec max_tasks() :: pos_integer()
+  def max_tasks, do: 128
 
   @doc "Only earlier tasks can be prerequisites, so a claim cannot introduce a cycle."
   @spec build(state :: map(), attrs :: map(), owner :: String.t() | nil) ::
@@ -18,7 +21,7 @@ defmodule Lemieux.Agent.Team.Tasks do
     id = Map.get_lazy(attrs, "task_id", fn -> available("t", ids) end)
 
     cond do
-      length(ids) >= @max_tasks ->
+      length(state.tasks) >= state.policy.settings["max_tasks"] ->
         {:error, :task_limit}
 
       not Policy.name?(id) or id in ids ->

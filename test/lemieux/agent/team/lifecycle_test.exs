@@ -87,7 +87,13 @@ defmodule Lemieux.Agent.Team.LifecycleTest do
       assert %{"tasks" => [%{"status" => "reported"}]} = wait(ctx)
       attrs = %{"action" => "assign", "name" => "reader", "task" => "Double check"}
       assert {:ok, _} = Team.command(ctx.parent, attrs)
-      assert %{"tasks" => [%{"status" => "reported"}, %{"status" => "failed"}]} = wait(ctx)
+
+      assert %{
+               "tasks" => [%{"status" => "reported"}, %{"status" => "failed"}],
+               "members" => [%{"result" => result}]
+             } = wait(ctx)
+
+      assert result =~ "request limit"
       assert [_] = Scripted.requests(provider)
       assert :ok = Team.stop(ctx.parent)
     end

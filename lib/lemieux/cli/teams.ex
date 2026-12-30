@@ -1,7 +1,7 @@
 defmodule Lemieux.CLI.Teams do
   @moduledoc false
 
-  alias Lemieux.Agent.Team.Delivery
+  alias Lemieux.Agent.Team.{Delivery, Policy}
   alias Lemieux.CLI.Config
   alias Lemieux.CLI.Runtime.Provider, as: RuntimeProvider
   alias Lemieux.Conversation.Command
@@ -14,7 +14,9 @@ defmodule Lemieux.CLI.Teams do
   alias Lemieux.Extensions.Team
   alias Lemieux.Extensions.Workflow
   alias Lemieux.Harness
+  alias Lemieux.ModelSpec
   alias Lemieux.Prompt
+  alias Lemieux.Provider
   alias Lemieux.Session
   alias Lemieux.Tool
   alias Lemieux.Tool.Override
@@ -26,22 +28,28 @@ defmodule Lemieux.CLI.Teams do
           :ok | {:error, String.t()}
   def validate(parsed, config, delegate?) do
     cond do
-      parsed[:swarm] == true and parsed[:team] == false ->
-        {:error, "--swarm requires Teams. Remove --no-team."}
+      not explicit?(parsed) ->
+        :ok
 
-      explicit?(parsed) and (not delegate? or disabled?(config)) ->
-        {:error, "--team and --swarm require enabled delegation and Teams."}
+      not Policy.member_model?(parsed[:team_model] || "auto") ->
+        {:error, "--team-model takes a provider:model, lead or auto."}
 
-      explicit?(parsed) and
-          Enum.any?([:agent, :elixir, :build_ext, :extension_profile], &parsed[&1]) ->
-        {:error, "--team and --swarm require the ordinary coding catalog."}
+      parsed[:team] == false ->
+        {:error, "--swarm and --team-model require Teams. Remove --no-team."}
+
+      not delegate? or disabled?(config) ->
+        {:error, "--team, --team-model and --swarm require enabled delegation and Teams."}
+
+      Enum.any?([:agent, :elixir, :build_ext, :extension_profile], &parsed[&1]) ->
+        {:error, "--team, --team-model and --swarm require the ordinary coding catalog."}
 
       true ->
         :ok
     end
   end
 
-  defp explicit?(given), do: given[:team] == true or given[:swarm] == true
+  defp explicit?(given),
+    do: given[:team] == true or given[:swarm] == true or is_binary(given[:team_model])
 
   defp disabled?(config) do
     disabled = Config.get(config, "disabled_extensions", [])
@@ -69,7 +77,7 @@ defmodule Lemieux.CLI.Teams do
     if eligible?(options, opts, context, restricted?) do
       config = Config.get(options.config, "teams", %{})
       settings = if is_map(config), do: config, else: %{}
-      settings = if options.given[:swarm], do: Map.put(settings, "mode", "swarm"), else: settings
+      settings = overrides(settings, options.given)
       authorize = authorization(options, context)
       workspace = workspace(options, context)
 
@@ -84,6 +92,65 @@ defmodule Lemieux.CLI.Teams do
          workspace: workspace
        ]}
     end
+  end
+
+  defp overrides(settings, given) do
+    settings = if given[:swarm], do: Map.put(settings, "mode", "swarm"), else: settings
+    if model = given[:team_model], do: Map.put(settings, "member_model", model), else: settings
+  end
+
+  @doc "Reads the live lead model and the policy for new teammates without starting a team."
+  @spec models(session :: pid()) :: %{lead: String.t(), member: String.t()}
+  def models(session) do
+    context = Session.delegation_context(session)
+
+    settings =
+      Enum.find_value(Session.tools(session), %{}, fn
+        %Team.Tool{role: :lead, policy: policy} -> policy.settings
+        _ -> nil
+      end)
+
+    %{lead: context.model, member: Policy.selection(settings, context)}
+  end
+
+  @doc """
+  Chooses a tool-capable route for future team members on this live session.
+
+  Daemon tags discovered by the host can be absent from the provider catalog.
+  Both sources still go through the same route preparation and tool check.
+  """
+  @spec select_model(session :: pid(), choice :: String.t(), discovered :: [String.t()]) ::
+          :ok | {:error, :busy | :model_unavailable | :teams_disabled | :session_unavailable}
+  def select_model(session, choice, discovered \\ []) do
+    with :ok <- enabled(session, ["team"]),
+         true <- available?(session, choice, discovered) do
+      Session.set_delegation_choice(session, Policy, choice)
+    else
+      false -> {:error, :model_unavailable}
+      :deny -> {:error, :teams_disabled}
+    end
+  catch
+    :exit, _ -> {:error, :session_unavailable}
+  end
+
+  defp available?(_session, choice, _) when choice in ["lead", "auto"], do: true
+
+  defp available?(session, choice, discovered) do
+    context = Session.delegation_context(session)
+
+    with true <- Policy.member_model?(choice),
+         false <- ModelSpec.default_selection?(choice),
+         {:ok, provider, ^choice} <- RuntimeProvider.prepare(context.provider, choice) do
+      offered?(provider, choice, [context.model | discovered]) and
+        Provider.validate_model(provider, choice, [Team.Tool.peer(self(), false)]) == :ok
+    else
+      _ -> false
+    end
+  end
+
+  defp offered?(provider, choice, known) do
+    choice in known or
+      choice in Provider.available_models(provider, require: [chat: true, tools: true])
   end
 
   # A replacement prompt is complete in its own right. Keep the tools

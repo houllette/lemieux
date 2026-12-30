@@ -140,6 +140,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         provider switch so a late daemon reply cannot change a newer selection.
       * `:model_choices` — model metadata prepared when the catalog changes,
         so rendering the menu only filters already ranked choices.
+      * `:team_model_choices` — searchable full specs across available
+        providers, with offered personal choices first.
       * `:model_tabs` — route tabs prepared with those choices, so rendering
         never sorts the gateway catalog.
       * `:model_tab_rows` — one menu height across those tabs, measured before
@@ -167,6 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             choice_model: String.t() | nil,
             discovery_ref: reference() | nil,
             model_choices: [ModelChoices.choice()],
+            team_model_choices: [%{value: String.t(), label: String.t(), search: String.t()}],
             model_tabs: [String.t()],
             model_tab_rows: non_neg_integer(),
             model_metadata: %{optional(String.t()) => map()},
@@ -261,6 +264,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
+            optional(:team_models) => %{lead: String.t(), member: String.t()} | nil,
             assistants: %{
               active: String.t() | nil,
               ids: %{optional(String.t()) => :draft | :committed}

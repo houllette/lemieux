@@ -64,10 +64,9 @@ defmodule Lemieux.Agent.Team.Scheduler do
   defp dispatch(state, task) do
     event = %{"id" => notification_id(state.id, task["id"]), "text" => brief(state, task)}
 
-    Session.deliver_notification(state.sessions[task["owner"]], event,
-      follow_up: true,
-      preserve_turns: true
-    )
+    # This is a new assignment, even when it wakes an idle specialist.
+    # Only its per-prompt turn counter resets. The session keeps all spend.
+    Session.deliver_notification(state.sessions[task["owner"]], event, follow_up: true)
   catch
     :exit, _ -> {:error, :member_unavailable}
   end
@@ -164,6 +163,12 @@ defmodule Lemieux.Agent.Team.Scheduler do
       do: {report(text), "reported"},
       else: {"Member finished without a report.", "failed"}
   end
+
+  defp outcome({:budget, %{kind: :requests}}, _),
+    do: {"Member or shared job reached its request limit.", "failed"}
+
+  defp outcome({:budget, _}, _),
+    do: {"Member or shared job reached a cost limit or could not estimate cost.", "failed"}
 
   defp outcome(reason, _) when is_atom(reason), do: {"Member ended with #{reason}.", "failed"}
   defp outcome(_reason, _), do: {"Member failed.", "failed"}

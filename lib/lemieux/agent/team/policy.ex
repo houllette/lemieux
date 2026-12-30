@@ -1,11 +1,12 @@
 defmodule Lemieux.Agent.Team.Policy do
   @moduledoc false
 
+  alias Lemieux.Agent.Team.Tasks
   alias Lemieux.Clock
-  alias Lemieux.Extensions.Delegation
   alias Lemieux.Extensions.Team.Tool
   alias Lemieux.ModelSpec
   alias Lemieux.Provider
+  alias Lemieux.Session.Configuration
   alias Lemieux.Tools.{Edit, Glob, Grep, Read, Write}
 
   @profiles %{
@@ -21,16 +22,26 @@ defmodule Lemieux.Agent.Team.Policy do
   }
   @defaults %{
     "mode" => "orchestrated",
+    "member_model" => "auto",
     "max_members" => 6,
     "max_active" => 3,
-    "max_requests" => 64,
-    "timeout_ms" => 3_600_000,
-    "max_wakes" => 3,
+    "max_requests" => 2_000,
+    "timeout_ms" => 86_400_000,
+    "max_wakes" => 12,
     "writers" => true,
     "profiles" => %{}
   }
-  @profile_keys ~w(model reasoning_effort max_requests max_cost_usd system independent writer tools)
+  @profile_keys ~w(model reasoning_effort max_turns max_requests max_cost_usd system independent writer tools)
   @read_tools %{"read" => Read, "grep" => Grep, "glob" => Glob}
+
+  # A retained specialist can serve many assignments. Give each the
+  # ordinary turn allowance, while counting retries, compaction and every
+  # follow-up against the same lifetime and whole-job request budgets.
+  defp defaults do
+    @defaults
+    |> Map.put("max_turns", Configuration.defaults().max_turns)
+    |> Map.put("max_tasks", Tasks.max_tasks())
+  end
 
   @doc "Resolves data-only settings separately from executable host grants."
   @spec new(opts :: keyword()) :: {:ok, map()} | {:error, atom()}
@@ -38,7 +49,7 @@ defmodule Lemieux.Agent.Team.Policy do
     settings = Keyword.get(opts, :settings, %{})
 
     if valid_settings?(settings) and valid_host?(opts) do
-      settings = Map.merge(@defaults, settings)
+      settings = Map.merge(defaults(), settings)
       workspace = if settings["writers"], do: opts[:workspace]
 
       profiles =
@@ -79,16 +90,44 @@ defmodule Lemieux.Agent.Team.Policy do
   @doc "Checks user configuration before assembly or any model call."
   @spec valid_settings?(settings :: term()) :: boolean()
   def valid_settings?(settings) when is_map(settings) do
-    merged = Map.merge(@defaults, settings)
+    defaults = defaults()
+    merged = Map.merge(defaults, settings)
 
-    Map.keys(settings) -- Map.keys(@defaults) == [] and
+    Map.keys(settings) -- Map.keys(defaults) == [] and
       merged["mode"] in ~w(orchestrated swarm) and is_boolean(merged["writers"]) and
-      merged["max_members"] in 1..8 and merged["max_active"] in 1..8 and
-      merged["max_requests"] in 1..2_000 and merged["timeout_ms"] in 1..86_400_000 and
-      merged["max_wakes"] in 0..20 and profiles?(merged["profiles"])
+      member_model?(merged["member_model"]) and limits?(merged) and profiles?(merged["profiles"])
   end
 
   def valid_settings?(_settings), do: false
+
+  defp limits?(merged) do
+    merged["max_members"] in 1..8 and merged["max_active"] in 1..8 and
+      merged["max_tasks"] in 1..Tasks.max_tasks() and merged["max_turns"] in 1..10_000 and
+      merged["max_requests"] in 1..10_000 and merged["timeout_ms"] in 1..86_400_000 and
+      merged["max_wakes"] in 0..128
+  end
+
+  @doc "A host can follow the lead, use the role's policy or name one explicit route."
+  @spec member_model?(choice :: term()) :: boolean()
+  def member_model?(choice) when choice in ["lead", "auto"], do: true
+
+  def member_model?(choice),
+    do:
+      text?(choice, 256) and match?({:ok, _}, ModelSpec.split(choice)) and
+        not Regex.match?(~r/[\s\p{C}]/u, choice)
+
+  @doc "Selects a model for future members only. Existing sessions keep their provider and context."
+  @spec selection(settings :: map(), context :: map()) :: String.t()
+  def selection(settings, context),
+    do: get_in(context, [:choices, __MODULE__]) || settings["member_model"] || "auto"
+
+  defp selected_model(policy, context, spec) do
+    case selection(policy.settings, context) do
+      "auto" -> spec["model"] || context.model
+      "lead" -> context.model
+      selected -> selected
+    end
+  end
 
   defp profiles?(profiles) when is_map(profiles) and map_size(profiles) <= 24,
     do: Enum.all?(profiles, &profile?/1)
@@ -118,7 +157,10 @@ defmodule Lemieux.Agent.Team.Policy do
 
   defp valid_field?({"system", system}), do: text?(system, 8192)
   defp valid_field?({"reasoning_effort", effort}), do: text?(effort, 32)
-  defp valid_field?({"max_requests", limit}), do: limit in 1..2_000
+
+  defp valid_field?({field, limit}) when field in ~w(max_requests max_turns),
+    do: limit in 1..10_000
+
   defp valid_field?({"max_cost_usd", cost}), do: is_number(cost) and cost > 0
   defp valid_field?({key, flag}) when key in ~w(independent writer), do: is_boolean(flag)
 
@@ -162,11 +204,9 @@ defmodule Lemieux.Agent.Team.Policy do
          # Even a member without file tools needs a tool-capable route.
          # Use this exact catalog for validation and dispatch.
          catalog = tools ++ [Tool.peer(self(), spec["independent"] == true)],
-         {:ok, provider, model} <- prepare(policy, provider, spec["model"] || context.model),
+         {:ok, provider, model} <-
+           prepare(policy, provider, selected_model(policy, context, spec)),
          :ok <- supported(provider, model, catalog, effort) do
-      ceiling = policy.settings["max_requests"]
-      priced? = Delegation.priced?(provider, model)
-
       {:ok,
        %{
          provider: provider,
@@ -176,11 +216,15 @@ defmodule Lemieux.Agent.Team.Policy do
          catalog: catalog,
          system: spec["system"],
          independent: spec["independent"] == true,
-         requests: min(spec["max_requests"] || ceiling, ceiling),
-         cost: spec["max_cost_usd"] || if(priced?, do: 3.0)
+         turns: limit(policy, spec, "max_turns"),
+         requests: limit(policy, spec, "max_requests"),
+         cost: spec["max_cost_usd"]
        }}
     end
   end
+
+  defp limit(policy, spec, key),
+    do: min(Map.get(spec, key, policy.settings[key]), policy.settings[key])
 
   defp effort(fixed, nil), do: {:ok, fixed || "default"}
   defp effort(nil, requested) when is_binary(requested), do: {:ok, requested}

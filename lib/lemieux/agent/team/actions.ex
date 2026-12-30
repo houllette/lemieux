@@ -162,6 +162,8 @@ defmodule Lemieux.Agent.Team.Actions do
       "task_id" => task["id"],
       "member" => name,
       "session_id" => member["session_id"],
+      "model" => member["model"],
+      "reasoning_effort" => member["reasoning_effort"],
       "status" => assigned["status"],
       "member_status" => member["status"],
       "mode" => state.mode

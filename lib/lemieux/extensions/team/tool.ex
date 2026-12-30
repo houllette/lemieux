@@ -37,6 +37,7 @@ defmodule Lemieux.Extensions.Team.Tool do
     """
     Only spawn and integrate writers here. Spawn with task, optional name and profile
     (#{profiles(policy, true)}) and disjoint relative paths. End a directory with /.
+    The user's model choice overrides profile defaults. Check the returned model.
     Writers have isolated Git snapshots and no shell. Leave their paths untouched here.
     Call the separate team tool to wait and review each page. Then use team_write
     with action integrate and digests (accepted name/digest pairs) together.
@@ -47,7 +48,8 @@ defmodule Lemieux.Extensions.Team.Tool do
   def description(%{role: :lead, policy: policy}) do
     """
     Manage retained sessions for broad work. Spawn a reader with task, optional name and profile
-    (#{profiles(policy, false)}). Assign follow-up work by name. After a restart use reopen with
+    (#{profiles(policy, false)}). The user's model choice overrides profile defaults.
+    Check the returned model. Assign follow-up work by name. After a restart use reopen with
     name and a fresh task for a previously settled reader. Optional task_id and dependencies.
     In swarm mode offer tasks for peers to claim. Send text with to for a direct message
     or topic for a post. Subscribe to topics, check status (optional name or task_id)
@@ -186,7 +188,7 @@ defmodule Lemieux.Extensions.Team.Tool do
          true <- Map.keys(attrs) -- Map.keys(schema(tool)["properties"]) == [],
          limit = output_limit(context),
          {:ok, result} <- execute(tool, bound(attrs, limit), context) do
-      result = Status.project(result, attrs, limit)
+      result = Status.project(result, attrs, limit, tool.role)
       respond(attrs["action"], result, limit)
     else
       false -> {:error, "Invalid team action or unknown arguments. " <> hint(tool.role, attrs)}
@@ -232,8 +234,12 @@ defmodule Lemieux.Extensions.Team.Tool do
       byte_size(text) <= limit ->
         # Dropping a duplicate audit copy is preferable to adding a
         # truncation marker that cuts a valid JSON review page in half.
-        receipt = Result.new(text, structured_content: result)
-        if fits?(receipt, limit), do: {:ok, receipt}, else: {:ok, Result.new(text)}
+        metadata = progress(action, result)
+        receipt = Result.new(text, structured_content: result, metadata: metadata)
+
+        if fits?(receipt, limit),
+          do: {:ok, receipt},
+          else: {:ok, %{receipt | structured_content: nil}}
 
       action in ~w(status wait inbox outbox board review) ->
         {:error, "Team response exceeds the host output limit. Narrow the request."}
@@ -242,6 +248,13 @@ defmodule Lemieux.Extensions.Team.Tool do
         compact(limit, %{})
     end
   end
+
+  # A large roster can leave room for the model text alone. Keep the
+  # progress signal even when there is no structured status for the guard.
+  defp progress(action, result) when action in ~w(status wait),
+    do: if(Status.in_progress?(result), do: %{"in_progress" => true}, else: %{})
+
+  defp progress(_action, _result), do: %{}
 
   # A completed mutation must not be retried because its receipt was bulky.
   defp compact(limit, metadata) do

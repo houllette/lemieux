@@ -6,6 +6,7 @@ defmodule Lemieux.Agent.Team.ToolTest do
   alias Lemieux.Extensions.Team.Tool
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
+  alias Lemieux.Session.Configuration
   alias LemieuxTest.SessionFixtures
 
   defmodule Reasoning do
@@ -213,12 +214,38 @@ defmodule Lemieux.Agent.Team.ToolTest do
     assert :ok = Team.stop(ctx.parent)
   end
 
+  test "a retained role has a fresh turn allowance per assignment and an independent request limit" do
+    assert {:ok, policy} = Policy.new([])
+    assert policy.settings["max_turns"] == Configuration.defaults().max_turns
+    assert policy.settings["max_requests"] == 2_000
+    assert policy.settings["max_tasks"] == 128
+    assert policy.settings["timeout_ms"] == :timer.hours(24)
+    assert policy.settings["max_wakes"] == 12
+    context = %{model: "test:lead", provider: Scripted.new([], estimated_cost_usd: 0.1)}
+    assert {:ok, spec} = Policy.resolve(policy, context, "researcher", false)
+    assert spec.cost == nil
+    assert spec.turns == 400
+    assert spec.requests == 2_000
+
+    limits = %{"max_turns" => 2, "max_requests" => 80, "max_cost_usd" => 5}
+    settings = %{"max_turns" => 4, "profiles" => %{"researcher" => limits}}
+    {:ok, bounded} = Policy.new(settings: settings)
+
+    assert {:ok, %{turns: 2, requests: 80, cost: 5}} =
+             Policy.resolve(bounded, context, "researcher", false)
+
+    assert {:ok, %{turns: 4}} = Policy.resolve(bounded, context, "reviewer", false)
+  end
+
   test "malformed roles, ceilings, tools and host configuration fail at assembly" do
     invalid = [
       %{"max_members" => 0},
       %{"max_active" => 1.0},
       %{"timeout_ms" => 86_400_001},
       %{"max_requests" => 0},
+      %{"max_turns" => 0},
+      %{"max_tasks" => 129},
+      %{"profiles" => %{"writer" => %{"max_turns" => 0}}},
       %{"max_wakes" => -1},
       %{"mode" => "free"},
       %{"typo" => 1},

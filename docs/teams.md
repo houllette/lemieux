@@ -62,12 +62,19 @@ The lead can ask for `status` by `name` or `task_id`. The host also keeps
 exact scopes and dependencies if it has to shorten the saved summaries.
 The `wait` action parks the caller for up to 25 seconds by default.
 Set `timeout_ms` between 0 and 90000 to change that interval. A timeout
-returns the current status and leaves the work running.
+returns the current status and leaves the work running. Waiting on active
+work counts as progress. Repeated checks of a settled team still trigger
+the ordinary loop guard.
 
 ## Inspect or direct the work
 
 You can leave management to the lead. For a closer look, open **Tasks**
-with **F6**. Select a member to see live output. Press **v** for its
+with **F6**. While the lead is idle, press **m** to choose the lead model
+or **n** for new teammates. Type to filter across providers, **Enter** to
+apply or **Esc** to go back. You can do this before anyone starts. Your
+draft stays in the composer.
+
+Select a member to see live output. Press **v** for its
 full current or queued assignment and session id, **t** to write a message
 and **Ctrl+Enter** to send it. **c**, then **y**, stops only that member.
 If that leaves work unfinished, the lead gets a reminder to explain the gap
@@ -76,7 +83,11 @@ indicator.
 
 | Command | Effect |
 | --- | --- |
-| `/team` | Show mode, members, usage and direct peer delivery counts |
+| `/team` | Show the two model settings, mode, members, usage and direct peer delivery counts |
+| `/team lead PROVIDER:MODEL` | Switch the lead's session model |
+| `/team model PROVIDER:MODEL` | Use a specific model for future members, including writers |
+| `/team model lead` | Use the lead's model at the time each member starts |
+| `/team model auto` | Restore role defaults, falling back to the lead |
 | `/team members` or `/team tasks` | Inspect model choices, status, dependencies and ownership |
 | `/team board` | Read recent posts and direct messages as the operator |
 | `/team board api after 0` | Read a topic from the beginning. Continue after the last sequence shown |
@@ -132,10 +143,30 @@ answer if the lead could not resolve it.
 
 ## Models and limits
 
-Use the personal [configuration file](configuration.md#teams) to make
-routes available. With no override a new member takes the lead's current
-model. An existing member keeps its model. A named profile can select a
-different provider through an existing route. Supply credentials through
+By default, new members follow the current lead unless you assigned their
+role a model. For a specific pairing, choose two tool-capable models from
+your session in **F6** or use `--model` and `--team-model` at launch.
+For example, if your [Codex Pooler](providers.md#use-codex-pooler) serves
+both models, this gives the lead Sol and new members Luna.
+
+```sh
+lmx --router codex_pooler --model codex_pooler:gpt-6.2-sol \
+  --team-model codex_pooler:gpt-6-luna --team
+```
+
+The two choices are independent. Lemieux does not rank model names.
+Type `/team lead ` or `/team model ` to search the available models.
+The lead setting changes the session itself. A member selection only
+applies to new sessions. Even after a follow-up, each existing member
+keeps its original model, provider and history. Check `/team members` to
+see what actually ran. A new member must still support its role's tools
+and any fixed reasoning effort.
+
+To save a member preference, set `teams.member_model` in your personal
+[configuration file](configuration.md#teams). An explicit model or `lead`
+overrides all role models. Choose `auto` to let the lead use the role models
+again. `--team-model` takes priority over the file and changes in **F6** or
+`/team model` last only for the live session. Supply credentials through
 the normal [provider configuration](providers.md).
 For separate direct endpoints, set `providers.<name>.base_url` for each
 one that needs an override. The [global gateway](providers.md#gateways-and-routes)
@@ -146,6 +177,7 @@ set by `--base-url` or `LMX_BASE_URL` takes precedence across direct providers.
   "version": 1,
   "teams": {
     "mode": "orchestrated",
+    "member_model": "auto",
     "max_active": 2,
     "profiles": {
       "researcher": {"model": "ollama:gemma4:12b", "max_requests": 16},
@@ -176,13 +208,18 @@ not preapprove that writer's file operations.
 | --- | --- | --- |
 | `max_members` | 6 | Named members per team, including retired members, up to 8 |
 | `max_active` | 3 | Simultaneously running members, up to 8 |
-| `max_requests` | 64 | Requests per member across assignments. A profile can lower this |
-| `timeout_ms` | 3600000 | Team lifetime, bounded by the lead's remaining time |
-| `max_wakes` | 3 | Automatic idle wake-ups per member. Set to 0 to require assignments |
+| `max_tasks` | 128 | Assignments, offers and automatic wake-ups recorded per team, up to 128 |
+| `max_turns` | 400 | Model turns per assignment. A profile can lower this |
+| `max_requests` | 2000 | Provider requests per member across assignments, including retries and compaction. A profile can lower this |
+| `timeout_ms` | 86400000 | Up to 24 hours per live team, bounded by the lead's remaining time |
+| `max_wakes` | 12 | Automatic idle wake-ups per member on this live team. Set to 0 to require assignments |
 | `writers` | `true` | Permit isolated writers where the host and checkout support them |
 
-A team can record up to 32 tasks. Priced members default to a $3 estimate
-ceiling. A profile can set `max_cost_usd`. For unpriced routes use request
+Each new assignment gets a fresh turn allowance. The member's request
+count, cost and remaining time carry over. You can set `max_turns` and
+`max_requests` from 1 to 10000. These defaults allow long investigations
+and can consume many tokens. Teams have no implicit dollar cap. A profile
+can set `max_cost_usd` for a priced route. For unpriced routes use request
 limits. To bound all participants together, use `--max-total-requests`
 or `--max-total-cost-usd`. Direct session limits apply to that session's
 own work. See [session limits](cli.md#session-limits) for accounting,

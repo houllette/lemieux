@@ -99,6 +99,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sync_event(state, {:model_changed, _old, model}) do
       state
+      |> update_in([Access.key!(:session_view), :team_models], fn
+        nil -> nil
+        models -> %{models | lead: model}
+      end)
       |> reset_access_program()
       |> Choices.selected(model)
     end

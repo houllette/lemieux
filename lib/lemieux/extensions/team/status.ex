@@ -2,8 +2,9 @@ defmodule Lemieux.Extensions.Team.Status do
   @moduledoc false
 
   @doc "Narrows an already audience-filtered tool result. Recovery receipts stay with the host."
-  @spec project(result :: map(), attrs :: map(), limit :: pos_integer()) :: map()
-  def project(result, %{"action" => action} = attrs, limit) when action in ["status", "wait"] do
+  @spec project(result :: map(), attrs :: map(), limit :: pos_integer(), role :: atom()) :: map()
+  def project(result, %{"action" => action} = attrs, limit, role)
+      when action in ["status", "wait"] do
     name = attrs["name"]
     id = attrs["task_id"]
 
@@ -21,11 +22,35 @@ defmodule Lemieux.Extensions.Team.Status do
           is_nil(id) or member["name"] in owners,
           do: Map.delete(member, "receipt")
 
-    page = %{result | "members" => members, "tasks" => tasks}
+    page = activity(%{result | "members" => members, "tasks" => tasks}, role)
     if byte_size(JSON.encode!(page)) <= limit, do: page, else: summary(page)
   end
 
-  def project(result, _attrs, _limit), do: result
+  def project(result, _attrs, _limit, _role), do: result
+
+  # A live coordinator stays "running" between assignments. That describes
+  # its lifetime, but repeated checks of settled work must count towards the
+  # session's no-progress guard. A timed-out wait also covers integration,
+  # which can run while the writers themselves are already idle.
+  defp activity(%{"status" => "running"} = page, :lead) do
+    if in_progress?(page), do: page, else: %{page | "status" => "idle"}
+  end
+
+  defp activity(page, :lead), do: page
+
+  # Only the lead can wait. A peer always sees itself running, so exposing
+  # that lifecycle as the tool's status disables its own repetition guard.
+  defp activity(page, _member) do
+    {status, page} = Map.pop!(page, "status")
+    Map.put(page, "team_status", status)
+  end
+
+  @doc "Whether a lead is observing unfinished work, including while a paused team drains."
+  @spec in_progress?(page :: map()) :: boolean()
+  def in_progress?(%{"status" => status} = page) when status in ~w(running paused),
+    do: page["timed_out"] == true or Enum.any?(page["tasks"], &(&1["status"] == "running"))
+
+  def in_progress?(_), do: false
 
   defp summary(page) do
     page

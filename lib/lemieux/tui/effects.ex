@@ -362,6 +362,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Choices.open_effort_completions()
     end
 
+    defp react(state, {:team_models_set, models}),
+      do: put_in(state.session_view.team_models, models)
+
     defp react(state, {:provider_set, selected}),
       do: state |> Choices.selected(selected) |> Choices.open_model_completions()
 

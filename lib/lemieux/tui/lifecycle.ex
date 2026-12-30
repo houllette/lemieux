@@ -4,6 +4,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.CLI.Browser.Controls, as: BrowserControls
     alias Lemieux.CLI.Runtime
+    alias Lemieux.CLI.Teams
     alias Lemieux.Conversation
     alias Lemieux.ID.Shorthand
     alias Lemieux.ModelSpec
@@ -700,6 +701,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         fast_modes: Map.get(info, :fast_modes, []),
         priority_tiers: Map.get(info, :priority_tiers, []),
         tool_statuses: tool_statuses(session, info),
+        team_models: if("team" in info.tools, do: Teams.models(session)),
         browser:
           if("browser_open" in info.tools, do: BrowserControls.current(Session.tools(session))),
         mcp: info.mcp,
@@ -807,6 +809,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         state
         |> put_in([Access.key!(:session_view), :outputs], [])
         |> put_in([Access.key!(:session_view), :noticed], [])
+        |> put_in([Access.key!(:session_view), :team_models], details[:team_models])
         |> put_in([Access.key!(:session_view), :requests], (info && info.requests) || 0)
         |> put_in(
           [Access.key!(:session_view), :request_cap],

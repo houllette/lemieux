@@ -285,8 +285,17 @@ defmodule Lemieux.Conversation do
           | {:mcp_prompt, String.t(), String.t()}
           | {:resume_list, :all}
           | {:team,
-             :status | :members | :tasks | :board | :message | :mode | :pause | :resume | :stop,
-             nil | map() | String.t() | {String.t(), String.t()}}
+             :status
+             | :members
+             | :tasks
+             | :board
+             | :message
+             | :mode
+             | :pause
+             | :resume
+             | :stop
+             | :model
+             | :lead, nil | map() | String.t() | {String.t(), String.t()}}
           | {:tasks,
              :open | :add | :link | :cancel | :clear | :stop | :watch | :follow_up | :steer}
 

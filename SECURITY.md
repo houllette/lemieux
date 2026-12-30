@@ -178,8 +178,10 @@ and `--config none` without `LMX_HOME` does not run it.
   repository's files and yours out of that run; `"disabled_extensions":
   ["workspace"]` does so for every session; `--config none`, with `LMX_HOME`
   unset, reads none of your personal files.
-- **[Team specialists](docs/teams.md)** use the lead's current model or a
-  route in a host-approved profile. A different provider can receive the
+- **[Team specialists](docs/teams.md)** use the lead's current model, a
+  host-approved role model or the model you choose for new teammates.
+  Changing that choice leaves existing specialists on their original
+  providers. A different provider can receive the
   assignment, applicable workspace rules, files that specialist reads,
   messages delivered to it and its own tool results. The lead stores
   messages, including direct messages, in its transcript. The operator

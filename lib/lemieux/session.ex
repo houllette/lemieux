@@ -1155,6 +1155,13 @@ defmodule Lemieux.Session do
   def delegation_context(session), do: GenServer.call(session, :delegation_context)
 
   @doc false
+  @spec set_delegation_choice(session :: session(), extension :: module(), choice :: String.t()) ::
+          :ok | {:error, :busy}
+  def set_delegation_choice(session, extension, choice)
+      when is_atom(extension) and is_binary(choice),
+      do: GenServer.call(session, {:set_delegation_choice, extension, choice})
+
+  @doc false
   @spec work_context(session :: session(), namespaces :: [String.t()]) :: map()
   def work_context(session, namespaces \\ []),
     do: GenServer.call(session, {:work_context, namespaces})

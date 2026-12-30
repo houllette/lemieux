@@ -14,6 +14,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     alias Lemieux.ModelSpec
     alias Lemieux.Reference
     alias Lemieux.TUI.ModelChoices
+    alias Lemieux.TUI.TeamModelChoices
     alias Lemieux.TUI.Theme
 
     # Match Reference's opening boundary without consuming it: completing inside
@@ -102,13 +103,50 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
            module when not is_nil(module) <-
              ConversationCommand.find(state.conversation.commands, name),
            true <- Code.ensure_loaded?(module) and function_exported?(module, :completions, 2) do
-        value_completions(module.completions(typed, state.conversation), value, "/#{name} ")
+        command_arguments(module, state, name, typed, value)
       else
         _none -> []
       end
     end
 
     defp command_completions_for(_state, _value), do: []
+
+    defp command_arguments(ConversationCommand.Team, state, name, typed, value) do
+      case String.split(typed, ~r/\s+/u, parts: 2) do
+        [verb, query] when verb in ["lead", "model"] and not state.conversation.busy? ->
+          team_models(state, target(verb), query, "/#{name} #{verb} ")
+
+        _ ->
+          ConversationCommand.Team.completions(typed, state.conversation)
+          |> value_completions(value, "/#{name} ")
+          |> Enum.flat_map(&team_argument(state, &1))
+      end
+    end
+
+    defp command_arguments(module, state, name, typed, value),
+      do: value_completions(module.completions(typed, state.conversation), value, "/#{name} ")
+
+    defp team_models(state, target, query, prefix) do
+      if TeamModelChoices.available?(state, target) do
+        state.catalog
+        |> TeamModelChoices.matches(target, query, state.command_policy)
+        |> Enum.map(&%{&1 | value: prefix <> &1.value})
+      else
+        []
+      end
+    end
+
+    # Enter on the subcommand opens the model list. Only a second choice
+    # selects a route, just as Enter on /model opens its arguments.
+    defp team_argument(state, %{label: verb} = item) when verb in ["lead", "model"] do
+      if TeamModelChoices.available?(state, target(verb)),
+        do: [Map.merge(item, %{value: item.value <> " ", opens_arguments?: true})],
+        else: []
+    end
+
+    defp team_argument(_state, item), do: [item]
+    defp target("lead"), do: :lead
+    defp target("model"), do: :model
 
     defp accent_completions(state, value, prefix),
       do: value_completions(["default" | state.accent_names], value, prefix)

@@ -538,6 +538,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 choice_model: nil,
                 discovery_ref: nil,
                 model_choices: [],
+                team_model_choices: [],
                 model_tabs: [],
                 model_tab_rows: 0,
                 model_metadata: %{},
@@ -675,6 +676,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               # `t:session_view/0`.
               session_view: %{
                 assistants: %{active: nil, ids: %{}},
+                team_models: nil,
                 requested_access_program: nil,
                 confirmed_access_program: nil,
                 access_request_id: nil,

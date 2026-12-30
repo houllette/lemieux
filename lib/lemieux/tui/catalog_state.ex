@@ -34,9 +34,25 @@ defmodule Lemieux.TUI.CatalogState do
     %{
       catalog
       | model_choices: choices,
+        team_model_choices: team_choices(catalog),
         model_tabs: ModelChoices.tabs(choices),
         model_tab_rows: ModelChoices.tab_rows(choices)
     }
+  end
+
+  # The cross-provider picker uses full specs. Preparing dates for an
+  # unrelated gateway on every ordinary model change would scan all of
+  # LLMDB. Rank only the offered specs, with personal choices first.
+  defp team_choices(catalog) do
+    listed = Enum.flat_map(catalog.models_by_provider, fn {_provider, specs} -> specs end)
+    available = MapSet.new(catalog.models ++ listed ++ catalog.discovered)
+    personal = Map.values(catalog.preferred_models) ++ catalog.recent_models
+    known = Enum.filter(personal, &MapSet.member?(available, &1))
+
+    (known ++ Enum.sort(available))
+    |> Enum.uniq()
+    |> Enum.filter(&spec?/1)
+    |> Enum.map(&%{value: &1, label: &1, search: String.downcase(&1)})
   end
 
   @doc "Merges session choices with asynchronously discovered models for one provider."

@@ -23,6 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.TaskForm
+    alias Lemieux.TUI.TaskModels
     alias Lemieux.TUI.TaskPanel.View
     alias Lemieux.TUI.TaskSteer
     alias Lemieux.TUI.Transcript
@@ -96,7 +97,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state =
             put_in(state.session_view[:tasks], Map.merge(data, %{token: token, pending?: false}))
 
-          request(state, token, :snapshot, fn -> Tasks.snapshot(state.session, data.selected) end)
+          models? = match?(%{kind: :tasks}, state.modal) and TaskModels.buttons(state) != []
+          session = state.session
+          selected = data.selected
+
+          request(state, token, :snapshot, fn ->
+            session |> Tasks.snapshot(selected) |> TaskModels.snapshot(session, models?)
+          end)
       end
     end
 
@@ -219,7 +226,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             data
           end
 
-        state = reconcile(state, data)
+        state = state |> reconcile(data) |> TaskModels.sync(result)
         results = command_statuses(data.rows)
 
         if results != [] and results != prev_commands,
@@ -342,6 +349,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp panel_key(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.key(event, state)
 
+    defp panel_key(event, %{modal: %{form: %{kind: :team_model}}} = state),
+      do: TaskModels.key(event, state, &operation/3)
+
     defp panel_key(event, %{modal: %{form: form}} = state) when not is_nil(form),
       do: TaskForm.key(event, state)
 
@@ -401,6 +411,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           "a" => :add,
           "o" => :link,
           "r" => :refresh,
+          "m" => :lead,
+          "n" => :model,
           "v" => :inspect,
           "t" => :steer,
           "l" => :output
@@ -446,6 +458,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp choose(%{modal: %{operation: operation}} = state, _action) when not is_nil(operation),
       do: state
 
+    defp choose(state, action) when action in [:lead, :model], do: TaskModels.open(state, action)
     defp choose(state, action), do: choose_row(state, action, selected(state))
     defp choose_row(state, _action, nil), do: state
 
@@ -648,6 +661,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def paste(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.paste(event, state)
 
+    def paste(event, %{modal: %{form: %{kind: :team_model}}} = state),
+      do: TaskModels.paste(event, state)
+
     def paste(event, %{modal: %{form: form}} = state) when not is_nil(form),
       do: TaskForm.paste(event, state)
 
@@ -657,6 +673,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
     def mouse(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.mouse(event, state)
+
+    def mouse(event, %{modal: %{form: %{kind: :team_model}}} = state),
+      do: TaskModels.mouse(event, state)
 
     def mouse(event, %{modal: %{form: form}} = state) when not is_nil(form),
       do: TaskForm.mouse(event, state)

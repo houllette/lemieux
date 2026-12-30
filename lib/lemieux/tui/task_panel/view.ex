@@ -14,6 +14,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.TaskForm
+    alias Lemieux.TUI.TaskModels
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.TaskSteer
     alias Lemieux.TUI.TaskText
@@ -66,6 +67,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "Returns the outer screen area occupied by the tasks panel or its nested form."
     @spec area(state :: TUI.t(), panes :: map()) :: Rect.t()
     def area(%{modal: %{form: %{kind: :steer}}}, panes), do: Takeover.tray(panes, 8)
+    def area(%{modal: %{form: %{kind: :team_model}}}, panes), do: TaskModels.area(panes)
     def area(%{modal: %{form: form}}, panes) when not is_nil(form), do: Takeover.tray(panes, 12)
     def area(state, panes), do: geometry(state, panes).area
 
@@ -73,6 +75,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(%{modal: %{form: %{kind: :steer}}} = state, panes),
       do: TaskSteer.render(state, panes)
+
+    def render(%{modal: %{form: %{kind: :team_model}}} = state, panes),
+      do: TaskModels.render(state, panes)
 
     def render(%{modal: %{form: form}} = state, panes) when not is_nil(form),
       do: TaskForm.render(state, panes)
@@ -434,8 +439,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         )
     end
 
-    defp notice_height(_state, _width, true), do: 0
-    defp notice_height(%{modal: %{confirm: nil}}, _width, false), do: 1
+    defp notice_height(%{modal: %{notice: nil}}, _width, true), do: 0
+    defp notice_height(%{modal: %{confirm: nil}}, _width, _empty?), do: 1
     defp notice_height(state, width, false), do: length(Window.wrap(notice(state), width))
 
     defp preview_rows(detail, :output, width, theme) do
@@ -483,7 +488,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       (stop_button(selected) ++
          [{:active, "[1 Active #{active}]"}, {:history, "[2 History #{history}]"}] ++
          inspector_button(selected, state.modal.content) ++
-         row_controls(selected, data.monitoring?))
+         row_controls(selected, data.monitoring?) ++ TaskModels.buttons(state))
       |> maybe(data.sources != [], {:add, "[a Add watch]"})
       |> Kernel.++([{:close, "[Esc Close]"}])
     end
@@ -632,6 +637,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: "External jobs expose observation controls only."
 
     def describe(:session_disconnected), do: "This session is disconnected."
+    def describe(:session_unavailable), do: "This session is disconnected."
+    def describe({:model, :busy}), do: "Wait for this turn to finish before changing models."
+
+    def describe({:model, :model_unavailable}),
+      do: "This model is no longer available. Choose another."
+
+    def describe({:model, :teams_disabled}), do: "Teams are disabled in this session."
+    def describe({:model, :session_unavailable}), do: "This session is disconnected."
+    def describe({:model, :stale_model}), do: "The model has changed. Reopen the picker."
     def describe(:invalid_message), do: "Team messages must be 1–4096 UTF-8 bytes."
 
     def describe(reason) when reason in [:unknown_member, :stale_member],

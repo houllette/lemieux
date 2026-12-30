@@ -936,6 +936,12 @@ typed into the waiting terminal are read by the screen after the editor
 closes, where a Ctrl-C arms quit or cancels a running turn. A resize during
 the edit reaches a terminal editor only when it redraws.
 
+**Team models.** In **F6**, press **m** for the lead or **n** for new
+teammates, even before the lead starts a team. Type to filter available
+models, **Enter** to select and **Esc** to go back. While the lead is
+idle you can also use `/team lead` and `/team model`. Existing members
+keep their [models and roles](teams.md#models-and-limits).
+
 **Steering and the queue.** While the agent is working, a drafted message
 shows `Enter steer · Tab queue`. Enter sends it into the current turn as a
 steer. The text stays visible under the transcript while it waits for the

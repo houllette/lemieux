@@ -296,6 +296,7 @@ defmodule Lemieux.Session.State do
     defer_follow_ups?: false,
     subagent_groups: %{},
     subagent_access: %{},
+    delegation_choices: %{},
     delegated?: false,
     work_owner_monitors: %{}
   ]
@@ -327,6 +328,7 @@ defmodule Lemieux.Session.State do
           parked: map(),
           subagent_groups: map(),
           subagent_access: map(),
+          delegation_choices: %{optional(module()) => String.t()},
           work_owner_monitors: map()
         }
 end

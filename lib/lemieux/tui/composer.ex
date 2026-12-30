@@ -770,6 +770,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         resume: state.resume,
         id: state.id,
         themes: Screen.themes(state),
+        tool_choices: state.tool_choices,
         command_policy: Choices.command_policy(state),
         accent_names: Appearance.accents()
       }

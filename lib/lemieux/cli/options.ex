@@ -284,6 +284,7 @@ defmodule Lemieux.CLI.Options do
              elixir: :boolean,
              delegate: :boolean,
              team: :boolean,
+             team_model: :string,
              swarm: :boolean,
              extension: [:string, :keep],
              user_extensions: :boolean,
@@ -326,7 +327,7 @@ defmodule Lemieux.CLI.Options do
     tui: @common ++ @agent ++ @memory ++ [mouse: :boolean, continue: :boolean, prompt: :string],
     run: [agent: [:string, :keep]] ++ @memory ++ @run_switches,
     jobs: @run_switches,
-    acp: @common ++ Keyword.drop(@agent, [:team, :swarm]),
+    acp: @common ++ Keyword.drop(@agent, [:team, :team_model, :swarm]),
     status: @common ++ @agent,
     browser:
       @common ++

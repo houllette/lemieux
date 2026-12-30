@@ -382,9 +382,19 @@ defmodule Lemieux.Session.Calls do
   def call({:assessment, action}, {owner, _tag}, state),
     do: Assessment.handle(state, owner, action)
 
+  # Live route choices belong to the host sitting at this session. A
+  # transcript, fork or shared harness must never select another provider
+  # for a future session. Only the resolved model of actual work is durable.
+  def call({:set_delegation_choice, extension, choice}, _from, state) do
+    if Core.busy?(state),
+      do: {:reply, {:error, :busy}, state},
+      else: {:reply, :ok, put_in(state.delegation_choices[extension], choice)}
+  end
+
   def call(:delegation_context, _from, state) do
     context = %{
       model: state.model,
+      choices: state.delegation_choices,
       id: state.id,
       root_session_id: state.root_session_id,
       delegated?: state.delegated?,

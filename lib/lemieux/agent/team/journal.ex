@@ -16,7 +16,7 @@ defmodule Lemieux.Agent.Team.Journal do
   def interruption(parent, lead_id) do
     with {:ok, %{revision: revision, value: %{"lead_id" => ^lead_id} = value}} <-
            Session.document(parent, @namespace),
-         true <- valid?(value) and value["status"] != "stopped",
+         true <- valid?(expand(value)) and value["status"] != "stopped",
          marker = %{"id" => value["id"], "revision" => revision},
          {:ok, receipt} <- Session.document(parent, @notice),
          true <- receipt.value != marker,
@@ -67,7 +67,7 @@ defmodule Lemieux.Agent.Team.Journal do
           nil
       end)
 
-    valid?(prior) and unfinished?(prior)
+    valid?(expand(prior)) and unfinished?(prior)
   end
 
   defp expired_during_work?(_value, _entries), do: false
@@ -96,19 +96,62 @@ defmodule Lemieux.Agent.Team.Journal do
   defp persist(state, roster),
     do: Session.put_document(state.parent, @namespace, state.revision - 1, roster)
 
-  # At both roster limits JSON escapes can push a checkpoint over the
-  # session document ceiling. Shorten only the display text. The dispatch
-  # queue, original reports and session bindings retain their exact values.
+  # Six 48-byte prerequisites repeated on 128 tasks can consume most of a
+  # document. Task order is stable, so use earlier row numbers for the
+  # oversized checkpoint only. Keep identities, scopes and receipts intact.
   defp save_brief(state, roster) do
     members = Enum.map(roster["members"], &Map.drop(&1, ["result", "task"]))
-    tasks = Enum.map(roster["tasks"], &Map.update!(&1, "task", fn text -> preview(text) end))
-    brief = Map.merge(roster, %{"members" => members, "tasks" => tasks, "brief" => true})
+    indices = roster["tasks"] |> Enum.map(& &1["id"]) |> Enum.with_index() |> Map.new()
+
+    tasks =
+      for task <- roster["tasks"] do
+        refs = Enum.map(task["dependencies"], &Map.fetch!(indices, &1))
+        %{task | "dependencies" => refs, "task" => preview(task["task"])}
+      end
+
+    brief =
+      Map.merge(roster, %{
+        "members" => members,
+        "tasks" => tasks,
+        "brief" => true,
+        "indexed_dependencies" => true
+      })
+
     {:ok, _} = persist(state, brief)
     state
   end
 
-  defp preview(text) when byte_size(text) <= 32, do: text
-  defp preview(text), do: Lemieux.Tool.sanitize(binary_part(text, 0, 32)) <> "…"
+  defp preview(text) do
+    snippet =
+      if byte_size(text) <= 24,
+        do: text,
+        else: Lemieux.Tool.sanitize(binary_part(text, 0, 18)) <> "…"
+
+    # Bound encoded bytes too. A control byte can occupy six on the wire.
+    if byte_size(JSON.encode!(snippet)) <= 26, do: snippet, else: "…"
+  end
+
+  # A checkpoint can come from an imported transcript. Check earlier
+  # references for both encodings. A missing or forward dependency becomes
+  # nil, rejected by task?/1 before any reader can reopen.
+  defp expand(%{"tasks" => tasks} = saved) when is_list(tasks) do
+    if length(tasks) <= Tasks.max_tasks() do
+      indexed? = saved["indexed_dependencies"] == true
+      {restored, _} = Enum.map_reduce(tasks, %{}, &expand_task(&1, &2, indexed?))
+      Map.delete(%{saved | "tasks" => restored}, "indexed_dependencies")
+    end
+  end
+
+  defp expand(_), do: nil
+
+  defp expand_task(%{"id" => id, "dependencies" => refs} = task, ids, indexed?)
+       when is_list(refs) and length(refs) <= 6 do
+    key = if indexed?, do: map_size(ids), else: id
+    deps = Enum.map(refs, &Map.get(ids, &1))
+    {%{task | "dependencies" => deps}, Map.put(ids, key, id)}
+  end
+
+  defp expand_task(_, ids, _), do: {nil, ids}
 
   @doc "Projects the latest run. A lost owner is distinct from a successful completion."
   @spec history(parent :: pid(), filters :: map()) :: {:ok, map()} | {:error, atom()}
@@ -126,8 +169,9 @@ defmodule Lemieux.Agent.Team.Journal do
 
     with {:ok, %{value: %{"lead_id" => ^lead_id, "id" => _id} = value}} <-
            Session.document(parent, @namespace),
-         true <- valid?(value) do
-      {:ok, offline(value)}
+         restored = expand(value),
+         true <- valid?(restored) do
+      {:ok, offline(restored)}
     else
       _ -> {:error, :no_team}
     end
@@ -144,7 +188,7 @@ defmodule Lemieux.Agent.Team.Journal do
     Policy.name?(id) and mode in ~w(swarm orchestrated) and
       status in ~w(running paused stopped interrupted expired) and
       length(members) <= 8 and Enum.all?(members, &member?/1) and
-      length(tasks) <= 32 and Enum.all?(tasks, &task?/1)
+      Enum.all?(tasks, &task?/1)
   end
 
   defp valid?(_), do: false
