@@ -155,6 +155,11 @@ first-run panel of the terminal UI (the TUI, which bare `lmx` opens) writes the
 key and model for you. For a gateway, see [Ixway](ixway.md) or
 [Codex Pooler](providers.md#use-codex-pooler).
 
+**Saving settings.** When lmx saves a model or adds a global MCP server,
+it replaces the file atomically with an indented, private copy. Unknown
+top-level settings survive the save. Running `lmx update` leaves your
+settings file alone.
+
 **Another file, or none.** `--config PATH` or `LMX_CONFIG=PATH` reads another
 file, which must exist. `--config none` (or `LMX_CONFIG=none`) reads no file
 and creates none ([Running with no configuration](#running-with-no-configuration)).

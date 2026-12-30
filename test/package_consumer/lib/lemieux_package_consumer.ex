@@ -59,6 +59,13 @@ defmodule LemieuxPackageConsumer do
     {:ok, supervisor} = Lemieux.Supervisor.start_link(name: __MODULE__.Supervisor)
     store = JSONL.new(directory)
     File.mkdir_p!(directory)
+    # Config saves must also work on the oldest supported OTP release.
+    config = Path.join(directory, "settings.json")
+    :ok = Lemieux.CLI.Config.update(config, &Map.put(&1, "providers", %{}))
+    settings = File.read!(config)
+    true = settings =~ ~s(\n  "providers": {})
+    %{"providers" => %{}} = JSON.decode!(settings)
+
     :ok = verify_lessons(phase, directory)
     :ok = verify_cli_evaluation(directory)
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [Audit])

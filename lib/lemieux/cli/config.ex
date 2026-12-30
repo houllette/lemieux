@@ -367,8 +367,27 @@ defmodule Lemieux.CLI.Config do
          %{} = updated <- fun.(settings),
          {:ok, known, _warnings} <- without_unknown(updated),
          :ok <- Validation.validate(known) do
-      write_private(path, JSON.encode!(updated))
+      write_private(path, IO.iodata_to_binary([indented(updated, ""), "\n"]))
     end
+  end
+
+  # The library still supports OTP 27.0, before :json.format/2. Lay out
+  # only the containers here. JSON owns escaping and scalar values,
+  # including nulls in settings a newer lmx added.
+  defp indented(map, pad) when is_map(map) and map_size(map) > 0,
+    do: container("{", Enum.sort(map), "}", pad)
+
+  defp indented([_ | _] = list, pad), do: container("[", list, "]", pad)
+
+  defp indented({key, value}, pad),
+    do: [JSON.encode_to_iodata!(to_string(key)), ": ", indented(value, pad)]
+
+  defp indented(value, _pad), do: JSON.encode_to_iodata!(value)
+
+  defp container(left, items, right, pad) do
+    inner = pad <> "  "
+    rows = Enum.map_intersperse(items, ",\n", &[inner, indented(&1, inner)])
+    [left, "\n", rows, "\n", pad, right]
   end
 
   defp current(path) do
@@ -381,7 +400,7 @@ defmodule Lemieux.CLI.Config do
 
   defp write_private(path, contents) do
     with :ok <- mkdir_private(Path.dirname(path)),
-         :ok <- PrivateFile.replace(path, contents <> "\n") do
+         :ok <- PrivateFile.replace(path, contents) do
       :ok
     else
       {:error, reason} -> {:error, "Cannot write #{path} (#{:file.format_error(reason)})."}
