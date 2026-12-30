@@ -134,8 +134,8 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
 
     initial = tui(id: id) |> Turn.start_processing() |> through_finish()
     assert [{:summary, summary}] = Enum.filter(initial.lines, &match?({:summary, _}, &1))
-    assert summary =~ "1 req"
-    assert summary =~ "14 tokens"
+    assert hd(summary) =~ "1 req"
+    assert hd(summary) =~ "14 tokens"
 
     assert :ok =
              Session.deliver_notification(session, %{"id" => "job", "text" => "completed"},
@@ -195,7 +195,7 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
       assert Enum.any?(pages, fn {_, text} -> text =~ "31 out" end)
     end
 
-    assert {:summary, text} = hd(Turn.finish_processing(live).lines)
+    assert {:summary, [text | _]} = hd(Turn.finish_processing(live).lines)
     assert text =~ "$0.30 known · 1 unpriced req"
     missing = Lemieux.Usage.normalize(%{}, "test:model")
     assert screen(info(tui(), {:usage, missing})) =~ "tokens unmeasured"
@@ -224,10 +224,10 @@ defmodule Lemieux.TUI.FeedbackRegressionsTest do
 
     refute Enum.any?(state.lines, &match?({:summary, _}, &1))
     finished = Turn.finish_processing(state)
-    assert {:summary, summary} = hd(finished.lines)
+    assert {:summary, [summary | _]} = hd(finished.lines)
     assert summary =~ "avg 50.0 tok/s"
     next = finished |> Turn.start_processing() |> Turn.finish_processing()
-    assert {:summary, summary} = hd(next.lines)
+    assert {:summary, [summary | _]} = hd(next.lines)
     refute summary =~ "tok/s"
   end
 end

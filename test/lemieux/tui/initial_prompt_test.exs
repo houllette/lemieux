@@ -101,6 +101,33 @@ defmodule Lemieux.TUI.InitialPromptTest do
     assert_receive {:prompted, "then"}
   end
 
+  test "a keystroke or paste reveals the draft and pending steps before startup finishes" do
+    frame = %ExRatatui.Frame{width: 80, height: 24}
+    log = String.duplicate("line\n", 220)
+
+    for {event, displayed, source} <- [
+          {key("x"), "x", "x"},
+          {%ExRatatui.Event.Paste{content: log}, "[1,100 Characters]", log}
+        ] do
+      start = starting([], [])
+      assert start.loading.overlay
+      ExRatatui.Runtime.inject_event(start.app, event)
+      typing = :sys.get_state(start.app).user_state
+      assert typing.resume.startup_status == :loading
+      assert typing.overlay == nil
+      painted = screen_at(typing, frame)
+      assert painted =~ "Preparing session"
+      assert painted =~ displayed
+      assert typed(typing) == displayed
+
+      ready = up(start)
+      assert TUI.Pastes.text(ready) == source
+      assert ready.history.queued == []
+      refute_received {:prompted, _}
+      GenServer.stop(start.app)
+    end
+  end
+
   test "waits for the provider setup, and goes to the model chosen there" do
     local = %{id: "local", label: "Local", model: "ollama:small", key?: false}
     screen = starting([first_run: %{providers: [local], config_path: nil}], prompt: "hello")

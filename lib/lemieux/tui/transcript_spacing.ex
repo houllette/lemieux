@@ -47,6 +47,8 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     defp boundary?({:you, _text}, previous),
       do: Blocks.model_row?(previous) or tool_group?(previous) or match?({:lmx, _}, previous)
 
+    defp boundary?({:you, :first, text}, previous), do: boundary?({:you, text}, previous)
+
     defp boundary?(row, previous), do: Blocks.model_row?(row) and tool_group?(previous)
 
     defp tool_group?({:subagent_child, _child}), do: true

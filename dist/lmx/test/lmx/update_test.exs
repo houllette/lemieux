@@ -3,6 +3,7 @@ defmodule Lmx.UpdateTest do
   import Lmx.UpdateFixture, only: [manifest: 1]
   alias Lmx.Update
   alias Lmx.Update.Archive
+  alias Lmx.Update.Payload
   alias Lmx.Update.Signature
 
   @digest String.duplicate("a", 64)
@@ -487,7 +488,7 @@ defmodule Lmx.UpdateTest do
     )
 
     File.ln_s!(root, Path.join(tmp, "current"))
-    {:ok, payload} = Lmx.Update.Payload.fingerprint(directory)
+    {:ok, payload} = Payload.fingerprint(directory)
 
     assert {:ok, :restart} =
              Update.activate(%{directory: directory, info: @info, payload: payload}, self(),
@@ -522,7 +523,7 @@ defmodule Lmx.UpdateTest do
       JSON.encode!(Map.drop(@info, ["sha256"]))
     )
 
-    {:ok, payload} = Lmx.Update.Payload.fingerprint(older)
+    {:ok, payload} = Payload.fingerprint(older)
 
     assert {:error, :superseded_update} =
              Update.activate(%{directory: older, info: @info, payload: payload}, self(),
@@ -744,6 +745,22 @@ defmodule Lmx.UpdateTest do
     assert {:ok, ^blocked_dir} = File.read_link(Path.join(blocked_home, "current"))
   end
 
+  @tag :tmp_dir
+  @tag :unix
+  test "a hot-capable update requires confirmation that no extensions are active", %{tmp_dir: tmp} do
+    tui = start_supervised!({Agent, fn -> %{user_state: %{session: nil}} end})
+
+    for extensions <- [[], [extensions?: true]] do
+      home = Path.join(tmp, if(extensions == [], do: "unknown", else: "loaded"))
+      {root, directory, info, payload} = hot_fixture(home)
+      opts = [home: home, root: root, release_handler: PreCommitFailHandler] ++ extensions
+      staged = %{directory: directory, info: info, payload: payload}
+      assert {:ok, :restart} = Update.activate(staged, tui, opts)
+      assert {:ok, ^directory} = File.read_link(Path.join(home, "current"))
+      refute_received {:install_release_called, _}
+    end
+  end
+
   defp hot_fixture(home) do
     current_version = Lemieux.version()
     next_version = @info["version"]
@@ -778,7 +795,7 @@ defmodule Lmx.UpdateTest do
     )
 
     File.ln_s!(root, Path.join(home, "current"))
-    {:ok, payload} = Lmx.Update.Payload.fingerprint(directory)
+    {:ok, payload} = Payload.fingerprint(directory)
     {root, directory, next_info, payload}
   end
 

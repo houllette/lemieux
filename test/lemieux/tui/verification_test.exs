@@ -15,8 +15,12 @@ defmodule Lemieux.TUI.VerificationTest do
 
   defmodule Environment do
     @behaviour Lemieux.Environment
+    def read_file(_owner, _cwd, "baseline" <> _), do: {:ok, "baseline evidence"}
     def read_file(_owner, _cwd, _path), do: {:error, :enoent}
     def write_file(_owner, _cwd, _path, _contents), do: {:ok, :created}
+
+    def run(_owner, "probe", _opts),
+      do: {:ok, [{:data, "build failed before the patch\n"}, {:exit_status, 1}]}
 
     def run(owner, command, _opts) when command in ["held-check", "mix test"] do
       {:ok,
@@ -83,7 +87,7 @@ defmodule Lemieux.TUI.VerificationTest do
 
     assert {:noreply, state} = TUI.handle_info(event, put_in(state.conversation.busy?, true))
     assert state.turn.phase.kind == :verification
-    assert screen(state) =~ "Answer received · verifying #{command}"
+    assert screen(state) =~ "Answer pending · verifying #{command}"
     assert Session.info(session).status == :busy
     assert {:error, :busy} = Session.prompt(session, "too soon")
 
@@ -227,7 +231,7 @@ defmodule Lemieux.TUI.VerificationTest do
     assert {:ok, reopened} = TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end)
 
     for ui <- [state, reopened] do
-      assert Enum.count(ui.lines, &match?({:verification, _, _}, &1)) == 2
+      assert Enum.count(ui.lines, &match?({:verification, _, _}, &1)) == 1
       assert length(ui.lines) < 25
       text = screen(ui)
       assert text =~ "Verification failed (exit 1)"
@@ -343,6 +347,8 @@ defmodule Lemieux.TUI.VerificationTest do
     state = tui(lines: [{:model, "Earlier answer"}])
     assert {:noreply, state} = TUI.handle_info({:lemieux, state.id, {:entry, entry}}, state)
     assert screen(state) =~ "Follow-up · new results"
+    assert screen(state) =~ "answer pending"
+    refute screen(info(state, {:finished, :stop})) =~ "answer pending"
 
     rows =
       TUI.TranscriptPresentation.lines([entry], %{
@@ -351,7 +357,286 @@ defmodule Lemieux.TUI.VerificationTest do
         renderers: %{}
       })
 
-    assert [{:lmx, "Follow-up · new results"}, {:lmx, "Result ready"}] = rows
+    assert [{:handoff, _, "Follow-up · new results"}, {:lmx, "Result ready"}] = rows
+  end
+
+  defp mount(session) do
+    assert {:ok, state} = TUI.mount(test_mode: {80, 24}, start: fn -> {:ok, session} end)
+    state
+  end
+
+  test "a denied notification follow-up has no pending answer or model request", ctx do
+    hooks = [user_prompt: fn _, _ -> {:deny, "wait for a person"} end]
+    {session, provider} = SessionFixtures.start_session(ctx, [], hooks: hooks)
+    id = Session.id(session)
+    state = mount(session)
+    event = %{"id" => "late", "text" => "Build failed"}
+    assert :ok = Session.deliver_notification(session, event, follow_up: true)
+    assert_receive {:lemieux, ^id, {:entry, %{type: :extension_state}} = notice}
+    assert_receive {:lemieux, ^id, {:entry, %{type: :error}} = error}
+    live = state |> info(notice) |> info(error)
+
+    for view <- [live, mount(reopen(ctx, session))] do
+      assert screen(view) =~ "Build failed"
+      assert screen(view) =~ "wait for a person"
+      refute screen(view) =~ "answer pending"
+      refute view.conversation.busy?
+    end
+
+    assert Scripted.requests(provider) == []
+  end
+
+  test "replay distinguishes a live check from a check with no final receipt" do
+    pending = %{"task_id" => "one", "status" => "running", "command" => "mix test"}
+
+    receipt =
+      Lemieux.Entry.new(:extension_state, %{
+        "namespace" => "lemieux.verify",
+        "value" => %{"last" => pending}
+      })
+
+    view = %{width: 80, theme: TUI.Theme.dark(), renderers: %{}}
+
+    replay = fn busy? ->
+      rows = TUI.TranscriptPresentation.lines([receipt], Map.put(view, :busy?, busy?))
+      screen(tui(lines: Enum.reverse(rows)))
+    end
+
+    assert replay.(true) =~ "Answer pending · verifying mix test"
+    refute replay.(false) =~ "Answer pending"
+    assert replay.(false) =~ "Verification incomplete · mix test"
+  end
+
+  test "a person can paste a verification message without losing the prompt on replay", ctx do
+    {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, command: "held-check"}])
+
+    {session, _} =
+      SessionFixtures.start_session(ctx, [Scripted.complete("Explained.")], harness: harness)
+
+    text = "[lmx verify] After your changes, `mix test` failed.\nExplain this failure."
+    assert :stop = SessionFixtures.prompt_and_wait(session, text)
+    [%{id: prompt_id}] = Enum.filter(Session.snapshot(session).entries, &(&1.type == :user))
+    restored = mount(reopen(ctx, session))
+    assert screen(restored) =~ "[lmx verify] After your changes"
+    assert screen(restored) =~ "Explain this failure."
+    assert restored.history.entries == [text]
+
+    assert {:ok, %{last: %{"status" => "skipped", "prompt_id" => ^prompt_id}}} =
+             Verify.status(restored.session)
+  end
+
+  test "only an old failed check identifies its unmarked repair message" do
+    last = %{"command" => "mix test", "status" => "failed"}
+
+    text =
+      "[lmx verify] After your changes, `mix test` (the configured check) failed with exit status 1."
+
+    entry = Lemieux.Entry.new(:user, %{"text" => text})
+
+    replay = fn check ->
+      receipt =
+        Lemieux.Entry.new(:extension_state, %{
+          "namespace" => "lemieux.verify",
+          "value" => %{"last" => check}
+        })
+
+      TUI.TranscriptPresentation.lines([receipt, entry], %{
+        width: 80,
+        theme: TUI.Theme.dark(),
+        renderers: %{}
+      })
+    end
+
+    refute {:you, text} in replay.(last)
+    assert {:you, text} in replay.(Map.put(last, "through_seq", 9))
+    assert {:you, text} in replay.(%{last | "command" => "another check"})
+  end
+
+  test "a local command during a review does not strand its pending heading" do
+    entry = Lemieux.Entry.new(:user, %{"text" => "[lmx verify] timeout", "stop_hook" => true})
+
+    state =
+      tui(lines: [{:model, "Main answer"}])
+      |> info({:entry, entry})
+      |> TUI.Transcript.say(:you, "/status")
+      |> TUI.Transcript.say(:model, "The test passes independently.")
+      |> TUI.Handoff.settle("unchanged")
+
+    assert screen(state) =~ ~r/Main answer.*Findings · no further edits.*\/status.*test passes/s
+    refute screen(state) =~ "answer pending"
+  end
+
+  defp reopen(ctx, session) do
+    id = SessionFixtures.stop(ctx, session)
+    {resumed, provider} = SessionFixtures.resume(ctx, id)
+    assert Session.id(resumed) == id
+    assert Scripted.requests(provider) == []
+    resumed
+  end
+
+  defp review(ctx, follow_up) do
+    {:ok, harness} = Harness.assemble(Harness.new(), [{Verify, command: "held-check"}])
+
+    script = [
+      Scripted.tool_call("original", "write", %{"path" => "file", "content" => "edited"}),
+      Scripted.complete("Main handoff with PR link.")
+      | follow_up
+    ]
+
+    {session, provider} =
+      SessionFixtures.start_session(ctx, script,
+        cwd: ctx.dir,
+        harness: harness,
+        environment: {Environment, self()}
+      )
+
+    state = mount(session)
+    assert :ok = Session.prompt(session, "edit")
+    assert_receive {:check_started, pump}
+    send(pump, {:output, "original failure evidence\n"})
+    {session, provider, pump, put_in(state.conversation.busy?, true)}
+  end
+
+  test "a timed-out check keeps the main answer and separates findings without another edit",
+       ctx do
+    reads =
+      for n <- 1..6, do: Scripted.tool_call("read-#{n}", "read", %{"path" => "baseline-#{n}"})
+
+    finding = Scripted.complete("The baseline fails too.")
+    {session, provider, pump, state} = review(ctx, reads ++ [finding])
+    send(pump, {:finish, {:timeout, 300_000}})
+    live = fold_to_finish(Session.id(session), state)
+
+    session = reopen(ctx, session)
+
+    for view <- [live, mount(session)] do
+      text = screen(view)
+
+      assert text =~
+               ~r/Main handoff.*Verification timed out.*Findings · no further edits.*The baseline fails too/s
+
+      assert text =~ "6 tools"
+      assert screen(press(view, "o", ["ctrl"])) =~ "baseline evidence"
+      assert text =~ "F6 Tasks"
+      refute text =~ "Answer pending"
+      refute Enum.any?(view.history.entries, &String.starts_with?(&1, "[lmx verify]"))
+      refute text =~ "baseline evidence"
+      refute Enum.any?(view.lines, &match?({:tool_detail, "read-" <> _, _, _}, &1))
+    end
+
+    assert {:ok, %{rows: [%{status: "timed_out", logs: logs}]}} = Tasks.snapshot(session)
+    assert logs =~ "original failure evidence"
+    assert length(Scripted.requests(provider)) == 9
+
+    assert Enum.any?(
+             Session.snapshot(session).entries,
+             &((&1.payload["output"] || "") =~ "baseline evidence")
+           )
+
+    assert {:ok, %{last: %{"status" => "timed_out", "review" => %{"outcome" => "unchanged"}}}} =
+             Verify.status(session)
+  end
+
+  test "a real repair supersedes the first answer and retains both verification logs", ctx do
+    repair = Scripted.tool_call("fix", "write", %{"path" => "file", "content" => "fixed"})
+
+    {session, provider, pump, state} =
+      review(ctx, [repair, Scripted.complete("Fixed the regression.")])
+
+    send(pump, {:finish, {:exit_status, 1}})
+    assert_receive {:check_started, second}
+    send(second, {:output, "repair evidence\n"})
+    send(second, {:finish, {:exit_status, 0}})
+    live = fold_to_finish(Session.id(session), state)
+
+    session = reopen(ctx, session)
+
+    for view <- [live, mount(session)] do
+      text = screen(view)
+
+      assert text =~
+               ~r/Main handoff.*Verification failed.*Revised answer · workspace changed.*Fixed the regression.*Verification passed/s
+
+      refute text =~ "Answer pending"
+      refute text =~ "no further edits"
+    end
+
+    assert {:ok, %{rows: rows}} = Tasks.snapshot(session)
+    assert Enum.any?(rows, &(&1.status == "failed" and &1.logs =~ "original failure evidence"))
+    assert Enum.any?(rows, &(&1.status == "passed" and &1.logs =~ "repair evidence"))
+    assert length(Scripted.requests(provider)) == 4
+  end
+
+  test "unobserved shell effects and a failing probe stay visible after the review", ctx do
+    probe = Scripted.tool_call("probe", "bash", %{"command" => "probe"})
+    {session, _, pump, state} = review(ctx, [probe, Scripted.complete("Investigation complete.")])
+    send(pump, {:finish, {:exit_status, 1}})
+    live = fold_to_finish(Session.id(session), state)
+
+    for view <- [live, mount(reopen(ctx, session))] do
+      text = screen(view)
+      assert text =~ "workspace changes unconfirmed"
+      assert text =~ "build failed before the patch"
+      refute text =~ "no further edits"
+    end
+  end
+
+  for follow_up? <- [false, true] do
+    test "an idle background result with follow_up: #{follow_up?} stays attached to its task",
+         ctx do
+      script = [
+        Scripted.complete("Main handoff."),
+        Scripted.tool_call("look", "read", %{"path" => "baseline"}),
+        Scripted.complete("New finding about the build.")
+      ]
+
+      {session, provider} =
+        SessionFixtures.start_session(ctx, script, environment: {Environment, self()})
+
+      id = Session.id(session)
+      state = mount(session)
+      assert :ok = Session.prompt(session, "do the work")
+      idle = fold_to_finish(id, state)
+      assert Session.info(session).status == :idle
+
+      event = %{
+        "id" => "background-build",
+        "text" => "full log evidence",
+        "background_results" => [
+          %{"name" => "wayne-gretzky", "status" => "Failed", "summary" => "Build assets"}
+        ]
+      }
+
+      assert :ok = Session.deliver_notification(session, event, follow_up: unquote(follow_up?))
+      assert_receive {:lemieux, ^id, {:entry, %{type: :extension_state}} = event_received}
+      live = info(idle, event_received)
+      live = if unquote(follow_up?), do: fold_to_finish(id, live), else: live
+
+      session = reopen(ctx, session)
+
+      for view <- [live, mount(session)] do
+        text = screen(view)
+        assert text =~ ~r/Main handoff.*Task update.*wayne-gretzky.*Failed.*Build assets/s
+        refute text =~ "full log evidence"
+        refute "full log evidence" in view.history.entries
+        refute text =~ "baseline evidence"
+        refute view.conversation.busy?
+
+        if unquote(follow_up?) do
+          assert text =~ "Follow-up · new results"
+          refute text =~ "answer pending"
+          assert text =~ "New finding about the build"
+        else
+          refute text =~ "Follow-up"
+          refute text =~ "New finding"
+          assert is_nil(view.turn.started_at)
+        end
+      end
+
+      assert length(Scripted.requests(provider)) == if(unquote(follow_up?), do: 3, else: 1)
+      assert :duplicate = Session.deliver_notification(session, event, follow_up: true)
+      assert Session.info(session).status == :idle
+    end
   end
 
   for {event, status} <- [

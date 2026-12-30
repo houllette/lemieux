@@ -109,6 +109,7 @@ preflight](compaction.md) for the options and an Ixway timing-signal example.
 | `startup_animation` | Habs marquee | `false` disables the decoration; a data object customizes the piece, text, speed, colours and duration ([Startup animation](terminal-ui.md#startup-animation)) |
 | `mouse` | `true` | `false` gives the mouse back to the terminal |
 | `notifications` | `true` | `false` stops the notification when a turn ends or needs you |
+| `autocomplete` | `false` | [Suggest the next prompt](#prompt-suggestions) using a model after a turn |
 | `rex_tab_name` | `true` | The local interactive CLI names its owning single-pane Rex tab when it still has its generated label. Set to `false` to opt out |
 | `program_status_title` | `false` | `true` includes the displayed session name in OSC 7501 status reports for terminals and other consumers. Follows `/name`, `/new` and `/resume`; does not change session identity |
 
@@ -154,6 +155,11 @@ Each provider section takes an optional `api_key`, `model` and `effort`.
 first-run panel of the terminal UI (the TUI, which bare `lmx` opens) writes the
 key and model for you. For a gateway, see [Ixway](ixway.md) or
 [Codex Pooler](providers.md#use-codex-pooler).
+
+**Saving settings.** When lmx saves a model or adds a global MCP server,
+it replaces the file atomically with an indented, private copy. Unknown
+top-level settings survive the save. Running `lmx update` leaves your
+settings file alone.
 
 **Another file, or none.** `--config PATH` or `LMX_CONFIG=PATH` reads another
 file, which must exist. `--config none` (or `LMX_CONFIG=none`) reads no file
@@ -277,14 +283,20 @@ The default [permission policy](#permissions) is `auto`, with an OS
 Hooks remain off unless selected explicitly.
 
 `"disabled_extensions"` leaves shipped extensions out by name: `planning`,
-`continuation`, `verify`, `search`, `apply_patch`, `checkpoints`, `capture`,
-`environment_context`, `mcp_discovery`, `mcp`, `interactive`, `web`, `elixir`,
+`continuation`, `verify`, `budget`, `search`, `apply_patch`, `checkpoints`,
+`capture`, `learning`, `watches`, `environment_context`, `mcp_discovery`,
+`mcp`, `interactive`, `web`, `browser`, `elixir`,
 `workspace`, `delegation`, `session_summary` (one session-gist request after
 two completed interactive exchanges), `a2a`, `agent_memory` (the memory
 recipe), `project_memory` (workspace enrollment, keeping session memory),
 `a2ui` (terminal visualization instructions),
 `systemone_compaction`, and `systemone_inference`. Your own
 extensions and an embedding host's policy are not affected.
+
+To skip the request for a session gist after the second exchange, set
+`"disabled_extensions": ["session_summary"]`. The picker can still show
+the first prompt. This setting is independent of [prompt suggestions](#prompt-suggestions).
+Adding `"a2ui"` to the list also omits the diagram preview tool.
 
 ### Running with no configuration
 
@@ -843,8 +855,9 @@ runtime's:
 - none of the variables the release sets for its own runtime: `BINDIR`,
   `ROOTDIR`, `EMU`, `PROGNAME`, `RELEASE_*`, the `ERL_CRASH_DUMP` and
   `ELIXIR_ERL_OPTIONS` it chose, and the launcher's own `LMX_*` bookkeeping
-  (`LMX_RELEASE_ROOT`, `LMX_ARGV_FILE`, `LMX_LAUNCHER_PID`, `LMX_LEASE_FILE`,
-  `LMX_INSTALL_HOME`, `LMX_PARENT_*`).
+  (`LMX_RELEASE_ROOT`, `LMX_ARGV_FILE`, `LMX_RESTART_FILE`, `LMX_LAUNCHER_PID`,
+  `LMX_LEASE_FILE`, `LMX_INSTALL_HOME`, `LMX_STARTING`, `LMX_STARTUP_TRACE`,
+  `LMX_PARENT_*`).
 
 A variable you set yourself before starting `lmx` is passed on unchanged:
 `ERL_FLAGS`, `ERL_LIBS`, `ERL_CRASH_DUMP`, `ELIXIR_ERL_OPTIONS`, a
@@ -854,6 +867,38 @@ runtime. A source run (`mix lmx`) passes on the environment its VM runs
 with: the one it was started in, the `ERL_CRASH_DUMP` that `lmx` sets
 ([Crash dumps](cli.md#crash-dumps)) and, from the repository root, what the
 checkout's `.env` set.
+
+## Prompt suggestions
+
+By default the terminal offers occasional hints from local rules. To use
+the session's model for these hints, set `"autocomplete": true` in your
+personal config. The next turn after a model switch uses the new selection.
+You can also give hints their own model. For example, with a local Ollama
+model installed, add this setting to `~/.lmx/config.json`.
+
+```json
+{
+  "autocomplete": {"enabled": true, "model": "ollama:qwen3:4b"}
+}
+```
+
+The override applies only to suggestions. If the model is unavailable you
+get no hint. A global `base_url` directs all requests to one endpoint, so
+cross-provider suggestions are skipped in that case. Use provider-specific
+addresses to keep the two destinations separate.
+
+When enabled, lmx can send **one extra request** after a completed turn
+if the input box stays empty. It sends up to 1,200 characters of your
+submitted prompt and up to two public reply excerpts of that size. Each
+excerpt is also limited to 4,800 UTF-8 bytes. The
+request has no tools and excludes drafts, attachments, reasoning and tool
+results. It counts toward the session's request and cost limits. The
+session records the request receipt, usage and suggestion separately from
+the conversation. An interrupted request can leave its cost unknown.
+
+**Tab** fills the input box. You can edit the suggestion before pressing
+**Enter** to send it. Typing, Esc or a new task result dismisses the hint. Sending your own message
+cancels a pending request. An error or timeout leaves the composer usable.
 
 ## Models and providers
 
@@ -2124,6 +2169,18 @@ definitions reload together while idle. Existing compaction decisions and
 budget history remain in place. A running turn keeps its original settings
 through all tool calls.
 
-Other settings require a restart; a notice names the pending fields. Reverting
-those edits clears the notice. Invalid, unreadable or unsupported-version files
-leave the last working settings active. `--config none` disables monitoring.
+For other settings a notice names the pending fields. On macOS and Linux,
+run **`/update`** in the release TUI to restart in the same terminal and
+resume the exact session. A config-only restart works offline. If a verified
+software update is already pending, one restart picks up both changes.
+Finish active and queued work first, and save or clear your draft.
+
+The launcher preserves the workspace, config source (including `--config`)
+and applicable CLI overrides. The [resume rules](#resume-precedence) still
+apply. Changing `sessions_dir` affects fresh launches. The restart keeps
+the current store so the open transcript remains accessible. A one-time
+`--prompt` is never repeated.
+
+Reverting the edits clears the notice. Invalid, unreadable or unsupported
+files leave the last working settings active. `--config none` disables
+monitoring. Hosts without a restart launcher show a manual restart notice.

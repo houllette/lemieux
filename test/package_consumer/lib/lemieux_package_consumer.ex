@@ -59,6 +59,13 @@ defmodule LemieuxPackageConsumer do
     {:ok, supervisor} = Lemieux.Supervisor.start_link(name: __MODULE__.Supervisor)
     store = JSONL.new(directory)
     File.mkdir_p!(directory)
+    # Config saves must also work on the oldest supported OTP release.
+    config = Path.join(directory, "settings.json")
+    :ok = Lemieux.CLI.Config.update(config, &Map.put(&1, "providers", %{}))
+    settings = File.read!(config)
+    true = settings =~ ~s(\n  "providers": {})
+    %{"providers" => %{}} = JSON.decode!(settings)
+
     :ok = verify_lessons(phase, directory)
     :ok = verify_cli_evaluation(directory)
     {:ok, harness} = Harness.assemble(Harness.new(tools: []), [Audit])
@@ -98,6 +105,20 @@ defmodule LemieuxPackageConsumer do
     File.write!(Path.join(directory, "session-id"), id)
     :ok = Session.prompt(session, "Report the scoped count")
     :ok = finished(id, :stop)
+
+    # A superseded annotation must leave the next foreground request's
+    # budget and the durable transcript untouched, even without the TUI.
+    {:error, :conflict} =
+      Session.generate_document(
+        session,
+        "annotation",
+        0,
+        Lemieux.Request.new("test:model", system: "Label this turn"),
+        fn _ -> %{} end,
+        if_current: {"test:model", "stale"},
+        yield_to_input: true
+      )
+
     requests = Scripted.requests(provider)
     expected = if phase == "tighten", do: [], else: ["scoped_query"]
     true = Enum.all?(requests, &(Enum.map(&1.tools, fn tool -> Tool.name(tool) end) == expected))

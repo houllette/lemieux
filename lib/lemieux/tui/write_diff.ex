@@ -53,11 +53,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec replace(TUI.t(), String.t(), String.t(), String.t(), String.t()) :: TUI.t()
     def replace(state, id, path, content, previous) do
-      rows = ToolText.diff_write_rows(id, path, previous, content, Screen.theme(state))
-      kept = Enum.reject(state.lines, &(ToolText.call_id(&1) == id))
-
-      %{state | lines: kept, selection: nil, terminal: %{state.terminal | row_cache: nil}}
-      |> Transcript.append_rows(rows)
+      # The follow-up may already have folded while the pre-image loaded.
+      # Replace in place so a late diff cannot move below the final answer.
+      if Enum.any?(state.lines, &(ToolText.call_id(&1) == id)) do
+        rows = ToolText.diff_write_rows(id, path, previous, content, Screen.theme(state))
+        Transcript.update_call(state, id, rows)
+      else
+        state
+      end
     end
 
     @doc """

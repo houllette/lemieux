@@ -37,6 +37,8 @@ defmodule Lmx.InheritedTest do
       "RELEASE_SYS_CONFIG" => @root <> "/releases/0.1.0/sys",
       "LMX_RELEASE_ROOT" => @root,
       "LMX_LAUNCHER_PID" => "4242",
+      "LMX_STARTING" => "1",
+      "LMX_STARTUP_TRACE" => "1",
       "LMX_LEASE_FILE" => "/home/p/.lmx/install/running/4242-x",
       "LMX_RESTART_FILE" => "/tmp/lmx-restart-private",
       "LMX_INSTALL_HOME" => "/home/p/.lmx/install"

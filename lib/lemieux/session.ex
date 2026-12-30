@@ -1078,6 +1078,11 @@ defmodule Lemieux.Session do
   No retries run. `:timeout_ms` defaults to 30 seconds; `:kind` labels the
   request snapshot (default `:document`).
 
+  An optional, idle-only annotation may set `:yield_to_input` to `true`. A new
+  prompt, model selection or other foreground operation then cancels and
+  accounts for the annotation before proceeding. `:if_current` takes a
+  `{model, latest_entry_id}` pair to refuse work for a superseded snapshot.
+
   Available while idle or inside a stop hook, so a host can annotate a finished
   exchange without inserting a synthetic user/assistant exchange. Other busy
   operations are refused. A conflicting writer or invalid builder still leaves

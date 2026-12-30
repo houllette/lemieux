@@ -22,6 +22,7 @@ defmodule Lemieux.CLI.TUI do
 
   alias Lemieux.CLI
   alias Lemieux.CLI.AccountUsage
+  alias Lemieux.CLI.Autocomplete
   alias Lemieux.CLI.Browser.Controls, as: BrowserControls
   alias Lemieux.CLI.CodexModels.Watcher
   alias Lemieux.CLI.Config
@@ -38,6 +39,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.CLI.Runtime
   alias Lemieux.CLI.SessionIndex
   alias Lemieux.CLI.Startup.Checks
+  alias Lemieux.CLI.Startup.Display
   alias Lemieux.CLI.State
   alias Lemieux.CLI.UpdateCheck
   alias Lemieux.Conversation
@@ -57,7 +59,10 @@ defmodule Lemieux.CLI.TUI do
   """
   @spec main(argv :: [String.t()], opts :: keyword()) :: :ok | {:error, pos_integer()}
   def main(argv, opts \\ []) do
+    Display.mark(:options_start)
+
     with {:ok, options} <- Options.parse(argv, command: :tui),
+         :ok <- Display.mark(:options_ready),
          :ok <- no_stray_words(options.argv, argv, opts),
          :ok <- prompt(options),
          :ok <- Checks.one_of_continue_or_resume(options),
@@ -192,6 +197,8 @@ defmodule Lemieux.CLI.TUI do
   # provider discovery, and session metadata can all do I/O, so the app's
   # supervised startup task supplies the resolved harness after the first frame.
   defp start(options, opts) do
+    Display.mark(:host_start)
+
     updates =
       case Keyword.get(opts, :updates) do
         factory when is_function(factory, 1) -> factory.(options)
@@ -209,7 +216,9 @@ defmodule Lemieux.CLI.TUI do
     # app's own `start` callback. A runtime whose parent is the app process tears its
     # sessions down when the app quits — asynchronously, racing the halt that follows
     # — so `session_end` hooks ran or did not depending on timing.
+    Display.mark(:runtime_start)
     {:ok, supervisor} = Runtime.mount(opts)
+    Display.mark(:runtime_ready)
     tasks = Lemieux.Supervisor.task_supervisor(supervisor)
     opts = Keyword.put(opts, :updates, updates || UpdateCheck.host(tasks, opts))
     owner = self()
@@ -549,7 +558,7 @@ defmodule Lemieux.CLI.TUI do
     trapping? = Process.flag(:trap_exit, true)
 
     try do
-      case screen.start_link(app) do
+      case Display.opening(fn -> screen.start_link(app) end) do
         {:ok, pid} ->
           {:ok, pid}
 
@@ -594,10 +603,12 @@ defmodule Lemieux.CLI.TUI do
         ) ::
           {:ok, pid(), keyword()} | {:error, term()}
   def prepare_start(options, opts, app, tasks) do
+    Display.mark(:preparation)
     send(app, {:startup_step, :configuration, "Configuration loaded", "ok"})
 
     opts =
       Keyword.put(opts, :startup_step, fn id, text, status ->
+        trace_step(id, status)
         send(app, {:startup_step, id, text, status})
       end)
 
@@ -617,6 +628,11 @@ defmodule Lemieux.CLI.TUI do
       error -> error
     end
   end
+
+  defp trace_step(:provider, "busy"), do: Display.mark(:provider_start)
+  defp trace_step(:provider, "ok"), do: Display.mark(:provider_ready)
+  defp trace_step(:session, "ok"), do: Display.mark(:session_ready)
+  defp trace_step(_id, _status), do: :ok
 
   defp prepare_session(options, opts, app, tasks) do
     opts = Keyword.put_new(opts, :a2ui, true)
@@ -709,10 +725,9 @@ defmodule Lemieux.CLI.TUI do
     end
   end
 
-  # The first query validates the whole bundled snapshot, even for a local
-  # model with an explicit window. Run it alongside workspace discovery.
-  # Otherwise the session's first snapshot or the screen's own model picker
-  # can spend seconds doing it. A query also respects a host's loaded catalog.
+  # Open the provider index alongside workspace discovery. The model picker
+  # still has to enumerate compatible offers once it knows the session's
+  # tools and provider. A query also respects a host's loaded catalog.
   defp load_catalog do
     _ = LLMDB.providers()
     :ok
@@ -953,6 +968,7 @@ defmodule Lemieux.CLI.TUI do
       [
         welcome: Keyword.get(opts, :welcome),
         updates: Keyword.get(opts, :updates),
+        suggest_prompt: Autocomplete.callback(options),
         account_usage:
           Keyword.get_lazy(opts, :account_usage, fn ->
             fn -> AccountUsage.fetch(options, opts) end

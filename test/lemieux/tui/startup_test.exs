@@ -45,8 +45,14 @@ defmodule Lemieux.TUI.StartupTest do
         )
 
       assert_receive :listing
+      ExRatatui.Runtime.inject_event(app, key("x"))
       # Cross GenServer's five-second call deadline while the catalog is held.
       Process.sleep(5_100)
+      loading = :sys.get_state(app).user_state
+      painted = screen_at(loading, @frame)
+      assert painted =~ "Build model picker"
+      refute painted =~ "unknown · unknown"
+      assert typed(loading) == "x"
       send(session, :listed)
       assert_receive {:resume, {"02SLOWCATALOG", _}}
       assert :sys.get_state(app).user_state.catalog.models == ["test:model", "test:other"]

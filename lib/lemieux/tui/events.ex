@@ -16,15 +16,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Followup
+    alias Lemieux.TUI.Handoff
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.QuestionFlow
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SubagentPresentation
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.Transcript
@@ -99,6 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sync_event(state, {:model_changed, _old, model}) do
       state
+      |> Suggestions.clear()
       |> reset_access_program()
       |> Choices.selected(model)
     end
@@ -351,8 +355,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       elapsed = Screen.elapsed(state)
 
-      state = Turn.finish_processing(state)
-      finish_attention(state, reason, elapsed)
+      state = state |> Handoff.settle() |> Turn.finish_processing()
+
+      case finish_attention(state, reason, elapsed) do
+        {:noreply, state} -> {:noreply, Suggestions.after_turn(state, reason)}
+        result -> result
+      end
     end
 
     defp finish_event(result, _event), do: result
@@ -398,6 +406,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
            effects
          ),
          do: {Transcript.say(state, :lmx, "error: " <> Diagnostic.message(diagnostic)), effects}
+
+    # A denied notification prompt ends in an error entry before a turn
+    # starts. There is no :finished event to settle its pending heading.
+    defp present_event(
+           %{turn: %{started_at: nil}} = state,
+           {:entry, %{type: :error, payload: %{"reason" => reason}}},
+           effects
+         )
+         when is_binary(reason) do
+      case Handoff.settle(state) do
+        ^state -> {state, effects}
+        settled -> {Transcript.say(settled, :lmx, "error: " <> reason), effects}
+      end
+    end
 
     defp present_event(%{turn: %{compacting: %{}}} = state, {:compacted, _data}, effects) do
       report = first_say(effects)
@@ -599,11 +621,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
             }},
            effects
          ) do
-      state = Transcript.complete_tasks(state, value["background_results"] || [])
+      {results, rows} = TranscriptPresentation.notification_view(value)
 
       state =
         state
-        |> Transcript.append_rows(TranscriptPresentation.notification_rows(value))
+        |> Suggestions.clear()
+        |> Transcript.complete_tasks(results)
+        |> Transcript.append_rows(rows)
         |> Notify.result()
 
       {state, effects}
@@ -619,7 +643,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            effects
          ) do
       rows = TranscriptPresentation.verification_rows(entry, state.lines)
-      {Transcript.append_rows(state, rows), effects}
+      {Handoff.verify(state, entry, rows), effects}
     end
 
     defp present_event(state, {:entry, %{type: :extension_state} = entry}, effects),
@@ -629,7 +653,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # was already drawn at submission.
     defp present_event(state, {:entry, %{type: :user} = entry}, effects) do
       rows = TranscriptPresentation.harness_lines(entry) || []
-      {Transcript.append_rows(state, rows), effects}
+      {state |> Suggestions.clear() |> Transcript.append_rows(rows), effects}
     end
 
     defp present_event(state, {:text_delta, %{id: id, text: text}}, effects) do
@@ -637,7 +661,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp present_event(state, {:entry, %{type: :assistant, id: id, payload: payload}}, effects) do
-      {Assistant.commit(state, id, payload), effects}
+      {state |> Assistant.commit(id, payload) |> Suggestions.answer(id, payload), effects}
     end
 
     defp present_event(state, _event, effects), do: {state, effects}
@@ -936,9 +960,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec open_question_flow(TUI.t(), map()) :: TUI.t()
     def open_question_flow(state, question) do
-      flow = QuestionFlow.new(question, Composer.typed_value(state))
+      flow = QuestionFlow.new(question, Pastes.text(state))
       :ok = ExRatatui.textarea_set_value(state.input, "")
-      put_in(state.tools.question_flow, flow)
+      Pastes.clear(put_in(state.tools.question_flow, flow))
     end
 
     defp clear_question_flow(%{tools: %{question_flow: %{call_id: id} = flow}} = state, id) do

@@ -35,6 +35,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Selection
     alias Lemieux.TUI.Status
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Theme
@@ -51,29 +52,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(state, frame, completion_widgets),
       do: state |> widgets(frame, completion_widgets) |> for_terminal(state)
 
+    defp widgets(%TUI{overlay: %{} = overlay} = state, frame, _completion_widgets),
+      do: overlay(state, overlay, drawable(frame))
+
     defp widgets(state, frame, completion_widgets) do
       frame = drawable(frame)
       {panes, problem} = arranged(state, frame)
       {transcript_area, task_geometry} = task_transcript_area(state, panes)
 
       base =
-        [{transcript(state, transcript_area, problem), transcript_area}] ++
+        transcript_widgets(state, transcript_area, problem) ++
           status(state, panes.status) ++
           input_widgets(state, panes.input) ++
           queued_widgets(state, panes) ++
           plan_widgets(state, panes)
 
-      case state.overlay do
-        nil when not is_nil(task_geometry) ->
+      cond do
+        not is_nil(task_geometry) ->
           base ++ TaskPanel.View.render_with_geometry(state, task_geometry)
 
-        nil when not is_nil(state.modal) ->
+        not is_nil(state.modal) ->
           base ++ Modal.render(state, panes)
 
-        nil ->
+        true ->
           case {state.tools.question_flow, state.tools.mcp_flow} do
             {nil, nil} ->
-              base ++ completion_widgets.(panes) ++ boot_widgets(state, panes)
+              base ++ completion_widgets.(panes)
 
             {nil, %{mode: :add, questionnaire: questionnaire}} ->
               base ++ question_panel(questionnaire, panes, state)
@@ -84,9 +88,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
             {flow, _mcp_flow} ->
               base ++ question_panel(flow, panes, state)
           end
-
-        overlay ->
-          overlay(state, overlay, frame)
       end
     end
 
@@ -106,10 +107,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{transcript | height: max(min(transcript.height, area.y - transcript.y), 0)}
     end
 
-    defp boot_widgets(%TUI{resume: %{startup_status: :loading}} = state, panes),
-      do: Boot.render(state, panes.transcript)
+    # Painting over a transcript header leaves the provisional model name
+    # visible through shorter boot-log rows as soon as the person types.
+    defp transcript_widgets(%TUI{resume: %{startup_status: :loading}} = state, area, _problem),
+      do: Boot.render(state, area)
 
-    defp boot_widgets(_state, _panes), do: []
+    defp transcript_widgets(state, area, problem),
+      do: [{transcript(state, area, problem), area}]
 
     # The theme as well as the accent: what a person answered is drawn from
     # the theme's slots, which a pale page re-picks (`Lemieux.TUI.QuestionPanel`).
@@ -484,19 +488,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp transcript(state, %Rect{} = pane, problem) do
       width = inner(pane.width)
-      live = live_rows(state, width)
+      {height, gap?, live} = live_layout(state, pane)
 
       view =
         Window.view(
           state.lines,
           width,
-          visible(state, pane),
+          height,
           state.scroll,
           row_renderer(state, width)
         )
 
       %Paragraph{
-        text: selected(state, view) ++ live,
+        text: selected(state, view) ++ activity_gap(gap?, view.rows) ++ live,
         # Already wrapped, to the same width the window measured against. Left
         # to the widget, the wrap would happen after the count of what fits,
         # and the pane would show fewer rows than it was asked for without
@@ -812,8 +816,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # second reason — `Lemieux.TUI.Selection` names rows by how many are newer
     # than them, and a row appearing and vanishing at the newest end would move
     # every selection and every scroll position with it.
-    defp live_rows(state, width) do
-      activity_rows(state, width) ++ steer_rows(state, width)
+    defp live_layout(state, pane) do
+      width = inner(pane.width)
+      activity = activity_rows(state, width)
+      live = activity ++ steer_rows(state, width)
+      remaining = max(inner(pane.height) - length(live), 0)
+
+      # Reserve the separator with the live strip so it never becomes a
+      # selectable row or pushes the last operation out of a tiny pane.
+      if activity != [] and state.lines != [] and remaining >= 2,
+        do: {remaining - 1, true, live},
+        else: {remaining, false, live}
+    end
+
+    defp activity_gap(false, _rows), do: []
+    defp activity_gap(true, []), do: []
+
+    defp activity_gap(true, rows) do
+      # A trailing newline or a spacer at the scroll boundary already
+      # provides the gap. Look at the visible row after wrapping.
+      if Enum.any?(List.last(rows).spans, &(String.trim(&1.content) != "")),
+        do: [Line.new([])],
+        else: []
     end
 
     defp steer_rows(%{tools: %{pending_steer: nil}}, _width), do: []
@@ -944,12 +968,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # The guess at what comes next, offered only between turns and only into an
     # empty box: mid-turn it would describe work still happening, and over typed
-    # text it would hint at a prompt nobody is writing. `Lemieux.TUI.Followup` says
-    # why the guess is local rather than a model's.
+    # text it would hint at a prompt nobody is writing. Model-backed hints
+    # arrive asynchronously, so rendering can read either source locally.
     @doc false
     @spec followup(TUI.t()) :: String.t() | nil
     def followup(%TUI{turn: %{started_at: nil, signals: signals}} = state) do
-      if ExRatatui.textarea_get_value(state.input) == "", do: followups(state).suggest(signals)
+      cond do
+        state.status.suggest_prompt -> Suggestions.offered(state)
+        ExRatatui.textarea_get_value(state.input) == "" -> followups(state).suggest(signals)
+        true -> nil
+      end
     end
 
     def followup(_state), do: nil
@@ -1048,7 +1076,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # moved a selection under a stationary pointer at the scroll boundary.
     @doc false
     @spec visible(TUI.t(), Rect.t()) :: non_neg_integer()
-    def visible(state, %Rect{} = pane),
-      do: max(inner(pane.height) - length(live_rows(state, inner(pane.width))), 0)
+    def visible(state, %Rect{} = pane), do: elem(live_layout(state, pane), 0)
   end
 end

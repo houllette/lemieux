@@ -92,7 +92,10 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
              | :notice
              | :interrupted
              | :hook, String.t()}
+            | {:summary, [String.t()]}
+            | {:you, :first | :body | :last, String.t()}
             | {:verification, term(), String.t()}
+            | {:handoff, :task | :review | :settled, String.t()}
             | {:bug_hint | :bug_summary, String.t(), String.t()}
             | {:compacting, reference(), String.t()}
             | {:compact_space, reference()}
@@ -131,6 +134,12 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
         {:summary, text} ->
           summary(text, width, theme)
+
+        {:you, text} ->
+          message(:single, text, width, theme)
+
+        {:you, edge, text} ->
+          message(edge, text, width, theme)
 
         {:notice, text} ->
           notice(text, width, theme)
@@ -246,6 +255,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       colour = if success?, do: theme.children.ok, else: theme.children.fail
 
       heading = [
+        {"Task update · ", %Style{fg: theme.voices.activity}},
         {if(success?, do: "✓ ", else: "! "), %Style{fg: colour, modifiers: [:bold]}},
         {result["name"], %Style{fg: theme.children.name, modifiers: [:bold]}},
         {"  " <> result["status"], %Style{fg: colour, modifiers: [:bold]}},
@@ -253,15 +263,27 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
          %Style{fg: theme.text.muted}}
       ]
 
-      Wrap.wrap(heading, width) ++
-        Wrap.wrap([{"  " <> result["summary"], %Style{fg: theme.text.plain}}], width)
+      Wrap.wrap(heading ++ [{" · " <> result["summary"], %Style{fg: theme.text.plain}}], width)
+    end
+
+    defp message(edge, text, width, theme) do
+      style = %Style{fg: theme.voices.you, modifiers: [:bold]}
+
+      frame = fn label ->
+        Line.new([Span.new(ruled(label, width), style: style)]) |> Map.put(:copy, :decoration)
+      end
+
+      top = if edge in [:single, :first], do: [frame.("╭─ You ")], else: []
+      body = Snippets.prose(text, width, %Style{fg: theme.text.plain, bg: theme.blocks.code_bg})
+      bottom = if edge in [:single, :last], do: [frame.("╰")], else: []
+      top ++ body ++ bottom
     end
 
     defp styled({:model, text}, theme), do: Inline.parse(text, %Style{}, theme)
     defp styled({:space, ""}, _theme), do: [{"", %Style{}}]
     defp styled({:compact_space, _tick}, _theme), do: [{"", %Style{}}]
 
-    defp styled({:you, text}, theme) do
+    defp styled({:tool_answer, _id, text}, theme) do
       [
         {"› ", %Style{fg: theme.voices.you, modifiers: [:bold]}},
         {text, %Style{fg: theme.voices.you_text}}
@@ -284,8 +306,19 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {text, %Style{fg: theme.text.muted, modifiers: [:italic, :dim]}}
       ]
 
+    defp styled({:verification, {:pending, _id}, command}, theme),
+      do:
+        styled(
+          {:verification, nil,
+           "Answer pending · verifying #{command} · F6 Tasks to inspect or stop"},
+          theme
+        )
+
     defp styled({:verification, _id, text}, theme),
       do: [{text, %Style{fg: theme.voices.activity}}]
+
+    defp styled({:handoff, _kind, text}, theme),
+      do: [{text, %Style{fg: theme.voices.activity, modifiers: [:bold]}}]
 
     # Any other stop hook sending the model back to work — an unfinished plan,
     # an answer cut off, a host's own rule — in the same voice, with a mark
@@ -356,8 +389,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       ] ++
         option_description(description, theme)
     end
-
-    defp styled({:tool_answer, _id, text}, theme), do: styled({:you, text}, theme)
 
     defp styled({:tool_code, _id, change, spans}, theme) do
       {marker, style} = diff_marker(change, theme)
@@ -445,23 +476,14 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       )
     end
 
-    defp summary(text, width, theme) do
-      style = output_style(:ok, theme)
+    defp summary(variants, width, theme) do
+      text =
+        case Enum.find(List.wrap(variants), &(Width.of(&1) + 6 <= width)) do
+          nil -> String.duplicate("─", width)
+          stats -> "── " <> stats <> " " <> String.duplicate("─", width - Width.of(stats) - 4)
+        end
 
-      text
-      |> String.split(" · ")
-      |> Enum.reduce([], &summary_segment(&1, &2, width))
-      |> Enum.reverse()
-      |> Enum.flat_map(&Wrap.wrap([{&1, style}], width))
-      |> close_rule(width, style)
-    end
-
-    defp summary_segment(segment, [], _width), do: ["── " <> segment]
-
-    defp summary_segment(segment, [last | rest] = rows, width) do
-      if Width.of(last <> " · " <> segment) <= width - 4,
-        do: [last <> " · " <> segment | rest],
-        else: [segment | rows]
+      [Line.new([Span.new(text, style: output_style(:ok, theme))])]
     end
 
     defp heading(level, text, width, theme) do
@@ -649,21 +671,6 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     defp context_glyph(:free), do: "░"
     defp context_glyph(_key), do: "█"
-
-    defp close_rule(lines, width, style) do
-      {last, rest} = Elixir.List.pop_at(lines, -1)
-      used = Enum.reduce(last.spans, 0, fn span, total -> total + Width.of(span.content) end)
-      available = max(width - used, 0)
-
-      suffix =
-        case available do
-          0 -> ""
-          1 -> "─"
-          amount -> " " <> String.duplicate("─", amount - 1)
-        end
-
-      rest ++ [%{last | spans: last.spans ++ [%Span{content: suffix, style: style}]}]
-    end
 
     defp output_style(:error, theme), do: %Style{fg: theme.text.error}
     defp output_style(_tone, theme), do: %Style{fg: theme.text.muted, modifiers: [:dim]}

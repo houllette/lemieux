@@ -23,6 +23,31 @@ defmodule Lemieux.CLI.MCPAddTest do
   defp run(ctx, args),
     do: CLI.run(["mcp", "add", "--config", ctx.config, "--non-interactive" | args], cwd: ctx.cwd)
 
+  test "a global save keeps a multiline config readable and preserves unknown values", ctx do
+    original = """
+    {
+      "version": 1,
+      "providers": {},
+      "future": {"items": [null, false, "λ", {"nested": "line\\nbreak"}]}
+    }
+    """
+
+    File.write!(ctx.config, original)
+
+    capture_io(fn ->
+      assert :ok = run(ctx, ["--global", "docs", "https://example.com/mcp"])
+    end)
+
+    saved = File.read!(ctx.config)
+    assert saved =~ ~s(\n  "mcp_servers": {\n    "docs": {\n)
+    assert saved =~ ~s(\n    "items": [\n      null,\n      false,)
+    assert String.ends_with?(saved, "\n}\n")
+    settings = JSON.decode!(saved)
+    assert Map.delete(settings, "mcp_servers") == JSON.decode!(original)
+    assert settings["mcp_servers"]["docs"]["url"] == "https://example.com/mcp"
+    assert Bitwise.band(File.stat!(ctx.config).mode, 0o777) == 0o600
+  end
+
   test "global HTTP add preserves settings and uses secret references", ctx do
     output =
       capture_io(fn ->

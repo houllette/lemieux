@@ -7,6 +7,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
+    alias Lemieux.TUI.Snippets
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.TUI.Window
@@ -64,6 +65,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> String.split("\n")
       |> Enum.reduce(state, fn line, state -> state |> close_line() |> push_model(line) end)
     end
+
+    def say(state, :you, text), do: append_rows(state, Snippets.message(text))
 
     def say(state, who, text) do
       lines = for line <- String.split(text, "\n"), do: {who, line}
