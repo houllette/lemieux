@@ -924,6 +924,16 @@ Polish layouts) are inserted, while Ctrl-Alt with an ASCII letter or digit
 stays a shortcut. Ctrl-R searches the input history shared across sessions
 (`~/.lmx/history.jsonl`, private and bounded).
 
+Pastes longer than 1,000 characters appear as a single item such as
+`[2,400 Characters]`. Arrow keys move across it in one step and Backspace
+or Delete removes it. Paste the same text again within 750 ms, before
+moving or editing, to expand it in place. Enter sends the full text at
+that position. Cutting and yanking with Ctrl-X and Ctrl-Y or undoing
+with Ctrl-Z keeps the original text with the marker. Tab while busy stages
+the full text, and Ctrl-G opens the full draft for editing. Commands
+beginning with `!` or `/` expand for
+review before they can run or be queued.
+
 **Ctrl-G** hands the draft to `$VISUAL`, else `$EDITOR`, else `vi`; arguments
 work (`code --wait`). The screen gives the terminal back (it restores the
 terminal's modes and leaves the alternate screen), runs the editor on the

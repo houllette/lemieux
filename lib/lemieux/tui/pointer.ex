@@ -8,6 +8,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Links
     alias Lemieux.TUI.Notices
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.QuestionPanel
     alias Lemieux.TUI.Screen
@@ -156,6 +157,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       x = (event.x - pane.x - 1) |> max(0) |> min(width)
       y = (event.y - pane.y - 1) |> max(0) |> min(height - 1)
       :ok = Editor.place_cursor(state.input, width, height, x, y, mode)
+      state = Pastes.changed(state, nil, mode == :select)
       Composer.reveal_cursor(put_in(state.terminal.draft_press, {event.x, event.y}))
     end
 

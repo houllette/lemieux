@@ -76,6 +76,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           chrome_since: clock.(),
           chrome_timer: nil,
           status_rotation: %{anchor: nil, next_at: nil},
+          pastes: nil,
           draft_press: nil,
           link_press: nil,
           hover: %{

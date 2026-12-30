@@ -19,6 +19,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.QuestionFlow
@@ -936,9 +937,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec open_question_flow(TUI.t(), map()) :: TUI.t()
     def open_question_flow(state, question) do
-      flow = QuestionFlow.new(question, Composer.typed_value(state))
+      flow = QuestionFlow.new(question, Pastes.text(state))
       :ok = ExRatatui.textarea_set_value(state.input, "")
-      put_in(state.tools.question_flow, flow)
+      Pastes.clear(put_in(state.tools.question_flow, flow))
     end
 
     defp clear_question_flow(%{tools: %{question_flow: %{call_id: id} = flow}} = state, id) do

@@ -28,6 +28,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.Policy
@@ -198,7 +199,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp act(:toggle_notifications, _event, state), do: {:noreply, Notify.toggle(state)}
 
     defp act(:dismiss, _event, state) do
-      state = state |> History.restore_revising() |> Notices.dismiss()
+      state = state |> History.restore_revising() |> Notices.dismiss() |> Pastes.clear()
       :ok = Editor.replace(state.input, "")
 
       {:noreply,
@@ -327,9 +328,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def paste(%ExRatatui.Event.Paste{content: content}, state)
         when is_binary(content) do
-      :ok = ExRatatui.textarea_insert_str(state.input, line_endings(content))
-
-      {:noreply, edited(reveal_cursor(state))}
+      {:noreply, state |> Pastes.insert(line_endings(content)) |> reveal_cursor() |> edited()}
     end
 
     def paste(_event, state), do: {:noreply, state}
@@ -451,7 +450,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp edit_externally(state) do
-      case state.terminal.editor.(typed_value(state)) do
+      case state.terminal.editor.(Pastes.text(state)) do
         # An editor saves whatever encoding it was set to, and the input box
         # raises on bytes that are not UTF-8 — after `Editor.replace/2` has
         # cleared the draft. Repaired here rather than in
@@ -459,7 +458,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # editor of its own.
         {:ok, edited} ->
           :ok = Editor.replace(state.input, String.replace_invalid(edited))
-          state |> edited() |> Screen.repaint()
+          state |> Pastes.clear() |> edited() |> Screen.repaint()
 
         {:error, reason} ->
           state |> Screen.repaint() |> Flash.show("editor: #{reason}")
@@ -503,8 +502,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def edit(%ExRatatui.Event.Key{code: code, modifiers: modifiers}, state) do
       case editor_key(code, modifiers) do
         {code, modifiers} ->
-          :ok = ExRatatui.textarea_handle_key(state.input, code, modifiers)
-          {:noreply, edited(state)}
+          {:noreply, state |> Pastes.key(code, modifiers) |> edited()}
 
         :ignore ->
           {:noreply, state}
@@ -559,6 +557,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec edited(TUI.t()) :: TUI.t()
     def edited(state) do
       typed = typed_value(state)
+      state = Pastes.sync(state, typed)
       model_tab = if String.starts_with?(typed, "/model "), do: state.model_tab, else: "Automatic"
       # The chosen slash tab holds while the name is still being typed, so
       # narrowing within it works; a completed command, or anything else,

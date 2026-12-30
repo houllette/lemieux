@@ -24,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Pager
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.PromptDispatch
@@ -343,9 +344,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec starting_key(ExRatatui.Event.Key.t(), TUI.t()) :: reply() | {:stop, TUI.t()}
     def starting_key(event, state) do
       case Keys.action(state.status.keys, event) do
-        :interrupt -> Composer.interrupt(state)
-        :submit -> starting_submit(state, String.trim(Composer.typed_value(state)))
-        _other -> Composer.key(event, state)
+        :interrupt ->
+          Composer.interrupt(state)
+
+        :submit when state.resume.startup_status == :failed ->
+          Pastes.dispatch(state, fn source, state ->
+            starting_submit(state, String.trim(source))
+          end)
+
+        :submit ->
+          starting_submit(state, String.trim(Composer.typed_value(state)))
+
+        _other ->
+          Composer.key(event, state)
       end
     end
 
@@ -372,7 +383,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp starting_submit(state, _typed) do
       {:noreply, queued} = History.queue_draft(state)
-      {:noreply, Flash.show(queued, "queued · it is sent when the session is up")}
+
+      if queued.history.queued == state.history.queued,
+        do: {:noreply, queued},
+        else: {:noreply, Flash.show(queued, "queued · it is sent when the session is up")}
     end
 
     # Watching the session the screen shows, so a session that dies is a row

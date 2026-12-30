@@ -20,6 +20,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.MCPStatus
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.ToolText
@@ -29,7 +30,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec submit(TUI.t()) :: reply()
-    def submit(state), do: state.input |> ExRatatui.textarea_get_value() |> sending(state)
+    def submit(state), do: Pastes.dispatch(state, &sending/2)
 
     # The session exited under the screen. Enter on an empty line brings it
     # back from its transcript; `/new`, `/resume` and `/quit` still work;
@@ -58,7 +59,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       case Policy.always(typed) do
         {:ok, index} ->
           :ok = ExRatatui.textarea_set_value(state.input, "")
-          {:noreply, Policy.take(state, index)}
+          {:noreply, Policy.take(Pastes.clear(state), index)}
 
         :error ->
           sending_ordinary(typed, state)
@@ -122,7 +123,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state
           |> record_input(conversation, typed)
           |> echo_input(typed, effects)
-          |> Effects.run(effects, {:direct, String.trim(typed), notes})
+          |> Effects.run(effects, {:direct, Pastes.authored(typed), notes})
       end
     end
 
@@ -148,6 +149,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp record_input(state, conversation, typed) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
+      state = Pastes.clear(state)
 
       %{
         state
@@ -179,7 +181,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {state.conversation, [{:load_skill, skill, arguments}]}
 
         :error ->
-          Conversation.input(state.conversation, typed)
+          {conversation, effects} = Conversation.input(state.conversation, typed)
+          authored = Pastes.authored(typed)
+          trimmed = String.trim(typed)
+
+          effects =
+            Enum.map(effects, fn
+              {kind, text} when kind in [:prompt, :steer] and trimmed != authored ->
+                {kind, String.replace_suffix(text, trimmed, authored)}
+
+              effect ->
+                effect
+            end)
+
+          {conversation, effects}
       end
     end
 
@@ -360,7 +375,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           Effects.run(
             %{state | conversation: conversation},
             effects,
-            {:queued, String.trim(next), notes}
+            {:queued, Pastes.authored(next), notes}
           )
 
         command ->
@@ -369,7 +384,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit_queued_command(state, next, command) do
-      draft = Composer.typed_value(state)
+      draft = Pastes.text(state)
       state = %{state | history: History.advance(state.history)}
 
       case send_input(next, state, command) do

@@ -17,6 +17,8 @@ API.
   breakdown, and partial costs always identify the known subtotal. (#360)
 - Show submitted prompts in wrapped **You** blocks on send and replay.
   Copying preserves the text without the frame. (#361)
+- Collapse pastes longer than 1,000 characters in the composer. Paste the
+  same text again within 750 ms to edit it in place. (#365)
 
 ## 1.7.1 — 2026-12-29
 
