@@ -6,43 +6,54 @@ defmodule Lemieux.TUI.Cost do
 
   @doc "Formats the session total, preserving incomplete and estimated accounting."
   @spec format(conversation :: Conversation.t()) :: String.t()
-  def format(%Conversation{estimated_usd: {_amount, _scale}} = conversation) do
+  def format(conversation) do
+    case value(conversation) do
+      {known, 0} -> "cost: #{known} known · partial"
+      {known, 1} -> "cost: #{known} known · 1 unpriced req"
+      {known, n} -> "cost: #{known} known · #{n} unpriced reqs"
+      amount -> "cost: " <> amount
+    end
+  end
+
+  @doc "A single, indivisible cost field for the completed turn."
+  @spec compact(conversation :: Conversation.t()) :: String.t()
+  def compact(conversation) do
+    case value(conversation) do
+      {known, 0} -> known <> " partial"
+      {known, n} -> "#{known} known + #{n} unpriced"
+      "unknown" -> "cost unknown"
+      amount -> amount
+    end
+  end
+
+  defp value(%Conversation{estimated_usd: {_amount, _scale}} = conversation) do
     if conversation.estimate_unknown_reasons == [] and
          conversation.estimated_requests >= conversation.unmeasured_requests do
       measured = subtotal(conversation)
       total = Estimate.add(conversation.estimated_usd, measured)
-      "cost: ~" <> money(total)
+      "~" <> money(total)
     else
       incomplete(conversation)
     end
   end
 
-  def format(%Conversation{estimate_unknown_reasons: [_ | _]} = conversation),
+  defp value(%Conversation{estimate_unknown_reasons: [_ | _]} = conversation),
     do: incomplete(conversation)
 
-  def format(%Conversation{spent_usd: amount, cost_bases: bases} = conversation)
-      when is_number(amount) do
+  defp value(%Conversation{spent_usd: amount, cost_bases: bases} = conversation)
+       when is_number(amount) do
     marker = if "api_equivalent" in bases, do: "~", else: ""
-    "cost: " <> marker <> money(decimal(conversation) || amount)
+    marker <> money(decimal(conversation) || amount)
   end
 
-  def format(conversation), do: incomplete(conversation)
+  defp value(conversation), do: incomplete(conversation)
 
   defp incomplete(%{measured_spent_usd: amount} = conversation) when amount > 0 do
-    count = conversation.unmeasured_requests
     marker = if "api_equivalent" in conversation.cost_bases, do: "~", else: ""
-
-    missing =
-      case count do
-        0 -> "partial"
-        1 -> "1 unpriced req"
-        n -> "#{n} unpriced reqs"
-      end
-
-    "cost: " <> marker <> money(subtotal(conversation)) <> " known · " <> missing
+    {marker <> money(subtotal(conversation)), conversation.unmeasured_requests}
   end
 
-  defp incomplete(_conversation), do: "cost: unknown"
+  defp incomplete(_conversation), do: "unknown"
 
   defp decimal(%{context: nil}), do: nil
   defp decimal(conversation), do: conversation.context.live_usage.measured_decimal_usd

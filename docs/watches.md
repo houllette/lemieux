@@ -114,7 +114,7 @@ the transcript. They stay available in Tasks history and do not produce another
 completion card or answer. Opening the tray alone does not acknowledge a result
 to the model, so unattended completions still resume the existing task.
 
-Turn dividers show **tokens this turn**: cumulative usage across that turn's
+The **tok** count on a turn divider is cumulative usage across that turn's
 model requests, including context sent again on each request. The context meter
 shows the latest request's measured context instead. A completion starts a new
 turn with its own usage counter; a smaller turn total does not mean context was

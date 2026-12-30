@@ -339,6 +339,11 @@ defmodule Lemieux.CLI.Help do
       compaction_price_tiers override direct catalog rates by model, or {}
                              to disable price-triggered summaries
       theme, themes, keys   the terminal UI's colours and key bindings
+      autocomplete          off by default. Set true to let the session model
+                            suggest the next prompt (up to one extra request
+                            per turn). To use a separate model, set it to
+                            {"enabled": true, "model": "ollama:qwen3:4b"}.
+                            If unavailable, lmx skips the suggestion.
       mouse                 false gives the mouse back to the terminal
       notifications         false stops the terminal UI ringing when a turn
                             ends or needs you (default true)
@@ -354,7 +359,7 @@ defmodule Lemieux.CLI.Help do
       disabled_extensions   shipped extensions to leave out: planning, verify,
                             continuation, budget, search, apply_patch,
                             checkpoints, environment_context, mcp_discovery,
-                            elixir, delegation, …
+                            elixir, delegation, session_summary, a2ui, …
     """
   end
 

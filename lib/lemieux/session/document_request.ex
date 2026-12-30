@@ -37,7 +37,8 @@ defmodule Lemieux.Session.DocumentRequest do
           })
     }
 
-    with true <- available?(state),
+    with true <- available?(state, opts),
+         :ok <- current(state, opts[:if_current]),
          {:ok, %{revision: ^revision}} <- Document.read(state.reversed_entries, namespace),
          {:ok, state} <- Accounting.reserve_request(state, request, opts[:max_estimated_cost_usd]) do
       dispatch(state, from, namespace, revision, request, build, opts)
@@ -46,6 +47,14 @@ defmodule Lemieux.Session.DocumentRequest do
       {:ok, _document} -> {:reply, {:error, :conflict}, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
+  end
+
+  defp current(_state, nil), do: :ok
+  defp current(%{model: model, reversed_entries: [%{id: id} | _]}, {model, id}), do: :ok
+  defp current(_state, _stale), do: {:error, :conflict}
+
+  defp available?(state, opts) do
+    if opts[:yield_to_input] == true, do: Core.status(state) == :idle, else: available?(state)
   end
 
   # A stop hook runs after the ordinary provider has ended. Holding that hook
@@ -113,6 +122,7 @@ defmodule Lemieux.Session.DocumentRequest do
 
     pending = %{
       from: from,
+      yield_to_input?: opts[:yield_to_input] == true,
       namespace: namespace,
       revision: revision,
       build: build,

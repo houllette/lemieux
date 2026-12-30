@@ -169,6 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Setup
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
+    alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.TeamLaunch
     alias Lemieux.TUI.TeamReview
@@ -211,6 +212,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     `:status_line` draws the row under the transcript (`Lemieux.TUI.Status`),
     and `:followups` guesses the next prompt offered in the empty input box
     (`Lemieux.TUI.Followup`). Each defaults to the shipped implementation.
+    A host can opt into asynchronous hints with `:suggest_prompt`. This
+    function receives the session pid, model and last answer id after a
+    completed turn and returns a suggestion or `nil`. It replaces the local
+    guess and runs outside the screen process.
     `:renderers` maps tool names to `Lemieux.TUI.Renderer` modules, merged
     over the built-ins, and is how a host's own tool or an MCP tool gets a
     receipt of its own rather than `Ran NAME`. `:commands` is a list of
@@ -415,6 +420,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               chrome_since: integer(),
               chrome_timer: %{timer: reference(), token: reference(), deadline: integer()} | nil,
               status_rotation: %{anchor: atom() | nil, next_at: integer() | nil},
+              pastes: Lemieux.TUI.Pastes.t() | nil,
               draft_press: {non_neg_integer(), non_neg_integer()} | nil,
               link_press: {String.t(), {non_neg_integer(), non_neg_integer()}} | nil,
               hover: %{
@@ -499,6 +505,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               words: [String.t()] | nil,
               startup_animation: map() | false,
               followups: module() | nil,
+              suggest_prompt: Suggestions.callback() | nil,
               renderers: Renderer.registry() | nil,
               keys: module() | Keys.t() | nil,
               layout: module() | nil,
@@ -638,6 +645,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 compact_at: nil,
                 words: nil,
                 followups: nil,
+                suggest_prompt: nil,
                 renderers: nil,
                 keys: nil,
                 layout: nil,
@@ -647,7 +655,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
                   task: nil,
                   pending: nil,
                   requested?: false,
+                  restart_session: nil,
                   timer: nil,
+                  installed: nil,
+                  interacted?: false,
                   announced: nil
                 }
               },
@@ -683,6 +694,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 assistants: %{active: nil, ids: %{}},
                 team_models: nil,
                 team_review: nil,
+                suggestion: nil,
                 requested_access_program: nil,
                 confirmed_access_program: nil,
                 access_request_id: nil,
@@ -772,14 +784,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # immediately after inserting its newline.
     defp route_event(%ExRatatui.Event.Key{kind: "release"}, state), do: {:noreply, state}
 
-    # Dismiss a `/habs` replay before dispatch so the response is visible.
-    # During startup the overlay stays while the person types ahead.
-    defp route_event(
-           %ExRatatui.Event.Key{} = event,
-           %__MODULE__{overlay: %{}, resume: %{startup_status: status}} = state
-         )
-         when status != :loading,
-         do: handle_event(event, %{state | overlay: nil})
+    # The marquee hides the editor. Reveal it on the first key or paste,
+    # leaving the boot log visible until session preparation finishes.
+    defp route_event(%kind{} = event, %__MODULE__{overlay: %{}} = state)
+         when kind in [ExRatatui.Event.Key, ExRatatui.Event.Paste],
+         do: route_event(event, %{state | overlay: nil})
 
     # Keep learning the real terminal size during slow provider discovery.
     # The review uses the last resize to decide whether approval is visible.
@@ -952,6 +961,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info(:terminal_continued, state), do: {:noreply, Lifecycle.report_resume(state)}
 
+    defp route_info(:begin_startup, state),
+      do: {:noreply, Lifecycle.begin_startup(state), render?: false}
+
     defp route_info(:external_edit, state),
       do: {:noreply, state |> Composer.external_edit() |> Lifecycle.report_resume()}
 
@@ -1022,6 +1034,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # The last opening question was answered with something staged, or a
     # session started before the screen left a `:prompt` to send; see
     # `Lemieux.TUI.History.answered/2`.
+    defp route_info({:suggest_prompt, token}, state),
+      do: {:noreply, Suggestions.request(state, token)}
+
+    defp route_info({:prompt_suggestion, token, text}, state),
+      do: {:noreply, Suggestions.arrive(state, token, text)}
+
     defp route_info(:continue_queued, state), do: Submission.continue_queued(state)
 
     # SIGTERM, through the trap a host asked `mount/1` to set: leave as

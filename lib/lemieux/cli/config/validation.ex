@@ -39,9 +39,10 @@ defmodule Lemieux.CLI.Config.Validation do
                                 input_per_million output_per_million)
   @systemone_typesafe_fields ~w(api_key model input_per_million output_per_million)
   @systemone_ixway_fields ~w(base_url model input_per_million output_per_million)
-  @shipped_extensions ~w(mcp interactive web browser elixir workspace delegation a2a systemone_compaction systemone_inference
-                         environment_context planning continuation verify budget search
-                         apply_patch checkpoints mcp_discovery capture watches teams learning agent_memory project_memory)
+  @shipped_extensions ~w(mcp interactive web browser elixir workspace delegation session_summary a2a a2ui
+                         systemone_compaction systemone_inference environment_context planning continuation
+                         verify budget search apply_patch checkpoints mcp_discovery capture watches
+                         teams learning agent_memory project_memory)
 
   @doc "Translates an input modality that passed validation into its catalog atom."
   @spec modality!(name :: String.t()) :: :text | :image | :pdf
@@ -84,6 +85,7 @@ defmodule Lemieux.CLI.Config.Validation do
          :ok <- validate_section(settings, "permissions", @permission_fields),
          :ok <- validate_section(settings, "sandbox", @sandbox_fields),
          :ok <- validate_section(settings, "verify", @verify_fields),
+         :ok <- validate_section(settings, "autocomplete", ~w(enabled model)),
          :ok <- BrowserSettings.validate_check(settings),
          :ok <- validate_section(settings, "capture", @capture_fields),
          :ok <- validate_section(settings, "watches", ~w(follow_up sources)),
@@ -138,8 +140,10 @@ defmodule Lemieux.CLI.Config.Validation do
     do: value in ~w(deny allow)
 
   defp valid_section_entry?(section, {"enabled", value})
-       when section in ~w(sandbox verify continuation capture),
+       when section in ~w(sandbox verify continuation capture autocomplete),
        do: is_boolean(value)
+
+  defp valid_section_entry?("autocomplete", {"model", value}), do: valid_model?(value)
 
   defp valid_section_entry?("capture", {"verification_commands", commands}),
     do:
@@ -386,8 +390,9 @@ defmodule Lemieux.CLI.Config.Validation do
   defp valid_field?("credential_allowlist", value),
     do: is_list(value) and Enum.all?(value, &valid_env_pattern?/1)
 
-  defp valid_field?(key, value) when key in ~w(sandbox verify continuation capture watches),
-    do: is_boolean(value) or is_map(value)
+  defp valid_field?(key, value)
+       when key in ~w(sandbox verify continuation capture watches autocomplete),
+       do: is_boolean(value) or is_map(value)
 
   defp valid_field?("mcp_discovery", value), do: value in ~w(auto on off)
 

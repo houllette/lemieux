@@ -49,24 +49,52 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: stop_processing(state)
 
     def finish_processing(state) do
-      elapsed = Screen.elapsed(state)
-      usage = state.turn.usage
+      state
+      |> Transcript.append_rows([{:summary, summaries(state)}])
+      |> stop_processing()
+    end
 
-      summary =
+    # Capture the totals once. A later resize can reveal the full breakdown
+    # without picking up the cost of subsequent turns. Keep partial prices
+    # together even though their detailed label also contains a separator.
+    defp summaries(state) do
+      elapsed = Activity.duration(Screen.elapsed(state))
+      usage = state.turn.usage
+      requests = plural(usage.requests, "req")
+
+      tokens =
+        if usage.measured?, do: "#{compact_number(usage.tokens)} tok", else: "tokens unmeasured"
+
+      tools = plural(usage.tool_calls, "tool")
+      speed = rate(usage.rate)
+      cost = Cost.compact(state.conversation)
+
+      [
         [
-          Activity.duration(elapsed),
-          plural(usage.requests, "req"),
+          elapsed,
+          requests,
           processing_tokens(usage),
           plural(usage.tool_calls, "tool call"),
-          turn_rate(usage),
+          speed && "avg " <> speed,
           Cost.format(state.conversation)
-        ]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join(" · ")
-
-      state
-      |> Transcript.say(:summary, summary)
-      |> stop_processing()
+        ],
+        [
+          elapsed,
+          requests,
+          tokens,
+          tools,
+          speed && String.replace_suffix(speed, ".0 tok/s", " tok/s"),
+          cost
+        ],
+        [elapsed, requests, tokens, tools, cost],
+        [elapsed, requests, tokens, cost],
+        [elapsed, tokens, cost],
+        [elapsed, requests, tokens],
+        [elapsed, tokens],
+        [elapsed]
+      ]
+      |> Enum.map(fn fields -> fields |> Enum.reject(&is_nil/1) |> Enum.join(" · ") end)
+      |> Enum.dedup()
     end
 
     # The spinner's timer. Only the running turn's own token advances it; a turn
@@ -188,13 +216,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def rate({tokens, duration}),
       do: :erlang.float_to_binary(tokens * 1_000_000 / duration, decimals: 1) <> " tok/s"
-
-    defp turn_rate(usage) do
-      case rate(Map.get(usage, :rate, {0, 0})) do
-        nil -> nil
-        measured -> "avg " <> measured
-      end
-    end
 
     defp usage_count(usage, key) do
       case Map.get(usage, key) do

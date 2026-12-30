@@ -5,6 +5,7 @@ defmodule Lemieux.CLI.HelpTextsTest do
   # that code where it can be read, so the two cannot drift apart again.
   use ExUnit.Case, async: true
 
+  alias Lemieux.CLI.Config.Validation
   alias Lemieux.CLI.Help
   alias Lemieux.CLI.Options
   alias Lemieux.Environment.Credentials
@@ -20,6 +21,14 @@ defmodule Lemieux.CLI.HelpTextsTest do
   defp flat(text), do: String.replace(text, ~r/\s+/, " ")
 
   @markers ~w(KEY TOKEN SECRET PASSWORD PASSWD)
+
+  test "config explains the optional suggestion request and gives a valid local override" do
+    text = flat(topic("config"))
+    assert text =~ "autocomplete off by default"
+    assert text =~ "one extra request"
+    assert [example] = Regex.run(~r/\{"enabled": true, "model": "ollama:[^"]+"\}/, text)
+    assert :ok = Validation.validate(%{"autocomplete" => JSON.decode!(example)})
+  end
 
   describe "the credential scrub" do
     test "config and mcp name every marker, and each one is a marker the scrub uses" do

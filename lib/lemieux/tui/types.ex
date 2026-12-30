@@ -270,6 +270,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             optional(:tasks) => map(),
             optional(:team_models) => %{lead: String.t(), member: String.t()} | nil,
             optional(:team_review) => map() | nil,
+            suggestion: Lemieux.TUI.Suggestions.t() | nil,
             assistants: %{
               active: String.t() | nil,
               ids: %{optional(String.t()) => :draft | :committed}

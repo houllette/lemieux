@@ -131,7 +131,7 @@ defmodule Lemieux.CLI.Config do
              auto_compaction compaction_window_cap compaction_price_tiers keep_recent_tokens summary_model summary_sections systemone_compaction systemone_inference
              systemone_provider systemone_providers max_turns max_requests max_cost_usd max_total_requests max_total_cost_usd scrub_credentials credential_allowlist hooks
              permissions sandbox mcp_servers mcp_discovery plugin_dirs marketplaces plugins
-             extension_options scout_model scout_light_model verify continuation input_modalities notifications program_status_title rex_tab_name
+             extension_options scout_model scout_light_model verify continuation input_modalities autocomplete notifications program_status_title rex_tab_name
              skills capture watches teams learning agent_memory memory_search)
   # A misspelling of one of these is refused rather than ignored: ignoring it
   # could send a request somewhere other than where the file meant, or
@@ -367,8 +367,27 @@ defmodule Lemieux.CLI.Config do
          %{} = updated <- fun.(settings),
          {:ok, known, _warnings} <- without_unknown(updated),
          :ok <- Validation.validate(known) do
-      write_private(path, JSON.encode!(updated))
+      write_private(path, IO.iodata_to_binary([indented(updated, ""), "\n"]))
     end
+  end
+
+  # The library still supports OTP 27.0, before :json.format/2. Lay out
+  # only the containers here. JSON owns escaping and scalar values,
+  # including nulls in settings a newer lmx added.
+  defp indented(map, pad) when is_map(map) and map_size(map) > 0,
+    do: container("{", Enum.sort(map), "}", pad)
+
+  defp indented([_ | _] = list, pad), do: container("[", list, "]", pad)
+
+  defp indented({key, value}, pad),
+    do: [JSON.encode_to_iodata!(to_string(key)), ": ", indented(value, pad)]
+
+  defp indented(value, _pad), do: JSON.encode_to_iodata!(value)
+
+  defp container(left, items, right, pad) do
+    inner = pad <> "  "
+    rows = Enum.map_intersperse(items, ",\n", &[inner, indented(&1, inner)])
+    [left, "\n", rows, "\n", pad, right]
   end
 
   defp current(path) do
@@ -381,7 +400,7 @@ defmodule Lemieux.CLI.Config do
 
   defp write_private(path, contents) do
     with :ok <- mkdir_private(Path.dirname(path)),
-         :ok <- PrivateFile.replace(path, contents <> "\n") do
+         :ok <- PrivateFile.replace(path, contents) do
       :ok
     else
       {:error, reason} -> {:error, "Cannot write #{path} (#{:file.format_error(reason)})."}

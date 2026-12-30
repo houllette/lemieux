@@ -8,6 +8,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Flash
+    alias Lemieux.TUI.Pastes
 
     @history_limit 50
 
@@ -165,14 +166,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec step(ExRatatui.Event.Key.t(), TUI.t(), -1 | 1) :: reply()
     def step(_event, %TUI{history: %{index: nil}} = state, 1) do
       :ok = ExRatatui.textarea_handle_key(state.input, "end", ["ctrl"])
-      {:noreply, state}
+      {:noreply, Pastes.changed(state)}
     end
 
     def step(event, %TUI{history: %{entries: []}} = state, _by),
       do: Composer.edit(event, state)
 
     def step(_event, %TUI{history: %{index: nil}} = state, -1) do
-      draft = ExRatatui.textarea_get_value(state.input)
+      draft = Pastes.text(state)
+      state = Pastes.clear(state)
       show(%{state | history: %{state.history | draft: draft}}, 0)
     end
 
@@ -203,9 +205,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec queue_draft(TUI.t()) :: reply()
-    def queue_draft(state) do
-      draft = Composer.typed_value(state)
+    def queue_draft(state), do: Pastes.dispatch(state, &stage/2)
 
+    defp stage(draft, state) do
       cond do
         String.trim(draft) == "" ->
           {:noreply, Flash.show(state, "queued message cannot be empty")}
@@ -213,7 +215,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         length(state.history.queued) < 9 ->
           number = state.history.revising || length(state.history.queued) + 1
           :ok = ExRatatui.textarea_set_value(state.input, "")
-          {:noreply, state |> insert_queued(number, draft) |> Composer.edited()}
+          {:noreply, state |> Pastes.clear() |> insert_queued(number, draft) |> Composer.edited()}
 
         true ->
           {:noreply, Flash.show(state, "queue full (9) · revise or unstage a message")}

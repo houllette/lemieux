@@ -312,6 +312,15 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
         nil -> rows
         marker -> insert_marker(rows, call_id, String.slice(marker, 0, content_width), tone)
       end
+      # The live strip owns the gap. Trim only the end of this bounded
+      # preview, retaining its gutter, interior blanks and any clipping
+      # marker. The next chunk can still fill a trailing empty line.
+      |> Enum.reverse()
+      |> Enum.drop_while(fn
+        {:tool_output, _, :rest, _, text} -> String.trim(text) == ""
+        _first -> false
+      end)
+      |> Enum.reverse()
     end
 
     @doc "Builds the semantic rows for a question event."

@@ -74,6 +74,8 @@ defmodule Lmx.Boot do
   the callbacks no longer depend on that.
   """
 
+  alias Lemieux.CLI.Startup.Display
+
   @grace_ms 3_000
   @poll_ms 50
   # How long a finished command waits for a signal still being handled.
@@ -93,6 +95,7 @@ defmodule Lmx.Boot do
   @doc "Consumes launcher arguments and runs the CLI with a process lease."
   @spec main() :: no_return()
   def main do
+    Display.mark(:boot_main)
     path = System.fetch_env!("LMX_ARGV_FILE")
     argv = path |> File.read!() |> String.split(<<0>>, trim: false) |> Enum.drop(-1)
     File.rm!(path)
@@ -222,7 +225,9 @@ defmodule Lmx.Boot do
     case Keyword.fetch(opts, :lease) do
       {:ok, acquire} ->
         release = Keyword.get(opts, :release_lease, &Lmx.Update.release_lease/1)
+        Display.mark(:vm_lease_start)
         lease = acquire.()
+        Display.mark(:vm_lease_acquired)
 
         try do
           runner.(argv)

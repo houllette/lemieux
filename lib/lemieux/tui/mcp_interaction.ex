@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.MCPForm
     alias Lemieux.TUI.MCPPanel
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.QuestionFlow
     alias Lemieux.TUI.Screen
 
@@ -59,7 +60,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def key(%ExRatatui.Event.Key{code: "a"}, state, _ctx) do
-      draft = ExRatatui.textarea_get_value(state.input)
+      draft = Pastes.text(state)
+      state = Pastes.clear(state)
       :ok = Editor.replace(state.input, "")
 
       flow =

@@ -26,18 +26,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
+    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.Screen
 
     @shown 8
 
     @doc false
     @spec open(TUI.t()) :: TUI.t()
-    def open(state) do
-      %{
-        state
-        | modal: %{kind: :history_search, query: "", index: 0, draft: Composer.typed_value(state)}
-      }
-    end
+    def open(state), do: %{state | modal: %{kind: :history_search, query: "", index: 0}}
 
     @doc "What the search currently offers, newest first."
     @spec matches(TUI.t()) :: [String.t()]
@@ -156,14 +152,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         entry ->
           :ok = Editor.replace(state.input, entry)
-          state |> Modal.close() |> Composer.edited()
+          state |> Modal.close() |> Pastes.clear() |> Composer.edited()
       end
     end
 
-    defp cancel(state) do
-      :ok = Editor.replace(state.input, state.modal.draft)
-      Modal.close(state)
-    end
+    # Searching only edits the query. Recreating the untouched editor would
+    # drop the caret, selection, undo history and the native yank buffer.
+    defp cancel(state), do: Modal.close(state)
 
     defp one_line(entry, width) do
       flat = entry |> String.replace(~r/\s+/, " ") |> String.trim()

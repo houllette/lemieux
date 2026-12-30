@@ -589,12 +589,19 @@ A verified update installs on its own:
   A host without restart support still asks you to quit and resume manually
   (`lmx -c`); source checkouts keep their separate dependency/restart steps.
 
-`lmx update` and `/update` check now and, in an installation the installer
-made, install a verified update. To change the defaults:
+When a [config change](configuration.md#changes-during-a-terminal-session)
+needs a restart, `/update` first rechecks the file. It resumes this session
+even offline, without fetching software. If a verified release is already
+offered or installing, it finishes installation first and resumes once with
+both changes. A new draft, active work or a session switch prevents a delayed
+restart from closing the wrong screen.
+
+Otherwise `lmx update` and `/update` check now and, in a managed installation,
+install a verified update. The following settings control automatic updates.
 
 | Setting | Effect |
 | --- | --- |
-| `LMX_CHECK_UPDATES=0` | No automatic checks; `lmx update` and `/update` still check when you run them |
+| `LMX_CHECK_UPDATES=0` | Disables automatic checks. You can still request a software update explicitly |
 | `LMX_AUTO_UPDATE=0` | Notices only; `lmx update` and `/update` install, after the same verification |
 | Selecting your own extensions | Turns automatic installation off, because a new version can break a bundle built for the old one; `lmx update` and `/update` still install, and say to rebuild them; see [upgrading extensions](support.md#upgrading-lemieux-and-extensions) |
 

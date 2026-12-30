@@ -12,7 +12,9 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.Transcript
     alias Lemieux.TUI.Activity
     alias Lemieux.TUI.Assistant
+    alias Lemieux.TUI.Handoff
     alias Lemieux.TUI.ReplayRows
+    alias Lemieux.TUI.Snippets
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptSpacing
     alias Lemieux.Usage
@@ -101,11 +103,18 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     @doc "Returns the tone of a recorded tool result."
     @spec tone(map()) :: :error | :ok
     def tone(%{"error" => true}), do: :error
+
+    def tone(%{"name" => "bash", "structured_content" => %{"exit_status" => exit}})
+        when is_integer(exit) and exit != 0, do: :error
+
+    def tone(%{"name" => "bash", "structured_content" => %{"status" => "timed_out"}}), do: :error
     def tone(_payload), do: :ok
 
     @doc "Rebuilds the visible transcript rows from durable session entries."
     @spec lines([map()], map()) :: [term()]
-    def lines(entries, view), do: Enum.reverse(newest_first(entries, view))
+    def lines(entries, view) do
+      entries |> Verify.mark_legacy_feedback() |> newest_first(view) |> Enum.reverse()
+    end
 
     @doc "Rebuilds rows directly in the order the live transcript stores them."
     @spec newest_first(entries :: [map()], view :: map()) :: [term()]
@@ -116,6 +125,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       |> Enum.reduce(initial, &transcript_entry(&1, &2, view))
       |> Map.fetch!(:rows)
       |> ReplayRows.chronological()
+      |> Handoff.replay(Map.get(view, :busy?, false))
       |> TranscriptSpacing.newest_first(nil)
     end
 
@@ -124,16 +134,63 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     def notification(%{"display_text" => text}) when is_binary(text), do: {:lmx, text}
     def notification(value), do: {:notice, value["text"]}
 
+    @doc "The same valid task cards update their originating rows and announce the result."
+    @spec notification_view(value :: map()) :: {[map()], [term()]}
+    def notification_view(value) do
+      rows = notification_rows(value)
+      {for({:background_result, result} <- rows, do: result), rows}
+    end
+
     @doc "Native result cards, with readable legacy notification fallback."
     @spec notification_rows(value :: map()) :: [term()]
-    def notification_rows(%{"follow_up" => true} = value),
-      do: [{:lmx, "Follow-up · new results"} | notification_rows(Map.delete(value, "follow_up"))]
+    def notification_rows(value) do
+      cards =
+        for %{"name" => name, "status" => status, "summary" => summary} = result <-
+              List.wrap(value["background_results"]),
+            is_binary(name) and is_binary(status) and is_binary(summary),
+            is_nil(result["elapsed"]) or is_binary(result["elapsed"]),
+            do: {:background_result, result}
 
-    def notification_rows(%{"background_results" => results}) when is_list(results),
-      do: Enum.map(results, &{:background_result, &1})
+      rows = if cards == [], do: update_text(value), else: cards
 
-    def notification_rows(value),
+      if value["follow_up"] == true,
+        do: [{:handoff, :task, "Follow-up · new results · answer pending"} | rows],
+        else: rows
+    end
+
+    # A host can send log-sized text with no native card. Preserve the full
+    # receipt on disk and keep the previous answer visible beside its update.
+    defp update_text(%{"follow_up" => follows?} = value) do
+      {text, link} = update_link(notification(value))
+      prefix = if follows?, do: "", else: "Task update · "
+      compact = text |> String.replace(~r/\s+/, " ") |> String.trim()
+
+      summary =
+        if String.length(compact) > 160,
+          do: String.slice(compact, 0, 160) <> "… · full update in transcript",
+          else: compact
+
+      [{:lmx, prefix <> summary} | link]
+    end
+
+    defp update_text(value),
       do: value |> notification() |> then(fn {voice, text} -> split_lines(voice, text) end)
+
+    # Watch receipts put the run URL on its own line. Clipping through a
+    # URL leaves a clickable address that points to the wrong page.
+    defp update_link({:lmx, text}) do
+      case String.split(text, "\n", parts: 2) do
+        [description, url] ->
+          if String.match?(url, ~r/\Ahttps?:\/\/\S+\z/),
+            do: {description, [{:lmx, url}]},
+            else: {text, []}
+
+        _single ->
+          {text, []}
+      end
+    end
+
+    defp update_link({_voice, text}), do: {text, []}
 
     defp transcript_entry(%{type: :assistant, payload: payload}, replay, view) do
       replay = append(replay, Assistant.rows(payload, view.theme))
@@ -181,8 +238,9 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
            replay,
            _view
          ) do
-      updated = ReplayRows.complete_tasks(replay.rows, value["background_results"] || [])
-      append(%{replay | rows: updated}, notification_rows(value))
+      {results, rows} = notification_view(value)
+      updated = ReplayRows.complete_tasks(replay.rows, results)
+      append(%{replay | rows: updated}, rows)
     end
 
     defp transcript_entry(
@@ -191,7 +249,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
            _view
          ) do
       rows = verification_rows(entry, replay.checks)
-      append(%{replay | checks: rows ++ replay.checks}, rows)
+      append(%{replay | checks: rows ++ replay.checks}, Handoff.boundary(entry) ++ rows)
     end
 
     defp transcript_entry(entry, replay, _view), do: append(replay, entry_lines(entry))
@@ -223,6 +281,19 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       %{replay | rows: rows, calls: Map.put(replay.calls, call["id"] || "tool", {call, slot})}
     end
 
+    # The TUI sends shell results and undo notes ahead of the prompt. Keep
+    # them visible on replay, outside the block a click copies. Only split
+    # the exact suffix recorded by Effects.prompt_options/2.
+    defp user_rows(%{meta: %{"authored_ranges" => [[start, size]]}}, text)
+         when is_integer(start) and start >= 2 and is_integer(size) and size > 0 and
+                start + size == byte_size(text) and binary_part(text, start - 2, 2) == "\n\n" do
+      context = binary_part(text, 0, start - 2)
+      source = binary_part(text, start, size)
+      split_lines(:lmx, "Attached context\n" <> context) ++ Snippets.message(source)
+    end
+
+    defp user_rows(_entry, text), do: Snippets.message(text)
+
     # A message a stop hook sent the model is the harness talking, not the
     # person; `harness_lines/1` says it in that voice.
     defp entry_lines(%{type: :user, payload: %{"source" => "notification"}}), do: []
@@ -231,7 +302,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
       do: [{:lmx, question_answer(payload)}]
 
     defp entry_lines(%{type: :user, payload: %{"text" => text}} = entry) do
-      harness_lines(entry) || split_lines(:you, text)
+      harness_lines(entry) || user_rows(entry, text)
     end
 
     defp entry_lines(%{
@@ -326,18 +397,31 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     end
 
     def verification_rows(
+          %{
+            payload: %{
+              "value" => %{"last" => %{"status" => "skipped", "changes" => [_ | _]} = last}
+            }
+          },
+          lines
+        ),
+        do: check_row(last, lines)
+
+    def verification_rows(
           %{payload: %{"value" => %{"last" => %{"status" => status} = last}}},
           lines
         )
-        when status != "skipped" do
-      row = {:verification, last["task_id"] || last["through_seq"], verification_text(last)}
-      if row in lines, do: [], else: [row]
-    end
+        when status != "skipped", do: check_row(last, lines)
 
     def verification_rows(_entry, _lines), do: []
 
-    defp verification_text(%{"status" => "running", "command" => command}),
-      do: "Answer received · verifying #{brief(command)} · F6 Tasks to inspect or stop"
+    defp check_row(%{"status" => status} = last, lines) do
+      id = last["task_id"] || last["through_seq"]
+      key = if status == "running", do: {:pending, id}, else: id
+      row = {:verification, key, verification_text(last)}
+      if row in lines, do: [], else: [row]
+    end
+
+    defp verification_text(%{"status" => "running", "command" => command}), do: brief(command)
 
     defp verification_text(last) do
       detail = brief(last["command"] || last["reason"])
@@ -359,12 +443,13 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     defp verification_status(%{"status" => status}), do: String.replace(status, "_", " ")
 
     @doc "Rows for a harness message, or `nil` for a message the person typed."
-    @spec harness_lines(entry :: Lemieux.Entry.t()) :: [{:hook, String.t()}] | nil
+    @spec harness_lines(entry :: Lemieux.Entry.t()) ::
+            [{:hook, String.t()} | {:handoff, :review, String.t()}] | nil
     def harness_lines(%{type: :user, payload: %{"text" => text}} = entry) when is_binary(text) do
-      cond do
-        String.starts_with?(text, Verify.marker()) -> []
-        Transcript.stop_hook?(entry) -> split_lines(:hook, String.replace(text, @hook_tag, ""))
-        true -> nil
+      if Transcript.stop_hook?(entry) do
+        if String.starts_with?(text, Verify.marker()),
+          do: [{:handoff, :review, "Verification follow-up · answer pending"}],
+          else: split_lines(:hook, String.replace(text, @hook_tag, ""))
       end
     end
 

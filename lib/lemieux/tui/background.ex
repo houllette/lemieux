@@ -35,8 +35,8 @@ defmodule Lemieux.TUI.Background do
   non-canonical, no-echo mode with `stty`, the BEAM's own terminal reader is
   parked so it cannot take the answer either, the reply is read off the
   terminal device until the DA1 answer or a deadline, and the terminal's
-  settings are put back exactly as they were. Keys typed in that instant are
-  read with the answer and dropped.
+  settings are put back exactly as they were. Keys typed before the DA1
+  reply can be read with the answer and dropped.
 
   Only on Unix, and only where `TERM` names a terminal other than `dumb`:
   Windows has no terminal device or `stty`, and a terminal that cannot
@@ -237,9 +237,14 @@ defmodule Lemieux.TUI.Background do
   end
 
   defp asked(tty, :ok, deadline),
-    do: read(tty, "", System.monotonic_time(:millisecond) + deadline)
+    do: read_reply(tty, deadline)
 
   defp asked(_tty, {:error, _reason}, _deadline), do: ""
+
+  @doc false
+  @spec read_reply(tty :: :file.io_device(), deadline :: pos_integer()) :: binary()
+  def read_reply(tty, deadline),
+    do: read(tty, "", System.monotonic_time(:millisecond) + deadline)
 
   # Until the DA1 answer (`ESC [ ? … c`) arrives, which a terminal sends
   # after the OSC 11 one it answers first, or the deadline passes. A read
@@ -248,14 +253,17 @@ defmodule Lemieux.TUI.Background do
   # the deadline from spinning.
   defp read(tty, buffer, until) do
     cond do
-      Regex.match?(~r/\e\[\?[0-9;]*c/, buffer) ->
+      String.ends_with?(buffer, "c") and Regex.match?(~r/\e\[\?[0-9;]*c\z/, buffer) ->
         buffer
 
       System.monotonic_time(:millisecond) >= until ->
         buffer
 
       true ->
-        case :file.read(tty, 64) do
+        # The raw file driver tries to fill a larger read. With a short
+        # answer it waited the full 100 ms even on an immediate reply, and
+        # could take the first keystrokes after DA1 along with it.
+        case :file.read(tty, 1) do
           {:ok, data} ->
             read(tty, buffer <> data, until)
 
