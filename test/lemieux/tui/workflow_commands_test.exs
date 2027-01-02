@@ -227,6 +227,24 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     end
   end
 
+  test "end only exits the requested workflow and leaves other restrictions in place", ctx do
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+
+    for {phase, line, explanation} <- [
+          {"planning", "/review end", "No active review"},
+          {"review", "/plan end", "No active plan"}
+        ] do
+      assert {:ok, _} = Workflow.enter(session, phase)
+      before = Workflow.read(session)
+      enter(app, line)
+      :ok = Sync.state(app, &(not Map.has_key?(&1.user_state.history, :dispatch)))
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ explanation
+    end
+
+    assert Scripted.requests(provider) == []
+  end
+
   test "an empty review leaves the workflow and provider alone and explains the available targets",
        ctx do
     GitFixture.git(ctx.tmp_dir, ["init", "-q"])
@@ -268,12 +286,23 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     File.write!(Path.join(ctx.tmp_dir, "private.txt"), "unrequested file contents")
     answer = JSON.encode!(%{"summary" => "Looks good", "findings" => []})
     {app, session, provider} = launch(ctx, [Scripted.complete(answer)])
-    enter(app, "/review working")
+    enter(app, "/review")
+    assert %{kind: :inspector} = state(app).modal
+    assert Scripted.requests(provider) == []
+    assert {:ok, %{value: phase}} = Workflow.read(session)
+    refute phase["phase"] == "review"
+    enter(app, "")
     await_turn(app, session, 1)
     assert [request] = Scripted.requests(provider)
     assert input(request) =~ "+after @private.txt"
     refute input(request) =~ "unrequested file contents"
     assert request.system =~ "Review only"
+    enter(app, "/review report")
+    :ok = Sync.state(app, &match?(%{kind: :inspector}, &1.user_state.modal))
+    assert screen(state(app)) =~ "Looks good"
+    assert screen(state(app)) =~ "Model reported"
+    assert screen(state(app)) =~ "0 findings"
+    assert [^request] = Scripted.requests(provider)
   end
 
   test "queued approval cannot execute a solo plan the person has not seen", ctx do

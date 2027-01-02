@@ -1,0 +1,138 @@
+defmodule Lemieux.TUI.CommandPreviewTest do
+  use ExUnit.Case, async: true
+  import Lemieux.TUI.TestSupport
+
+  alias Lemieux.Providers.Scripted
+  alias Lemieux.{Session, TUI}
+  alias Lemieux.TUI.ReviewReport
+  alias LemieuxTest.SessionFixtures
+
+  @moduletag :tmp_dir
+  setup %{tmp_dir: tmp} do
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(tmp), [Scripted.complete("hi")])
+
+    state =
+      tui(
+        session: session,
+        id: Session.id(session),
+        cwd: tmp,
+        feedback_opts: [sessions_dir: Path.join(tmp, "sessions")]
+      )
+
+    %{state: state, provider: provider, exports: Path.join(tmp, "exports")}
+  end
+
+  test "a stored report groups evidence by priority and keeps an exact copy of the original",
+       %{state: state} do
+    findings =
+      for {priority, path} <- [{"P3", "other.ex"}, {"P1", "auth.ex"}] do
+        %{
+          "severity" => priority,
+          "file" => path,
+          "line" => 19,
+          "explanation" => "Missing check",
+          "evidence" => ["  if active\n    send()"]
+        }
+      end
+
+    report = %{
+      "target" => "staged",
+      "status" => "validated",
+      "value" => %{"summary" => "Two issues", "findings" => findings},
+      "diff_sha256" => "abc"
+    }
+
+    shown = ReviewReport.open(state, report)
+    assert screen(shown) =~ "staged · 2 findings"
+    assert shown.lines == []
+    list = press(shown, "tab")
+    assert hd(list.modal.rows).label == "P1 · auth.ex:19"
+    assert screen(list) =~ "Missing check"
+    assert screen(list) =~ "send()"
+    assert [found] = type(list, "other").modal.rows
+    assert found.label == "P3 · other.ex:19"
+    assert [raw] = press(list, "tab").modal.rows
+    assert JSON.decode!(raw.copy) == report
+
+    failed = ReviewReport.open(state, %{"status" => "invalid", "reason" => "invalid_json"})
+    assert screen(failed) =~ "invalid_json"
+    refute screen(failed) =~ "0 findings"
+    assert press(failed, "tab").modal.tab == "Raw JSON"
+  end
+
+  test "export freezes the destination for review and never writes on cancel or repeat", %{
+    state: state,
+    exports: dir
+  } do
+    shown = command(state, "/export")
+    assert shown.modal.kind == :inspector
+    assert screen(shown) =~ "Markdown"
+    assert shown.lines == []
+    assert {:noreply, ^shown} = TUI.handle_event(%{key("enter") | kind: "repeat"}, shown)
+    assert press(shown, "esc").modal == nil
+    refute File.exists?(dir)
+
+    open = command(state, "/export") |> press("right")
+    assert %{run: {{:export, path}, "Save"}} = hd(open.modal.rows)
+    assert Path.dirname(path) == dir
+    assert Path.extname(path) == ".md"
+    assert press(open, "enter").modal == nil
+    assert_receive {:export_result, {:ok, ^path}}
+    assert File.exists?(path)
+  end
+
+  test "a selected target is checked again at the time of use", %{state: state, exports: dir} do
+    preview = command(state, "/export") |> press("right")
+
+    policy = fn
+      {:export, path} when is_binary(path) -> {:deny, "This destination is locked"}
+      _ -> :allow
+    end
+
+    denied = put_in(preview.tool_choices.command_policy, policy) |> press("enter")
+    assert screen(denied) =~ "This destination is locked"
+    refute File.exists?(dir)
+
+    stale = command(state, "/export") |> press("right")
+    closed = press(%{stale | id: "01DIFFERENT"}, "enter")
+    assert closed.modal == nil
+    assert screen(closed) =~ "Session changed"
+    refute File.exists?(dir)
+  end
+
+  test "reflection does not start a turn or mark a mode while browsing", %{
+    state: state,
+    provider: provider
+  } do
+    shown = command(state, "/reflect")
+    refute shown.conversation.busy?
+    assert shown.conversation.reflecting == nil
+    assert screen(shown) =~ "Assessment"
+    assert screen(press(shown, "down")) =~ "feedback"
+    assert press(shown, "esc").lines == []
+    assert Scripted.requests(provider) == []
+  end
+
+  test "review targets explain model use, offer editable revisions and skip denied actions", %{
+    state: state,
+    provider: provider
+  } do
+    state =
+      put_in(state.tool_choices.command_policy, fn
+        {:review, "staged"} -> {:deny, "No staging area"}
+        _ -> :allow
+      end)
+
+    shown = command(state, "/review")
+    assert shown.modal.title == "Review"
+    assert hd(shown.modal.rows).label == "Working tree"
+    refute Enum.any?(shown.modal.rows, &(&1.label == "Staged"))
+    assert screen(shown) =~ "model"
+    filled = shown |> press("down") |> press("enter")
+    assert typed(filled) == "/review commit "
+    assert filled.lines == []
+    assert filled.modal == nil
+    assert Scripted.requests(provider) == []
+  end
+end

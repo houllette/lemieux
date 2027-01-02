@@ -11,7 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @spec build(state :: TUI.t(), panes :: map()) :: map()
     def build(%{modal: m} = state, panes) do
-      area = Takeover.area(panes, 32)
+      area = Takeover.area(panes, if(m.compact?, do: 14, else: 32))
       inner = Takeover.tray_inner(area)
       look = WizardStyle.for_state(state)
       row = Enum.at(m.rows, m.index)
@@ -128,18 +128,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
       offset = min(last, state.modal.offset)
       body = %Paragraph{text: Enum.slice(lines, offset, area.height)}
 
-      action =
-        cond do
-          row[:fill] && (not view.scrolling? and last > 0) -> :details
-          row[:fill] -> {:fill, row.fill}
-          row[:copy] && view.scrolling? -> :copy
-          state.modal.detail? -> :back
-          true -> :details
-        end
+      action = action(row, state.modal, view, last - offset)
 
       updated = %{view | offset: offset, last: last, action: action}
       {updated, [{:details, body, area} | scrollbar(area, offset, length(lines), view.look)]}
     end
+
+    # The action belongs to the displayed row. If a destination is longer
+    # than the pane, Enter opens and pages the details before it can commit.
+    defp action(_, _, %{scrolling?: false}, remaining) when remaining > 0, do: :details
+    defp action(%{run: _}, _, _, remaining) when remaining > 0, do: :more
+    defp action(%{run: run}, _, _, _), do: {:run, run}
+    defp action(%{fill: text}, _, _, _), do: {:fill, text}
+    defp action(%{copy: _}, _, %{scrolling?: true}, _), do: :copy
+    defp action(_, %{detail?: true}, _, _), do: :back
+    defp action(_, _, %{scrolling?: true}, _), do: nil
+    defp action(_, _, _, _), do: :details
 
     defp lines({:command, item}, state, width, look),
       do: CommandPalette.detail_rows(state, item, width, look)
@@ -174,6 +178,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       label =
         case view.action do
           {:fill, _} -> "[#{key} Fill]"
+          {:run, {_, name}} -> "[#{key} #{name}]"
+          :more -> "[#{key} More]"
           :details -> "[#{key} Details]"
           :back -> "[← List]"
           :copy -> "[#{key} Copy]"
@@ -187,7 +193,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       rest = %{rect | x: rect.x + width, width: rect.width - width}
 
-      hint = state.modal.notice || hint(view)
+      hint = state.modal.notice || hint(view, state.modal)
 
       help =
         {nil, %Paragraph{text: Responsive.fit("  " <> hint, rest.width), style: view.look.hint},
@@ -196,9 +202,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       [button, help]
     end
 
-    defp hint(%{scrolling?: true, last: n}) when n > 0, do: "Esc close · ↑↓ scroll · Tab sections"
-    defp hint(%{scrolling?: true}), do: "Esc close · Tab sections · Ctrl-U clear filter"
-    defp hint(_), do: "Esc close · Tab sections · type to filter · PgUp/PgDn"
+    defp hint(%{scrolling?: true, last: n}, _) when n > 0, do: "Esc close · ↑↓ scroll · ← list"
+    defp hint(_, %{detail?: true, rows: [_, _ | _]}), do: "← list · Esc close"
+    defp hint(_, %{compact?: true}), do: "Esc cancel · ↑↓ select · → details"
+    defp hint(%{scrolling?: true}, _), do: "Esc close · Tab sections · Ctrl-U clear filter"
+    defp hint(_, _), do: "Esc close · Tab sections · type to filter · PgUp/PgDn"
 
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, view.title, view.look, view.items)

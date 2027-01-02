@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI
     alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CommandPreview
     alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -111,6 +112,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         ApprovalReview.bulk?(effects, typed) ->
           {:noreply, state |> record_input(conversation, typed) |> ApprovalReview.open(effects)}
+
+        preview = CommandPreview.detect(state, typed, effects) ->
+          {:noreply,
+           state |> record_input(state.conversation, typed) |> CommandPreview.open(preview)}
 
         :update in effects and state.history.draft not in [nil, ""] ->
           {:noreply, Flash.show(state, "Save or clear your history draft before /update.")}
@@ -251,6 +256,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
               ],
          do: true
 
+    defp panel_effect?({:review, "report"}), do: true
+
     defp panel_effect?({action, _names})
          when action in [
                 :help,
@@ -368,8 +375,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def continue_queued(%{resume: %{team_request: {_, _}}} = state),
       do: {:noreply, TeamLaunch.offer(state)}
 
-    def continue_queued(%{modal: %{kind: kind}} = state) when kind in [:team_setup, :team_review],
-      do: {:noreply, state}
+    def continue_queued(%{modal: %{kind: kind}} = state)
+        when kind in [:team_setup, :team_review, :inspector, :approval_review],
+        do: {:noreply, state}
 
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
     def continue_queued(%{history: %{queue_failed?: true}} = state), do: {:noreply, state}

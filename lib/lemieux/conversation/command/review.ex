@@ -1,6 +1,6 @@
 defmodule Lemieux.Conversation.Command.Review do
   @moduledoc """
-  `/review [working | staged | commit REF | range BASE..HEAD | end]`.
+  `/review [working | staged | commit REF | range BASE..HEAD | report | end]`.
 
   Captures the selected diff through the checkpoint's private Git directory,
   with no repository hooks, filters, external diff drivers or network fetch.
@@ -49,22 +49,17 @@ defmodule Lemieux.Conversation.Command.Review do
   end
 
   defp begin_review(session, _cwd, "end") do
-    case Workflow.enter(session, "idle") do
+    case Workflow.leave(session, :review) do
       {:ok, _document} -> {:said, "review ended"}
+      {:error, :inactive} -> {:said, "No active review. Use /review to choose a target."}
       error -> {:said, "could not end review: #{inspect(error)}"}
     end
   end
 
   defp begin_review(session, _cwd, "report") do
-    case Session.document(session, "lemieux.review_result") do
-      {:ok, %{value: nil}} ->
-        {:said, "No review report yet. Run /review working on tracked changes."}
-
-      {:ok, %{value: value}} ->
-        {:said, JSON.encode!(value)}
-
-      error ->
-        {:said, "could not read review result: #{inspect(error)}"}
+    case report(session) do
+      {:ok, value} -> {:said, JSON.encode!(value)}
+      {:error, reason} -> {:said, reason}
     end
   end
 
@@ -77,6 +72,21 @@ defmodule Lemieux.Conversation.Command.Review do
          selected["diff"], "reviewing #{target}; write and shell tools are restricted"}
     else
       {:error, reason} -> {:said, problem(reason, target)}
+    end
+  end
+
+  @doc "Return the stored model report without starting or ending a review."
+  @spec report(session :: pid()) :: {:ok, map()} | {:error, String.t()}
+  def report(session) do
+    case Session.document(session, "lemieux.review_result") do
+      {:ok, %{value: nil}} ->
+        {:error, "No review report yet. Run /review working on tracked changes."}
+
+      {:ok, %{value: value}} when is_map(value) ->
+        {:ok, value}
+
+      _ ->
+        {:error, "Could not read this session’s review result."}
     end
   end
 

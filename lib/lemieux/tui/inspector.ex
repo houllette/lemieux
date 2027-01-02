@@ -8,7 +8,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     alias ExRatatui.Event.{Key, Mouse, Paste}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Composer, Editor, Flash, Lifecycle, Modal, Screen}
+    alias Lemieux.TUI.{CommandPreview, Composer, Editor, Flash, Lifecycle, Modal, Screen}
     alias Lemieux.TUI.Inspector.View
     alias Lemieux.TUI.Wizard.Input
 
@@ -20,11 +20,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
             opts :: keyword()
           ) :: TUI.t()
     def open(state, title, sections, opts \\ []) do
-      [{first, _} | _] = sections = Enum.reject(sections, fn {_, rows} -> rows == [] end)
-      tab = Keyword.get(opts, :tab, first)
+      case Enum.reject(sections, fn {_, rows} -> rows == [] end) do
+        [] -> Flash.show(state, "No options available in this session.")
+        available -> mount(state, title, available, opts)
+      end
+    end
+
+    defp mount(state, title, [{first, _} | _] = sections, opts) do
+      {tab, _} = List.keyfind(sections, opts[:tab], 0, {first, nil})
 
       modal = %{
         kind: :inspector,
+        compact?: Keyword.get(opts, :compact?, false),
+        origin: {state.session, state.id},
         title: title,
         sections: sections,
         tab: tab,
@@ -37,16 +45,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
         notice: nil
       }
 
-      filter(%{state | modal: modal}, Keyword.get(opts, :query, ""))
+      %{state | modal: filtered(modal, Keyword.get(opts, :query, ""))}
     end
 
-    defp filter(%{modal: m} = state, query) do
+    defp filter(state, query), do: %{state | modal: filtered(state.modal, query)}
+
+    defp filtered(m, query) do
       query = query |> String.replace(~r/[[:cntrl:]]/u, " ") |> String.slice(0, 120)
       search = query |> String.trim() |> String.downcase()
       {_, entries} = List.keyfind(m.sections, m.tab, 0)
       rows = filter_rows(entries, search)
-      modal = %{m | query: query, rows: rows, index: 0, offset: 0, detail?: false, notice: nil}
-      %{state | modal: modal}
+      %{m | query: query, rows: rows, index: 0, offset: 0, detail?: false, notice: nil}
     end
 
     defp filter_rows(entries, ""), do: entries
@@ -129,6 +138,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp apply_action(state, :details), do: focus(state, true)
     defp apply_action(state, :back), do: focus(state, false)
     defp apply_action(state, :copy), do: copy(state)
+    defp apply_action(state, :more), do: move(state, 1, :page)
+    defp apply_action(state, {:run, {effect, _label}}), do: CommandPreview.confirm(state, effect)
 
     defp apply_action(state, {:fill, text}) do
       if Composer.typed_value(state) == "" do

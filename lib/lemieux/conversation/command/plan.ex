@@ -68,7 +68,10 @@ defmodule Lemieux.Conversation.Command.Plan do
   end
 
   defp action(%{session: session}, "end") do
-    case Workflow.enter(session, "idle") do
+    case Workflow.leave(session, :plan) do
+      {:error, :inactive} ->
+        {:said, "No active plan. Start one with /plan."}
+
       {:ok, %{value: %{"required_plan" => _}}} ->
         {:said, "Planning ended. Use /plan edit with your instructions to draft a new team plan."}
 

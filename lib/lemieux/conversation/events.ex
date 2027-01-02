@@ -233,8 +233,8 @@ defmodule Lemieux.Conversation.Events do
        [{:say, "  · could not summarise the conversation: #{Messages.describe(reason)}"}]}
 
   # Command.Reflect.perform/3 sends this before starting the model request.
-  def event(conversation, {:reflection_started, _mode}),
-    do: {%{conversation | busy?: true}, []}
+  def event(conversation, {:reflection_started, mode}),
+    do: {%{conversation | busy?: true, reflecting: mode}, []}
 
   def event(conversation, {:entry, %{type: :user, payload: %{"source" => "notification"}}}),
     do: {%{conversation | busy?: true}, []}

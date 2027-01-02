@@ -5,6 +5,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.CLI.Feedback
     alias Lemieux.Context
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command.Review
     alias Lemieux.Conversation.Dispatch
     alias Lemieux.ModelSpec
     alias Lemieux.Session
@@ -23,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.ResumePicker
+    alias Lemieux.TUI.ReviewReport
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
@@ -256,6 +258,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:prompt, text, opts, queued_notes}),
       do: PromptDispatch.start(state, text, opts, queued_notes)
 
+    defp perform(%{session: session} = state, {:review, "report"}) when is_pid(session) do
+      PromptDispatch.workflow(state, fn -> {:review_report, Review.report(session)} end)
+    end
+
     # These commands can change the session's permissions before returning
     # a prompt. Keep the next queued input behind that handoff.
     defp perform(state, {kind, _} = effect) when kind in [:plan, :review],
@@ -348,7 +354,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # Exports go beside the sessions directory, so a host — or a test — that
     # moved one moves the other, as the feedback ledger does.
-    defp export_dir(feedback_opts) do
+    @doc false
+    @spec export_dir(feedback_opts :: keyword()) :: Path.t() | nil
+    def export_dir(feedback_opts) do
       case Keyword.get(feedback_opts, :sessions_dir) do
         dir when is_binary(dir) -> Path.join(Path.dirname(Path.expand(dir)), "exports")
         _default -> nil
@@ -423,6 +431,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:review_report, {:ok, report}}), do: ReviewReport.open(state, report)
+    def answer(state, {:review_report, {:error, why}}), do: Transcript.say(state, :lmx, why)
+
     def answer(state, {:send_prompt, _, _} = message) do
       notes = state.conversation.pending_context
       {conversation, effects} = Conversation.event(state.conversation, message)
