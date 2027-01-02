@@ -45,6 +45,7 @@ defmodule Lemieux.TUI.MCPNavigationTest do
   } do
     state = resize(state, 48, 16) |> click("server-103")
     assert state.tools.mcp_flow.selected == 2
+    assert screen_at(state, %Frame{width: 48, height: 16}) =~ "MCP servers · 3/40"
     pending = press(state, "d")
     assert screen_at(pending, %Frame{width: 48, height: 16}) =~ "Press d again"
     changed = press(pending, "page_down")
@@ -94,6 +95,54 @@ defmodule Lemieux.TUI.MCPNavigationTest do
     assert screen_at(last, %Frame{width: 32, height: 12}) =~ "target.json"
     assert press(last, "D").tools.mcp_flow.busy?
     assert_receive {:mcp_ui_result, _, _, {:mcp_delete, ^long, _}, {:error, _}, _, _}
+  end
+
+  test "a removal review accepts only the displayed decision or navigation", %{state: state} do
+    for {key, hidden} <- [{"d", "D"}, {"D", "d"}] do
+      pending = press(state, key)
+      flow = pending.tools.mcp_flow
+
+      for code <- ["o", "r", "a", "enter", hidden] do
+        assert press(pending, code).tools.mcp_flow == flow
+      end
+
+      assert press(pending, "esc").tools.mcp_flow.notice == nil
+    end
+
+    tiny = resize(state, 16, 5)
+    assert press(tiny, "a").tools.mcp_flow.mode == :list
+    refute_received {:mcp_enabled, _, _}
+    refute_received {:reconnected_mcp, _}
+  end
+
+  test "long notices have one pair of page controls and scrolling keeps the server", %{
+    state: state
+  } do
+    frame = %Frame{width: 48, height: 16}
+
+    message =
+      "Loaded 1 server for this session · 1 connection error\n" <>
+        String.duplicate("Details of the connection problem\n", 14) <> "Try reconnecting."
+
+    first = state |> resize(48, 16) |> put_in([Access.key!(:tools), :mcp_flow, :notice], message)
+    text = screen_at(first, frame)
+    assert text =~ "MCP servers · 1/40"
+    assert text =~ "connection error"
+    assert length(:binary.matches(text, "[PgDn]")) == 1
+    refute text =~ "[d Remove]"
+    assert press(first, "d").tools.mcp_flow.confirm_remove == nil
+
+    second = click(first, "[PgDn]")
+    assert second.tools.mcp_flow.notice_offset > 0
+    assert click(second, "[PgUp]").tools.mcp_flow.notice_offset == 0
+    assert {:noreply, scrolled} = TUI.handle_event(%Mouse{kind: "scroll_down", x: 7, y: 9}, first)
+    assert scrolled.tools.mcp_flow.selected == first.tools.mcp_flow.selected
+    assert scrolled.tools.mcp_flow.notice_offset == second.tools.mcp_flow.notice_offset
+
+    last = Enum.reduce(1..4, second, fn _, current -> click(current, "[PgDn]") end)
+    assert screen_at(last, frame) =~ "Try reconnecting."
+    assert screen_at(last, frame) =~ "[d Remove]"
+    assert click(last, "[PgUp]").tools.mcp_flow.notice_offset < last.tools.mcp_flow.notice_offset
   end
 
   test "inspection follows the configured submit key and ignores an earlier opening of the same server",

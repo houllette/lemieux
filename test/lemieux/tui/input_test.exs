@@ -1184,8 +1184,9 @@ defmodule Lemieux.TUI.InputTest do
       assert_receive {:mcp_enabled, "default", false}
       assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _} = result
       assert {:noreply, off} = TUI.handle_info(result, state)
-      assert screen(off) =~ "Off for this session"
       assert screen(off) =~ "default is off for this session"
+      refute screen(off) =~ "Off for this session"
+      assert screen(press(off, "down")) =~ "Off for this session"
       refute Enum.any?(off.lines, &match?({:lmx, "MCP" <> _}, &1))
     end
 

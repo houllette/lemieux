@@ -29,7 +29,9 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     def render(flow, panes, accent, theme) do
       look = WizardStyle.new(theme, accent)
       view = Servers.layout(flow, panes, look, flow[:submit_label] || "Enter")
-      View.render(view.area, " MCP servers ", look, view.items)
+      count = length(flow.statuses)
+      position = if count > 1, do: " · #{flow.selected + 1}/#{count}", else: ""
+      View.render(view.area, " MCP servers#{position} ", look, view.items)
     end
 
     @doc false

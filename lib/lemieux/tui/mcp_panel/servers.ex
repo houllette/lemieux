@@ -9,6 +9,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Conversation.Messages
     alias Lemieux.TUI
     alias Lemieux.TUI.{Responsive, RichText, Screen, Takeover, WizardStyle}
+    alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.{Input, View}
 
     @doc "Measure the current server list and review using the active submit binding."
@@ -22,6 +23,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       )
     end
 
+    @doc "Allow keyboard shortcuts for the same controls that can be clicked."
+    @spec enabled?(state :: TUI.t(), action :: atom()) :: boolean()
+    def enabled?(state, action),
+      do: Enum.any?(current(state).items, &match?({^action, _, _}, &1))
+
     @doc "Reserve space for the server actions before paging the list or confirmation."
     @spec layout(flow :: map(), panes :: map(), look :: WizardStyle.t(), key :: String.t()) ::
             map()
@@ -32,15 +38,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       height = View.button_height(actions, inner.width)
       available = inner.height - height
 
-      if inner.width >= 21 and available >= 2 do
+      if inner.width >= 21 and available >= 3 do
         list(flow, area, inner, available, actions, look)
       else
         note = %Paragraph{text: "Enlarge · Esc close", style: look.warning}
 
         %{
           area: area,
-          visible?: false,
-          ready?: false,
           page: 0,
           last: 0,
           items: [{nil, note, inner}]
@@ -58,8 +62,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       %{
         area: area,
-        visible?: true,
-        ready?: offset == last,
         page: page,
         offset: offset,
         last: last,
@@ -89,28 +91,33 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp notices(flow, server, width, look) do
       if confirming?(flow) do
-        literal(flow.notice, width, look.warning)
+        RichText.literal(Screen.printable_lines(flow.notice), width, look.warning)
       else
-        summary = literal(flow.notice, width, look.activity)
-
-        if server && server[:error] && String.contains?(flow.notice || "", server.error),
-          do: summary,
-          else: summary ++ literal(status(server), width, look.warning)
+        summary = description(flow.notice, width, look.activity)
+        summary ++ description(detail(server, flow.notice || ""), width, look.warning)
       end
     end
 
-    defp literal(nil, _, _), do: []
-
-    defp literal(text, width, style) do
-      text
-      |> String.split("\n")
-      |> Enum.flat_map(&RichText.literal(Screen.printable(&1), width, style))
+    defp detail(%{error: error} = server, notice) when is_binary(error) do
+      unless String.contains?(notice, error), do: status(server)
     end
+
+    defp detail(%{enabled?: false} = server, notice) do
+      unless String.contains?(notice, "#{server.name} is off for this session."),
+        do: status(server)
+    end
+
+    defp detail(server, _), do: status(server)
+
+    defp description(nil, _, _), do: []
+
+    defp description(text, width, style),
+      do: Wrap.field({"", style}, {Screen.printable_lines(text), style}, width)
 
     defp notice(_, _, _, [], _), do: {[], 0, 0, 0}
 
     defp notice(flow, inner, height, lines, look) do
-      paging? = length(lines) > height - 1 and height >= 3
+      paging? = length(lines) > height - 1
       limit = if paging?, do: height - 2, else: height - 1
       count = min(length(lines), limit)
       last = length(lines) - count
@@ -120,13 +127,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       body = {nil, text, Takeover.rows(inner, height - size, count)}
 
       if paging? do
-        hint = "PgUp/PgDn  #{top + count}/#{length(lines)}"
-
-        more =
-          {:page_down, %Paragraph{text: hint, style: look.hint},
-           Takeover.rows(inner, height - 1, 1)}
-
-        {[body, more], size, top, last}
+        counter = Responsive.fit("#{top + count}/#{length(lines)}", inner.width - 14)
+        controls = [{:page_up, "[PgUp]"}, {:page_down, "[PgDn]"}, {nil, counter}]
+        pager = footer(controls, inner, height - 1, look, true)
+        {[body | pager], size, top, last}
       else
         {[body], size, top, last}
       end
@@ -154,16 +158,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       ]
 
     defp footer(actions, inner, height, look, ready?) do
-      for {action, label, rect} <- View.place_buttons(actions, inner, height) do
-        {action, label} =
-          if not ready? and action in [:remove, :delete],
-            do: {:page_down, "[PgDn]"},
-            else: {action, label}
-
+      # Keep the hit boxes stable while paging. A second click on PgDn
+      # must never land on a newly enabled destructive action.
+      for {action, label, rect} <- View.place_buttons(actions, inner, height),
+          ready? or action not in [:remove, :delete] do
         {action, %Paragraph{text: label, style: style(action, look)}, rect}
       end
     end
 
+    defp style(nil, look), do: look.hint
     defp style(:enter, look), do: look.primary
     defp style(action, look) when action in [:remove, :delete], do: look.warning
     defp style(_, look), do: look.activity
@@ -176,6 +179,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp condition(%{status: :needs_auth}), do: " · needs sign-in (r)"
     defp condition(%{status: :failed}), do: " · failed"
     defp condition(%{enabled?: false}), do: " · off"
+    defp condition(%{error: error}) when is_binary(error), do: " · error"
     defp condition(_), do: ""
 
     defp status(%{enabled?: false}), do: "Off for this session"

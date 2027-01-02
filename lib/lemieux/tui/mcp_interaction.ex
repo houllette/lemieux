@@ -125,24 +125,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       list({:server, index}, state, ctx)
     end
 
-    defp list(:add, state, _ctx) do
-      {state, questionnaire} = Input.open(state, MCPForm.new(destinations(state)))
-      flow = reset(state.tools.mcp_flow)
-      {:noreply, put_in(state.tools.mcp_flow, %{flow | mode: :add, questionnaire: questionnaire})}
-    end
-
     defp list(action, state, ctx)
-         when action in [:enter, :delete, :remove, :reconnect, :toggle] do
+         when action in [:add, :enter, :delete, :remove, :reconnect, :toggle] do
       flow = state.tools.mcp_flow
-      view = Servers.current(state)
 
-      with true <- view.visible?,
-           %{} = server <- Enum.at(flow.statuses, flow.selected),
-           true <- view.ready? or action not in [:delete, :remove] do
-        server_key(action, server, state, ctx)
-      else
-        _ -> {:noreply, state}
-      end
+      if Servers.enabled?(state, action),
+        do: server_key(action, Enum.at(flow.statuses, flow.selected), state, ctx),
+        else: {:noreply, state}
     end
 
     defp list(_, state, _ctx), do: {:noreply, state}
@@ -161,10 +150,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def mouse(event, %{tools: %{mcp_flow: %{mode: :list}}} = state, ctx) do
       action =
         case event do
-          %{kind: "scroll_up"} -> :up
-          %{kind: "scroll_down"} -> :down
-          %{kind: "down", button: "left"} -> View.hit(Servers.current(state).items, event)
-          _ -> nil
+          %{kind: "scroll_up"} ->
+            if Servers.current(state).last > 0, do: :page_up, else: :up
+
+          %{kind: "scroll_down"} ->
+            if Servers.current(state).last > 0, do: :page_down, else: :down
+
+          %{kind: "down", button: "left"} ->
+            View.hit(Servers.current(state).items, event)
+
+          _ ->
+            nil
         end
 
       list(action, state, ctx)
@@ -259,6 +255,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp prepare_inspection(error), do: error
+
+    defp server_key(:add, _server, state, _ctx) do
+      {state, questionnaire} = Input.open(state, MCPForm.new(destinations(state)))
+      flow = reset(state.tools.mcp_flow)
+      {:noreply, put_in(state.tools.mcp_flow, %{flow | mode: :add, questionnaire: questionnaire})}
+    end
+
+    defp server_key(_, nil, state, _ctx), do: {:noreply, state}
 
     defp server_key(:enter, server, state, _ctx) do
       token = make_ref()
