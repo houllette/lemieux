@@ -43,6 +43,7 @@ defmodule Lemieux.Conversation.Doctor do
   alias Lemieux.Checkpoint.Git
   alias Lemieux.Clock
   alias Lemieux.Conversation.Dispatch
+  alias Lemieux.Conversation.Messages
   alias Lemieux.Environment
   alias Lemieux.Environment.Local.ExCmd
   alias Lemieux.Environment.Sandbox
@@ -377,10 +378,12 @@ defmodule Lemieux.Conversation.Doctor do
   defp context_rows(_info), do: nil
 
   defp limit_rows(%{} = info) do
+    count = Map.get(info, :requests, 0)
+
     requests =
       case Map.get(info, :max_requests) do
-        nil -> "#{Map.get(info, :requests, 0)} requests, no cap"
-        cap -> "#{Map.get(info, :requests, 0)}/#{cap} requests"
+        nil -> "#{count} #{Messages.plural(count, "request")}, no cap"
+        cap -> "#{count}/#{cap} #{Messages.plural(cap, "request")}"
       end
 
     spend =
@@ -436,7 +439,9 @@ defmodule Lemieux.Conversation.Doctor do
   defp status(:needs_auth), do: "needs authorization · /mcp to sign in"
   defp status(status), do: status |> to_string() |> String.replace("_", " ")
 
-  defp tools(count) when is_integer(count) and count > 0, do: "#{count} tools"
+  defp tools(count) when is_integer(count) and count > 0,
+    do: "#{count} #{Messages.plural(count, "tool")}"
+
   defp tools(_count), do: nil
 
   defp permission_rows(%{permissions: {mode, []}}), do: row("permissions", mode)

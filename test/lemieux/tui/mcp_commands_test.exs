@@ -132,6 +132,71 @@ defmodule Lemieux.TUI.MCPCommandsTest do
     assert (removed |> press("esc") |> command("/mcp list")).tools.mcp_flow.mode == :list
   end
 
+  test "reconnecting a named server puts the next action on that server, even on failure" do
+    statuses = [
+      %{name: "docs", transport: "stdio", enabled?: true, tool_count: 1, error: nil},
+      %{name: "build", transport: "http", enabled?: false, tool_count: 0, error: nil}
+    ]
+
+    session = fake_session(snapshot("01MULTI"), mcp_statuses: statuses)
+    running = tui(session: session) |> command("/mcp reconnect build")
+    assert_receive {:mcp_ui_result, ^session, token, action, :ok, ^statuses, tools}
+    assert_receive {:reconnected_mcp, "build"}
+    reply = {:mcp_ui_result, session, token, action, {:error, :server_disabled}, statuses, tools}
+    assert {:noreply, done} = TUI.handle_info(reply, running)
+    assert screen(done) =~ "Press o"
+    assert screen(done) =~ "› build"
+    assert screen(done) =~ "1 tool"
+    refute screen(done) =~ "1 tools"
+
+    enabled = done |> press("o") |> result()
+    assert_receive {:mcp_enabled, "build", true}
+    refute_received {:mcp_enabled, "docs", _}
+    assert screen(enabled) =~ "› build"
+  end
+
+  test "a session import selects the new server and shows its connection error", ctx do
+    statuses = [
+      %{name: "docs", transport: "stdio", enabled?: true, tool_count: 0, error: "unrelated"}
+    ]
+
+    session = fake_session(snapshot("01ADD"), mcp_statuses: statuses)
+
+    File.write!(
+      Path.join(ctx.tmp_dir, "demo.json"),
+      ~s({"mcpServers":{"build":{"url":"https://example.test"}}})
+    )
+
+    added = tui(session: session, cwd: ctx.tmp_dir) |> command("/mcp add demo.json") |> result()
+    assert screen(added) =~ "› build"
+    assert screen(added) =~ "the server offered no tools"
+    assert added.tools.mcp_flow.notice =~ "this session"
+    assert added.tools.mcp_flow.notice =~ "1 connection error"
+    refute screen(added) =~ "unrelated"
+  end
+
+  test "an empty import and a reconnect with no servers report that nothing changed", ctx do
+    File.write!(Path.join(ctx.tmp_dir, "empty.json"), ~s({"mcpServers":{}}))
+    empty = ctx.state |> command("/mcp add empty.json") |> result()
+    assert empty.tools.mcp_flow.notice =~ "No MCP servers in"
+    assert empty.tools.mcp_flow.notice =~ "empty.json"
+    retried = empty |> press("esc") |> command("/mcp reconnect") |> result()
+    assert retried.tools.mcp_flow.notice =~ "No enabled MCP servers"
+  end
+
+  test "reconnecting all servers highlights the first connection error" do
+    statuses = [
+      %{name: "docs", transport: "stdio", enabled?: true, tool_count: 1, error: nil},
+      %{name: "build", transport: "http", enabled?: true, tool_count: 0, error: "offline"}
+    ]
+
+    session = fake_session(snapshot("01ALL"), mcp_statuses: statuses)
+    done = tui(session: session) |> command("/mcp reconnect") |> result()
+    assert screen(done) =~ "› build"
+    assert screen(done) =~ "Connection error: offline"
+    assert done.tools.mcp_flow.notice =~ "1 connection error"
+  end
+
   test "missing server messages name the attempted server in the empty manager", %{tmp_dir: cwd} do
     {session, _provider} = SessionFixtures.start_session(SessionFixtures.runtime(cwd), [])
     state = tui(session: session, cwd: cwd)

@@ -4,6 +4,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.Conversation
     alias Lemieux.Conversation.Command.MCP
+    alias Lemieux.Conversation.Messages
     alias Lemieux.Extensions.Workspace.Discovery
     alias Lemieux.MCP.Config, as: MCPConfig
     alias Lemieux.Session
@@ -569,7 +570,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp finish(state, flow, action, result, statuses) do
       next_statuses = if is_list(statuses), do: statuses, else: flow.statuses
-      selected = min(flow.selected, max(length(next_statuses) - 1, 0))
+      selected = selection(flow, action, result, next_statuses)
       withheld = if result == :ok, do: Map.get(flow, :withheld, []), else: []
       notice = result_notice(action, result, next_statuses) <> exports(withheld)
 
@@ -593,6 +594,38 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, put_in(state.tools.mcp_flow, updated)}
     end
 
+    # A typed reconnect can address an off-screen server. A hint to turn it
+    # on with o must act on that server, even if the list has been reordered.
+    defp selection(flow, action, result, statuses) do
+      name =
+        target(action, result, statuses) || get_in(Enum.at(flow.statuses, flow.selected), [:name])
+
+      Enum.find_index(statuses, &(&1.name == name)) ||
+        min(flow.selected, max(length(statuses) - 1, 0))
+    end
+
+    defp target({:mcp_reconnect, :all}, :ok, statuses),
+      do: Enum.find_value(statuses, &if(failed?(&1), do: &1.name))
+
+    defp target({:mcp_reconnect, name}, _, _) when is_binary(name), do: name
+    defp target({:mcp_toggle, name, _}, _, _), do: name
+    defp target({:mcp_add, _, name}, _, _), do: name
+
+    defp target({:mcp_add, _}, {:ok, names}, statuses) do
+      imported = imported(statuses, names)
+      server = Enum.find(imported, List.first(imported), &failed?/1)
+      server && server.name
+    end
+
+    defp target(_, _, _), do: nil
+
+    defp imported(statuses, names) do
+      wanted = MapSet.new(names)
+      Enum.filter(statuses, &MapSet.member?(wanted, &1.name))
+    end
+
+    defp failed?(status), do: status[:enabled?] != false and is_binary(status[:error])
+
     defp maybe_put_mcp_names(state, statuses) when is_list(statuses),
       do: Choices.put_mcp_names(state, statuses)
 
@@ -610,9 +643,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
         " Secrets were saved as references; export #{Enum.join(names, ", ")} before the next start."
 
     @doc false
-    @spec result_notice(term(), term(), list()) :: String.t()
+    @spec result_notice(action :: term(), result :: term(), statuses :: list()) :: String.t()
+    def result_notice({:mcp_reconnect, name}, {:error, :server_disabled}, statuses)
+        when is_binary(name) do
+      hint = if Enum.any?(statuses, &(&1.name == name)), do: " Press o to turn it on.", else: ""
+      "#{Screen.printable(name)} is off for this session." <> hint
+    end
+
     def result_notice(_action, {:error, :server_disabled}, _statuses),
-      do: "This server is off for this session. Press o to turn it on."
+      do: "This server is off for this session."
 
     def result_notice({action, name}, {:error, :unknown_server}, _statuses)
         when action in [:mcp_reconnect, :mcp_remove] and is_binary(name),
@@ -636,18 +675,41 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def result_notice({:mcp_toggle, name, false}, :ok, _statuses),
       do: "#{name} is off for this session."
 
-    def result_notice({:mcp_reconnect, name}, :ok, statuses) do
-      case Enum.find(statuses, &(&1.name == name)) do
-        %{error: error} when is_binary(error) -> "#{name}: #{error}"
-        %{tool_count: 0} -> "#{name} connected, but no tools are available."
-        %{enabled?: false} -> "#{name} is off for this session."
-        %{tool_count: count} -> "#{name} connected with #{count} tools."
-        _other -> "MCP status refreshed."
+    def result_notice({:mcp_reconnect, :all}, :ok, statuses) do
+      enabled = Enum.reject(statuses, &(&1[:enabled?] == false))
+
+      case length(enabled) do
+        0 -> "No enabled MCP servers to reconnect."
+        count -> "Refreshed #{count} #{Messages.plural(count, "server")}" <> errors(enabled)
       end
     end
 
-    def result_notice({:mcp_add, path}, :ok, _statuses),
-      do: "Added servers from #{path} for this session."
+    def result_notice({:mcp_reconnect, name}, :ok, statuses) do
+      case Enum.find(statuses, &(&1.name == name)) do
+        %{enabled?: false} ->
+          "#{name} is off for this session."
+
+        %{error: error} when is_binary(error) ->
+          "#{name}: #{error}"
+
+        %{tool_count: 0} ->
+          "#{name} connected, but no tools are available."
+
+        %{tool_count: count} ->
+          "#{name} connected with #{count} #{Messages.plural(count, "tool")}."
+
+        _other ->
+          "MCP status refreshed."
+      end
+    end
+
+    def result_notice({:mcp_add, path}, {:ok, []}, _), do: "No MCP servers in #{path}."
+
+    def result_notice({:mcp_add, path}, {:ok, names}, statuses) do
+      count = length(names)
+      problems = errors(imported(statuses, names))
+      "Loaded #{count} #{Messages.plural(count, "server")} for this session#{problems}\n#{path}"
+    end
 
     def result_notice({:mcp_add, path, name}, :ok, statuses) do
       destination =
@@ -656,13 +718,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
           else: "Saved #{name} to #{path}"
 
       case Enum.find(statuses, &(&1.name == name)) do
-        %{error: error} when is_binary(error) -> "#{destination}\nconnection failed: #{error}"
-        %{tool_count: 0} -> "#{destination}\nThere are no tools available."
-        %{tool_count: count} -> "#{destination} · #{count} tools available."
-        _ -> "#{destination}."
+        %{enabled?: false} ->
+          "#{destination}\n#{name} is off for this session."
+
+        %{error: error} when is_binary(error) ->
+          "#{destination}\nconnection failed: #{error}"
+
+        %{tool_count: 0} ->
+          "#{destination}\nThere are no tools available."
+
+        %{tool_count: count} ->
+          "#{destination} · #{count} #{Messages.plural(count, "tool")} available."
+
+        _ ->
+          "#{destination}."
       end
     end
 
     def result_notice(_action, :ok, _statuses), do: "MCP status updated."
+
+    defp errors(statuses) do
+      case Enum.count(statuses, &failed?/1) do
+        0 -> "."
+        count -> " · #{count} connection #{Messages.plural(count, "error")}"
+      end
+    end
   end
 end

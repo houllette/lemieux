@@ -6,6 +6,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     or let the last line disappear behind a button.
     """
     alias ExRatatui.Widgets.Paragraph
+    alias Lemieux.Conversation.Messages
     alias Lemieux.TUI
     alias Lemieux.TUI.{Responsive, RichText, Screen, Takeover, WizardStyle}
     alias Lemieux.TUI.Wizard.{Input, View}
@@ -79,7 +80,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Enum.map(fn {{server, index}, y} ->
         {marker, style} = WizardStyle.selection(flow.selected == index, look)
         label = marker <> Responsive.fit_tail(Screen.printable(server.name), inner.width - 2)
-        text = "  ·  #{server.transport}  ·  #{server.tool_count} tools" <> condition(server)
+        tools = Messages.plural(server.tool_count, "tool")
+        text = "  ·  #{server.transport}  ·  #{server.tool_count} #{tools}" <> condition(server)
         row = WizardStyle.field(label, text, inner.width, style, look.hint)
         {{:server, index}, row, Takeover.rows(inner, y, 1)}
       end)

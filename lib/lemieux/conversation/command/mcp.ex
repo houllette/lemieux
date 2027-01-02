@@ -83,11 +83,16 @@ defmodule Lemieux.Conversation.Command.MCP do
   defp description({:mcp_remove, name}), do: "remove #{name}"
   defp description({:mcp_reconnect, target}), do: "reconnect #{target}"
 
+  # An import can replace a server without adding a row. Return names from
+  # the very file we applied so the panel can focus a failed connection
+  # without rereading the file or passing credentials back to the UI.
   @doc false
-  @spec apply_change(session :: pid(), effect :: Conversation.effect()) :: :ok | {:error, term()}
+  @spec apply_change(session :: pid(), effect :: Conversation.effect()) ::
+          :ok | {:ok, [String.t()]} | {:error, term()}
   def apply_change(session, {:mcp_add, path}) do
-    with {:ok, servers} <- MCPConfig.read(path) do
-      Session.add_mcp_servers(session, servers, interactive_auth: true)
+    with {:ok, servers} <- MCPConfig.read(path),
+         :ok <- Session.add_mcp_servers(session, servers, interactive_auth: true) do
+      {:ok, Enum.map(servers, &Map.fetch!(&1, "name"))}
     end
   end
 
@@ -100,7 +105,12 @@ defmodule Lemieux.Conversation.Command.MCP do
     acc
     |> Dispatch.react(host, {:mcp_started, action})
     |> Dispatch.run(host, fn ->
-      result = change.()
+      result =
+        case change.() do
+          {:ok, _names} -> :ok
+          other -> other
+        end
+
       statuses = if result == :ok, do: Session.mcp_status(session)
       {:mcp_result, action, result, statuses}
     end)

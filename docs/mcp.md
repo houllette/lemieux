@@ -313,6 +313,9 @@ before the next session.
 `/mcp list` opens the panel. `/mcp add PATH` loads a configuration file
 for the current session only. `/mcp remove NAME` removes one server from
 that session. `/mcp reconnect [NAME]` retries one server or all of them.
+Reconnecting by name selects that server, so `o` can turn it back on if
+it was disabled. After an import or a bulk reconnect, the panel counts
+connection errors and selects the first affected server that failed.
 In the panel, `d` removes the selection from the session while Shift-D
 deletes it from the displayed project file. Review the full notice, then
 repeat the key to confirm or use Esc to cancel. Saved `.mcp.json` changes

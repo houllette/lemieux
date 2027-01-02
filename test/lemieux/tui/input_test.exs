@@ -968,6 +968,8 @@ defmodule Lemieux.TUI.InputTest do
       for {status, on_add, on_retry} <- [
             {%{error: "offline"}, "connection failed: offline", "local: offline"},
             {%{tool_count: 0}, "no tools", "no tools"},
+            {%{tool_count: 1}, "1 tool available", "connected with 1 tool."},
+            {%{tool_count: 0, enabled?: false}, "off for this session", "off for this session"},
             {%{tool_count: 3}, "3 tools available", "connected with 3 tools"}
           ] do
         statuses = [%{name: "other", tool_count: 5}, Map.put(status, :name, "local")]
@@ -978,7 +980,12 @@ defmodule Lemieux.TUI.InputTest do
       assert MCPInteraction.result_notice(reconnect, :ok, [%{name: "local", enabled?: false}]) =~
                "off"
 
-      assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
+      disabled = [%{name: "local", enabled?: false, tool_count: 0}]
+
+      assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, disabled) =~
+               "Press o"
+
+      refute MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
       assert MCPInteraction.result_notice({:mcp_toggle, "local", true}, :ok, []) =~ "local is on"
       assert MCPInteraction.result_notice(add, :ok, []) == "Saved local to project."
       assert MCPInteraction.result_notice(reconnect, :ok, []) == "MCP status refreshed."
