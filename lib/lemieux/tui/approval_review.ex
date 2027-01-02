@@ -36,8 +36,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # reason for refusing the next call instead.
     @doc false
     @spec track(state :: TUI.t(), line :: String.t()) :: TUI.t()
-    def track(state, "/deny " <> text) do
-      id = text |> String.split(~r/\s+/, parts: 2) |> hd()
+    def track(%{conversation: %{approvals: []}, tools: %{denial_target: nil}} = state, _),
+      do: state
+
+    def track(state, line) do
+      id = target(line, "/deny")
 
       call =
         case state.tools.denial_target do
@@ -48,18 +51,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
       put_in(state.tools.denial_target, call)
     end
 
-    def track(state, _), do: put_in(state.tools.denial_target, nil)
-
     @doc false
     @spec stale?(state :: TUI.t(), line :: String.t()) :: boolean()
-    def stale?(%{tools: %{denial_target: %{call_id: id} = call}} = state, "/deny " <> text) do
-      (text == id or String.starts_with?(text, id <> " ")) and
-        call not in state.conversation.approvals and
+    def stale?(%{tools: %{denial_target: %{call_id: id} = call}} = state, line) do
+      target(line, "/deny") == id and call not in state.conversation.approvals and
         Conversation.Command.find(state.conversation.commands, "deny") ==
           Conversation.Command.Deny
     end
 
     def stale?(_, _), do: false
+
+    # Match Conversation.input and the command parser. Both trim Unicode
+    # whitespace, while a single ASCII space or a \s separator alone misses
+    # valid pasted decisions.
+    defp target(line, verb) do
+      case String.split(String.trim(line), ~r/\s+/, parts: 2) do
+        [^verb, args] -> args |> String.trim() |> String.split(~r/\s+/, parts: 2) |> hd()
+        _ -> nil
+      end
+    end
 
     # Arbitrary tool arguments may include credentials. Show only a file
     # target alongside the tool and ID. The approval card owns full details.
@@ -71,8 +81,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec bulk?(effects :: list(), typed :: String.t()) :: boolean()
-    def bulk?([{:approve, _} | _], line), do: Regex.match?(~r/^\s*\/approve\s+all\s*$/, line)
-    def bulk?([{:deny, _, _} | _], line), do: Regex.match?(~r/^\s*\/deny\s+all(?:\s|$)/, line)
+    def bulk?([{:approve, _} | _], line), do: target(line, "/approve") == "all"
+    def bulk?([{:deny, _, _} | _], line), do: target(line, "/deny") == "all"
     def bulk?(_, _), do: false
 
     @doc false

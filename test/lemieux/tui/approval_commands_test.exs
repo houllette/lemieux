@@ -75,6 +75,30 @@ defmodule Lemieux.TUI.ApprovalCommandsTest do
     refute_received {:resolved, _, _}
   end
 
+  test "spacing around a denial still binds the decision to the named call" do
+    for draft <- [" /deny call_a", "/deny   call_a", "/deny call_a  "] do
+      stale =
+        waiting()
+        |> type(draft)
+        |> info({:approval_result, "call_a", :ok})
+        |> type(" not yet")
+        |> press("enter")
+
+      assert [%{call_id: "call_b"}] = stale.conversation.approvals
+      assert stale.terminal.feedback.text =~ "no longer waiting"
+      refute_received {:resolved, _, _}
+    end
+  end
+
+  test "surrounding pasted whitespace cannot skip the group review" do
+    for decision <- ["/approve all\u00A0", "\u00A0/deny all"] do
+      review = command(waiting(), decision)
+      assert %{kind: :approval_review} = review.modal
+      assert length(review.conversation.approvals) == 2
+      refute_received {:resolved, _, _}
+    end
+  end
+
   test "a host may refuse a particular call before the group applies" do
     policy = fn
       {:approve, "call_a"} -> {:deny, "Review with the host"}
