@@ -62,5 +62,60 @@ defmodule Lemieux.TUI.CommandResultTest do
     assert denied.appearance.name == nil
   end
 
+  test "local changes and clipboard failures return one labeled result, without a chat echo" do
+    session = fake_session(snapshot("01SESSION"), fast_modes: ["fast"])
+    state = tui(session: session, fast_modes: ["fast"]) |> command("/fast on")
+    assert_receive {:set_fast_mode, "on"}
+    assert [{:command, %{label: "/fast", value: fast}}] = state.lines
+    assert fast =~ "next model request"
+    assert ["/fast on"] = state.history.entries
+
+    clipboard = command(tui(), "/copy")
+    assert [{:command, %{label: "/copy", value: missing}}] = clipboard.lines
+    assert missing =~ "no agent response"
+  end
+
+  test "receipts keep the conversation's next-turn notes and distinguish paths from instructions" do
+    alias Lemieux.TUI.Effects
+    path = "draft · copy.md"
+    saved = Effects.fold(tui(), {:memory_saved, path, "Review pull requests"})
+    assert [{:command, %{label: "/memory", value: ^path}}] = saved.lines
+    assert [note] = saved.conversation.pending_context
+    assert note =~ "Review pull requests"
+    exported = Effects.answer(tui(), {:export_result, {:ok, path}})
+    assert [{:command, %{label: "/export", value: ^path, hint: hint}}] = exported.lines
+    assert hint =~ "Markdown"
+    assert exported.conversation.pending_context == []
+  end
+
+  test "undo separates outcomes without splitting punctuation inside a filename" do
+    alias Lemieux.TUI.Effects
+
+    report = %{
+      turn: 3,
+      restored: ["draft · old.md"],
+      deleted: ["scratch"],
+      conflicts: [%{path: "local.ex", reason: "edited"}],
+      unrestorable: [],
+      next: 2
+    }
+
+    state = Effects.fold(tui(), {:undo_result, {:ok, report}})
+    assert [{:command, %{label: "/undo", value: value, tone: :warning, hint: hint}}] = state.lines
+    assert value =~ "undid turn 3\nrestored draft · old.md\ndeleted scratch\nleft alone"
+    assert hint =~ "/undo again"
+    assert state.conversation.pending_context != []
+  end
+
+  test "an asynchronous command notice is bound to its original session" do
+    session = fake_session(snapshot("01SESSION"))
+    state = tui(session: session)
+    reply = {:command_answer, {{session, state.id}, "/verify", "Enabled"}}
+    switched = %{state | session: self()}
+    assert {:noreply, ^switched} = Lemieux.TUI.handle_info(reply, switched)
+    assert {:noreply, ready} = Lemieux.TUI.handle_info(reply, state)
+    assert [{:command, %{label: "/verify", value: "Enabled"}}] = ready.lines
+  end
+
   defp text(line), do: Enum.map_join(line.spans, & &1.content)
 end

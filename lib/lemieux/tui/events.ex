@@ -12,6 +12,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.AccessProgram
     alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CommandOutput
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Followup
@@ -472,6 +473,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       {state, without(effects, :say)}
     end
+
+    defp present_event(state, {kind, _, _} = event, effects)
+         when kind in [:model_changed, :reasoning_effort_changed, :priority_changed],
+         do: CommandOutput.present(state, event, effects)
 
     defp present_event(state, {:tool_access_changed, _action, _names, _tools}, effects),
       do: {state, without(effects, :say)}

@@ -15,6 +15,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.CommandHelp
+    alias Lemieux.TUI.CommandOutput
     alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.ContextReport
     alias Lemieux.TUI.DiffPanel
@@ -207,7 +208,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # Only the TUI's default copy projects visualizations; source copying and
     # non-terminal hosts retain the transcript's original Markdown/JSON.
     defp perform(state, :copy) do
-      host = host(state)
+      host = CommandOutput.host(host(state), :copy)
       clipboard = host.clipboard
       width = Screen.columns(state)
       theme = Screen.theme(state)
@@ -315,7 +316,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # A daemon can answer an earlier /provider long after the person has
     # selected another model. Only the current attempt may switch the session.
     defp perform(state, {:set_provider, _provider} = effect) do
-      host = host(state)
+      host = CommandOutput.host(host(state), effect)
       ref = make_ref()
 
       run = fn state, work ->
@@ -327,10 +328,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Dispatch.perform(state, %{host | run: run}, effect)
     end
 
-    defp perform(state, effect), do: Dispatch.perform(state, host(state), effect)
+    defp perform(state, effect) when effect in [:ready, :idle],
+      do: state
 
-    defp workflow(state, effect),
-      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+    defp perform(state, {kind, _} = effect) when kind in [:say, :write],
+      do: Dispatch.perform(state, host(state), effect)
+
+    defp perform(state, effect),
+      do: Dispatch.perform(state, CommandOutput.host(host(state), effect), effect)
+
+    defp workflow(state, effect) do
+      host = %{host(state) | run: &PromptDispatch.workflow/2}
+      Dispatch.perform(state, CommandOutput.host(host, effect), effect)
+    end
 
     # What this screen is to the shared dispatcher. Built per effect rather
     # than kept in the struct: it closes over `self()` and over this module's
@@ -473,12 +483,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def fold(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
 
-      {_reply, state} = run(%{state | conversation: conversation}, effects)
+      {state, effects} =
+        CommandOutput.present(%{state | conversation: conversation}, event, effects)
+
+      {_reply, state} = run(state, effects)
       state
     end
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:command_answer, reply}), do: CommandOutput.answer(state, reply)
+
+    def answer(state, {:copy_result, _} = message),
+      do: Dispatch.answer(state, CommandOutput.labeled(host(state), "/copy"), message)
+
     def answer(state, {:extension_result, text}), do: CommandResult.put(state, "Extension", text)
 
     def answer(state, {:account_usage_result, _, _} = message),
@@ -491,7 +509,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: FeedbackWizard.bug_report(state, message)
 
     def answer(state, {:review_report, {:ok, report}}), do: ReviewReport.open(state, report)
-    def answer(state, {:review_report, {:error, why}}), do: Transcript.say(state, :lmx, why)
+
+    def answer(state, {:review_report, {:error, why}}),
+      do: CommandResult.put(state, "/review", why, tone: :warning)
 
     def answer(state, {:send_prompt, _, _} = message) do
       notes = state.conversation.pending_context

@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI
     alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CommandOutput
     alias Lemieux.TUI.CommandPreview
     alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Composer
@@ -234,7 +235,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp echo_input(state, typed, effects) do
-      if Enum.any?(effects, &local_result?/1),
+      local? =
+        String.starts_with?(String.trim_leading(typed), "/") and
+          Enum.any?(
+            effects,
+            &(local_result?(&1) or CommandOutput.local?(state.conversation.commands, &1))
+          )
+
+      if local?,
         do: state,
         else: echo_chat_input(state, typed, effects)
     end
@@ -287,11 +295,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp local_result?({:command_reply, _, _}), do: true
     defp local_result?({:account_usage, _, _}), do: true
     defp local_result?({:extension_command, _, _, _}), do: true
-    defp local_result?({:review, "report"}), do: true
     defp local_result?({:bug_report, _, _}), do: true
     defp local_result?({:bug_submit, _}), do: true
-    defp local_result?({:rewind, _, false}), do: true
-    defp local_result?({action, false}) when action in [:undo, :redo], do: true
 
     defp local_result?({action, _names})
          when action in [

@@ -915,6 +915,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :diff_result,
       :export_result,
       :copy_result,
+      :command_answer,
       :doctor_result,
       :extension_result,
       :team_result,

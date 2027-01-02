@@ -131,23 +131,31 @@ defmodule Lemieux.Conversation.Command.Undo do
   take.
   """
   @spec describe(report :: Checkpoint.report()) :: String.t()
-  def describe(%{turn: turn} = report) do
+  def describe(report) do
+    {items, hint} = sections(report)
+    Enum.join(items, " · ") <> hint
+  end
+
+  @doc "Separate outcomes before joining them, so a separator in a filename remains literal."
+  @spec sections(report :: Checkpoint.report()) :: {[String.t()], String.t()}
+  def sections(%{turn: turn} = report) do
     put_back? = report.restored != [] or report.deleted != []
     action = Map.get(report, :action, :undo)
 
-    [
-      headline(action, turn, put_back?, quiet(report)),
-      listed("restored", report.restored),
-      listed("deleted", report.deleted),
-      problems("may still differ from before the turn", Map.get(report, :uncertain, [])),
-      problems("left alone", report.conflicts),
-      problems("could not restore", report.unrestorable)
-      | not_undone(Map.get(report, :not_undone, []))
-    ]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(" · ")
-    |> Kernel.<>(hints(action, report, put_back?))
-    |> display()
+    items =
+      [
+        headline(action, turn, put_back?, quiet(report)),
+        listed("restored", report.restored),
+        listed("deleted", report.deleted),
+        problems("may still differ from before the turn", Map.get(report, :uncertain, [])),
+        problems("left alone", report.conflicts),
+        problems("could not restore", report.unrestorable)
+        | not_undone(Map.get(report, :not_undone, []))
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map(&display/1)
+
+    {items, hints(action, report, put_back?)}
   end
 
   # `:loud` when the report names a problem or something not undone; else

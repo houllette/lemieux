@@ -121,8 +121,10 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
 
     assert {:ok, _} = Planning.new(session, [%{"title" => "Old task", "status" => "pending"}])
     enter(app, "/plan show")
-    :ok = Sync.state(app, &({:lmx, "plan: idle"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "plan: idle"))
     assert Scripted.requests(provider) == []
+    assert [{:command, %{label: "/plan"}} | _] = state(app).lines
+    refute {:you, "/plan show"} in state(app).lines
     enter(app, "/plan")
     await_turn(app, session, 1)
     enter(app, "/plan approve")
@@ -137,7 +139,7 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     {app, session, provider} = launch(ctx, [Scripted.complete("What should I check first?")])
     assert {:ok, _} = Workflow.enter(session, "planning", %{"topic" => "Improve the search UI"})
     enter(app, "/plan show")
-    :ok = Sync.state(app, &({:lmx, "plan: planning"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "plan: planning"))
     assert screen(state(app)) =~ "Improve the search UI"
     assert screen(state(app)) =~ "/plan edit TOPIC"
     assert Scripted.requests(provider) == []
@@ -191,7 +193,7 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     refute Enum.any?(draft.tools, &(Tool.name(&1) == "write"))
 
     enter(app, "/plan")
-    :ok = Sync.state(app, &({:lmx, "plan: planning"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "plan: planning"))
     assert screen(state(app)) =~ "Plan revision 1"
     assert length(Scripted.requests(provider)) == 2
 
