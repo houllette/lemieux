@@ -30,7 +30,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         visible?: visible?,
         page: page,
         items: [],
-        button: button
+        button: button,
+        close: "#{Input.dismiss_label(state)} close"
       }
     end
 
@@ -51,14 +52,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end)
     end
 
-    @spec finish(view :: map(), items :: [View.item()], hint :: String.t(), submit? :: boolean()) ::
+    @spec finish(
+            view :: map(),
+            items :: [View.item()],
+            hints :: [String.t() | nil],
+            submit? :: boolean()
+          ) ::
             map()
     def finish(%{visible?: false} = view, _, _, _) do
       message = %Paragraph{text: "Enlarge · Esc close", style: view.look.warning}
       %{view | items: [{nil, message, view.inner}]}
     end
 
-    def finish(view, items, hint, submit?) do
+    def finish(view, items, hints, submit?) do
       footer = Takeover.rows(view.inner, view.inner.height - 1, 1)
       width = if submit?, do: Width.of(view.button), else: 0
 
@@ -67,10 +73,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
          %{footer | width: width}}
 
       rest = %{footer | x: footer.x + width, width: footer.width - width}
-      caption = if submit?, do: "  " <> hint, else: hint
+      padding = if submit?, do: "  ", else: ""
+      caption = padding <> Responsive.hints(hints, rest.width - Width.of(padding))
 
       label =
-        {nil, %Paragraph{text: Responsive.fit(caption, rest.width), style: view.look.hint}, rest}
+        {nil, %Paragraph{text: caption, style: view.look.hint}, rest}
 
       %{view | items: items ++ [button, label]}
     end

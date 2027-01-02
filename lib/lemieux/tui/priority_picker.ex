@@ -117,7 +117,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Picker.finish(
         view,
         choices,
-        "Esc close · next request · faster service may cost more",
+        [view.close, "Faster may cost more", "Next request"],
         true
       )
     end

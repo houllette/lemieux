@@ -47,31 +47,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp content(%{visible?: false} = view, _), do: Picker.finish(view, [], "", false)
+    defp content(%{visible?: false} = view, _), do: Picker.finish(view, [], [], false)
 
     defp content(view, %{modal: %{view: :preview} = modal} = state) do
       lines = patch(state, view)
       top = min(modal.offset, max(0, length(lines) - view.page))
       text = %Paragraph{text: Enum.slice(lines, top, view.page), wrap: false}
       items = [path(view, modal), {nil, text, view.body}]
-      hint = "#{top + 1}/#{length(lines)} · Esc close · ↑↓ scroll · PgUp/PgDn page · r refresh"
-      Picker.finish(view, items, hint, true)
+
+      hints = [
+        view.close,
+        "#{top + 1}/#{length(lines)}",
+        "↑↓ scroll",
+        "PgUp/PgDn page",
+        "r refresh"
+      ]
+
+      Picker.finish(view, items, hints, true)
     end
 
     defp content(view, %{modal: %{files: [], notice: notice}}) do
       text = %Paragraph{text: notice, style: view.look.text, wrap: true}
-      Picker.finish(view, [{nil, text, view.body}], "Esc close · r refresh", false)
+      Picker.finish(view, [{nil, text, view.body}], [view.close, "r refresh"], false)
     end
 
     defp content(view, %{modal: modal} = state) do
       items = [path(view, modal) | files(view, state)]
 
-      hint =
-        if modal.tree,
-          do: "Esc close · ↑↓ move · ←→ folders · PgUp/PgDn page · r refresh",
-          else: "Esc close · ↑↓ move · PgUp/PgDn page · r refresh"
-
-      Picker.finish(view, items, hint, true)
+      folders = if modal.tree, do: "←→ folders"
+      hints = [view.close, "↑↓ move", folders, "PgUp/PgDn page", "r refresh"]
+      Picker.finish(view, items, hints, true)
     end
 
     defp path(view, modal) do

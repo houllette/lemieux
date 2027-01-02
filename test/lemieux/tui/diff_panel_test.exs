@@ -49,6 +49,10 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert state.modal.tree.options.walk == false
     refute Enum.any?(state.lines, &match?({:you, "/diff"}, &1))
     assert screen(state) =~ "a.ex"
+    assert {:noreply, narrow} = TUI.handle_event(%Resize{width: 48, height: 16}, state)
+    footer = screen_at(narrow, %Frame{width: 48, height: 16})
+    assert footer =~ "[Enter Patch]  Esc close · ↑↓ move"
+    refute footer =~ "←→ folde…"
     state = press(state, "enter")
     assert state.modal.view == :preview
     pending = state.modal.pending

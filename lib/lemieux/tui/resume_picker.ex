@@ -135,12 +135,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       detail = detail(picker, selected, view)
       items = tabs(picker, view) ++ [search] ++ choices ++ [detail]
 
-      hint =
-        if selected,
-          do: "#{picker.index + 1}/#{count} · Esc close · Tab scope",
-          else: "Tab scope · Esc close"
-
-      Picker.finish(view, items, hint, not is_nil(selected))
+      count_hint = if selected, do: "#{picker.index + 1}/#{count}"
+      hints = [view.close, "#{Input.complete_label(state)} scope", count_hint]
+      Picker.finish(view, items, hints, not is_nil(selected))
     end
 
     defp choices(%{matches: []} = picker, view),
