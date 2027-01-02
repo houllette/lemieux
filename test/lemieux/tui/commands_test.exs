@@ -929,7 +929,8 @@ defmodule Lemieux.TUI.CommandsTest do
       assert {:noreply, done} =
                TUI.handle_info({:compaction_result, {:error, :nothing_to_do}}, tui())
 
-      assert Enum.any?(done.lines, fn {_who, line} -> line =~ "nothing worth summarising" end)
+      assert [{:command, %{label: "/compact", value: message, tone: :normal}}] = done.lines
+      assert message =~ "nothing worth summarising"
     end
   end
 

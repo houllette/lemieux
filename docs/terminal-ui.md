@@ -1181,10 +1181,11 @@ same reason `Lemieux.Extension.Profile` never resolves one: JSON selects data,
 and resolving a module name out of it would make a settings file a way to load
 code. `"processing"` is a list of words, so it is data and lives there.
 
-A turn that ends in a provider failure says so with `/retry to send the
-request again`, and `/retry` does exactly that: the request is rebuilt from
-the transcript as it stands, tool results included, with no new prompt. See
-[Troubleshooting](troubleshooting.md#a-provider-request-failed).
+After a provider failure, `/retry` rebuilds the request from the transcript,
+including completed tool results. It adds no new prompt. The screen shows
+whether the session accepted the retry before running later queued commands.
+An accepted retry holds those commands until the turn finishes successfully.
+See [Troubleshooting](troubleshooting.md#a-provider-request-failed).
 
 ### Rearranging the panes
 

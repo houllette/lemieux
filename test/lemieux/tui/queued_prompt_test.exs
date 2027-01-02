@@ -41,6 +41,112 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     assert second |> press("esc") |> press("backspace") |> typed() == "az"
   end
 
+  test "a refused retry keeps the next queued command behind its answer", ctx do
+    provider = Scripted.new([])
+    session = session(ctx, provider, [])
+    state = tui(session: session, id: Session.id(session)) |> sized() |> type("saved draft")
+    queued = put_in(state.history.queued, ["/retry", "/name after"])
+
+    assert {:noreply, waiting} = TUI.handle_info(:continue_queued, queued)
+    assert waiting.history.queued == ["/name after"]
+    assert waiting.history[:dispatch]
+    assert {:noreply, ^waiting} = TUI.handle_info(:continue_queued, waiting)
+    assert_receive {_, {:error, :nothing_to_retry}} = reply
+
+    assert {:noreply, done} = TUI.handle_info(reply, waiting)
+    assert done.history.queued == []
+    assert done.history[:dispatch] == nil
+    assert typed(done) == "saved draft"
+    refute done.conversation.busy?
+    refute {:you, "/retry"} in done.lines
+
+    assert [
+             {:command, %{label: "Name", value: "after"}},
+             {:space, ""},
+             {:command, %{label: "/retry", tone: :warning, value: reason}}
+           ] = done.lines
+
+    assert reason =~ "nothing failed"
+    assert Scripted.requests(provider) == []
+  end
+
+  test "a retry starts only the failed request and an immediate answer leaves the screen idle",
+       ctx do
+    provider =
+      Scripted.new([
+        Scripted.error({:missing_api_key, :anthropic, "UNUSED"}),
+        Scripted.complete("Recovered")
+      ])
+
+    {app, session} = screen_with_session(ctx, provider, [])
+    id = Session.id(session)
+    :ok = Session.subscribe(session, self())
+    input(app, "Check the release notes", "enter")
+    assert_receive {:lemieux, ^id, {:finished, :error}}
+    :ok = Sync.state(app, &(not &1.user_state.conversation.busy?))
+    input(app, "/retry", "enter")
+    assert_receive {:lemieux, ^id, {:finished, :stop}}
+
+    :ok =
+      Sync.state(
+        app,
+        &(screen(&1.user_state) =~ "Recovered" and not &1.user_state.conversation.busy?)
+      )
+
+    done = state(app)
+    assert done.history[:dispatch] == nil
+    assert done.turn.started_at == nil
+    refute {:you, "/retry"} in done.lines
+
+    assert Enum.any?(
+             done.lines,
+             &match?({:command, %{label: "/retry", value: "Retrying the failed request"}}, &1)
+           )
+
+    assert [first, retried] = Scripted.requests(provider)
+    assert latest_input(first) == latest_input(retried)
+    assert Enum.count(retried.entries, &(&1.type == :user)) == 1
+  end
+
+  test "a retry answer that belongs to another session cannot start its spinner" do
+    {pending, task} = held_retry()
+    send(task.pid, :release)
+    assert :ok = Task.await(task)
+    assert_receive {_, :ok} = reply
+
+    switched = %{pending | session: fake_session(snapshot("01OTHER"))}
+    assert {:noreply, ignored} = TUI.handle_info(reply, switched)
+    assert ignored.history[:dispatch] == nil
+    assert ignored.lines == switched.lines
+    refute ignored.conversation.busy?
+    assert ignored.turn.started_at == nil
+  end
+
+  test "cancelling retry admission leaves a draft intact and drops a late answer" do
+    {pending, task} = held_retry()
+    cancelled = pending |> type("new draft") |> TUI.PromptDispatch.cancel()
+    assert cancelled.history[:dispatch] == nil
+    assert typed(cancelled) == "new draft"
+    assert cancelled.lines == []
+    send(task.pid, :release)
+    assert :ok = Task.await(task)
+    refute_receive {_, :ok}, 40
+  end
+
+  test "unavailable and disallowed retries never reach the session" do
+    assert screen(command(tui(), "/retry")) =~ "No session is running"
+
+    policy = fn
+      :retry -> {:deny, "Retries are turned off"}
+      _ -> :allow
+    end
+
+    denied = tui(session: self(), command_policy: policy) |> command("/retry")
+    assert screen(denied) =~ "Retries are turned off"
+    refute denied.history[:dispatch]
+    refute_received {:"$gen_call", _, :retry}
+  end
+
   test "a late notification wins during preparation and the queued prompts reach the provider in order",
        ctx do
     owner = self()
@@ -373,6 +479,24 @@ defmodule Lemieux.TUI.QueuedPromptTest do
 
   defp inject(app, code, modifiers \\ []),
     do: ExRatatui.Runtime.inject_event(app, key(code, modifiers))
+
+  defp held_retry do
+    owner = self()
+
+    task =
+      Task.async(fn ->
+        receive do
+          {:"$gen_call", from, :retry} ->
+            hold(owner, :retry_received)
+            GenServer.reply(from, :ok)
+        end
+      end)
+
+    pid = task.pid
+    pending = tui(session: pid) |> command("/retry")
+    assert_receive {:retry_received, ^pid}
+    {pending, task}
+  end
 
   defp hold(owner, phase) do
     send(owner, {phase, self()})

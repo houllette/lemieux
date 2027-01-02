@@ -300,6 +300,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:resume, id}), do: Lifecycle.resume_session(state, id)
     defp perform(state, :quit), do: Lifecycle.stopping(state)
     defp perform(state, :unsteer), do: Submission.unsteer(state)
+    defp perform(state, :retry), do: PromptDispatch.retry(state)
     defp perform(state, :update), do: Updates.request(state)
 
     defp perform(%{history: %{dispatch: %{waiting: {:prepare, _task}}}} = state, :cancel) do
@@ -440,8 +441,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # pane that is showing what the model can no longer see.
     defp react(state, :turn_started), do: Turn.start_processing(state)
 
-    defp react(state, {:reflecting, mode}),
-      do: state |> Transcript.say(:lmx, reflecting(mode)) |> Turn.start_processing()
+    defp react(state, {:reflecting, mode}) do
+      {action, scope} = reflecting(mode)
+      state |> CommandResult.put("/reflect", action, hint: scope) |> Turn.start_processing()
+    end
 
     # The screen is cleared with the context: a pane still showing the
     # conversation the model can no longer see is the most misleading thing
@@ -537,8 +540,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def answer(state, message), do: Dispatch.answer(state, host(state), message)
 
     defp reflecting(:opportunities),
-      do: "Mining opportunities from the transcript; they become feedback, never assets."
+      do: {"Looking for opportunities", "Saves supported suggestions as feedback"}
 
-    defp reflecting(_assessment), do: "Reflecting on the transcript; recommendations only."
+    defp reflecting(_assessment), do: {"Assessing this session", "Recommendations only"}
   end
 end

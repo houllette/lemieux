@@ -1029,13 +1029,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            %{history: %{dispatch: %{waiting: {:workflow, %Task{ref: ref}}} = dispatch}} = state
          ) do
       Process.demonitor(ref, [:flush])
-      state = %{state | history: Map.delete(state.history, :dispatch)}
-
-      if state.session == dispatch.session and not state.resume.busy? do
-        workflow_result(state, result)
-      else
-        {:noreply, state}
-      end
+      dispatch_result(state, dispatch, result)
     end
 
     defp route_info(
@@ -1243,10 +1237,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:config_reload_notice, session, kind, texts}, %{session: session} = state),
       do: {:noreply, Notices.replace(state, :config_reload, kind, texts)}
 
-    defp route_info(message, %{history: %{dispatch: %{}}} = state),
-      do: {:noreply, PromptDispatch.receive_reply(state, message)}
+    defp route_info(message, %{history: %{dispatch: %{} = dispatch}} = state) do
+      case PromptDispatch.receive_reply(state, message) do
+        {:retry_result, _} = result -> dispatch_result(state, dispatch, result)
+        next -> {:noreply, next}
+      end
+    end
 
     defp route_info(_message, state), do: {:noreply, state}
+
+    defp dispatch_result(state, dispatch, result) do
+      state = %{state | history: Map.delete(state.history, :dispatch)}
+
+      if state.session == dispatch.session and not state.resume.busy? do
+        workflow_result(state, result)
+      else
+        {:noreply, state}
+      end
+    end
 
     defp workflow_result(state, {:team_review, session, result}),
       do: TeamReview.answer(state, session, result)

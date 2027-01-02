@@ -4,8 +4,10 @@ defmodule Lemieux.Conversation.Command.Retry do
 
   Answers at once — the request is sent, not awaited — but a session
   mid-stop can still hold the call for as long as its stop hook, so it goes
-  through the host's `:run`. `Lemieux.Conversation.Dispatch.answer/3` turns
-  an accepted retry into a turn starting.
+  through the host's `:run`. The terminal requests the same decision
+  asynchronously from the session so the reply stays ordered with turn
+  events. `Lemieux.Conversation.Dispatch.answer/3` starts the turn display
+  only after acceptance.
   """
 
   @behaviour Lemieux.Conversation.Command

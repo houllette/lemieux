@@ -24,7 +24,8 @@ API.
   personal appends. Use `/memory --project TEXT` for repository instructions.
 - Review files before `/undo`, `/redo` and `/rewind`. Confirm batch tool
   decisions against the displayed calls. Keep queued prompts and the
-  current draft intact while navigating panels.
+  current draft intact while navigating panels. Later queued commands
+  wait for the session to answer `/retry`.
 - Review [feedback](docs/cli.md#capture-feedback-without-leaving-the-session)
   in an editable wizard. Typed MCP commands now perform the requested
   action. Adding a server without personal settings defaults to this

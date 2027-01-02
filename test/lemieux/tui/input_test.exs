@@ -663,7 +663,12 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, sent} = TUI.handle_event(key("enter"), state)
 
       assert sent.conversation.reflecting == :opportunities
-      assert Enum.any?(sent.lines, &match?({:lmx, "Mining opportunities" <> _rest}, &1))
+      refute {:you, "/reflect opportunities"} in sent.lines
+
+      assert [{:command, %{label: "/reflect", value: "Looking for opportunities", hint: hint}}] =
+               sent.lines
+
+      assert hint =~ "feedback"
       assert_receive {:reflection_result, :ok}
       id = Lemieux.Session.id(session)
       assert_receive {:lemieux, ^id, {:finished, :stop}}

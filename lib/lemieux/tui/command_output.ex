@@ -26,10 +26,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Command.Priority,
       Command.Provider,
       Command.Redo,
+      Command.Reflect,
       Command.Refresh,
+      Command.Retry,
       Command.Review,
       Command.Rewind,
       Command.Undo,
+      Command.Unsteer,
       Command.Verify
     ]
 
@@ -107,6 +110,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp label({:memory_saved, _, _}), do: "/memory"
     defp label({:refresh_result, _}), do: "/refresh"
+    defp label({:retry_result, _}), do: "/retry"
+    defp label({:compaction_result, _}), do: "/compact"
+    defp label({:reflection_result, _}), do: "/reflect"
+    defp label({:opportunities_result, _}), do: "/reflect"
     defp label({:feedback_result, _}), do: "/feedback"
     defp label({:bug_report_result, _}), do: "/feedback"
     defp label({:bug_submit_result, _}), do: "/feedback"
@@ -119,6 +126,37 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp label({:reasoning_effort_changed, _, _}), do: "Effort"
     defp label({:priority_changed, _, _}), do: "Priority"
     defp label(_), do: nil
+
+    defp render(state, {:retry_result, :ok}, label, _),
+      do: CommandResult.put(state, label, "Retrying the failed request")
+
+    defp render(state, {:compaction_result, {:error, :nothing_to_do}}, label, [{:say, text}]),
+      do: CommandResult.put(state, label, text)
+
+    defp render(state, {:feedback_result, {:ok, id}}, label, _) do
+      CommandResult.put(state, label, "Note captured",
+        fields: [{"ID", id}],
+        hint: "Saved outside this conversation"
+      )
+    end
+
+    defp render(state, {:bug_submit_result, {:ok, url}}, label, _),
+      do: CommandResult.put(state, label, "Bug report submitted", fields: [{"Issue", url}])
+
+    defp render(state, {:opportunities_result, {:ok, []}}, label, _) do
+      CommandResult.put(state, label, "No feedback recorded",
+        hint: "No suggestions met the evidence requirements"
+      )
+    end
+
+    defp render(state, {:opportunities_result, {:ok, ids}}, label, _) do
+      count = length(ids)
+      noun = if count == 1, do: "opportunity", else: "opportunities"
+
+      CommandResult.put(state, label, "#{count} #{noun} recorded",
+        fields: [{"Feedback", Enum.join(ids, "\n")}]
+      )
+    end
 
     defp render(state, {:memory_saved, path, _}, label, _),
       do: CommandResult.put(state, label, path, hint: "Saved · later sessions read it at startup")

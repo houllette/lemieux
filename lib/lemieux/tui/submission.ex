@@ -15,6 +15,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.CommandOutput
     alias Lemieux.TUI.CommandPreview
+    alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -388,11 +389,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def unsteer(state) do
       case state.tools.pending_steer do
         nil ->
-          Transcript.say(state, :lmx, Unsteer.nothing_waiting())
+          CommandResult.put(state, "/unsteer", Unsteer.nothing_waiting())
 
         steer ->
           {state, said} = take_back(state, steer)
-          Transcript.say(state, :lmx, said)
+          CommandResult.put(state, "/unsteer", said)
       end
     end
 

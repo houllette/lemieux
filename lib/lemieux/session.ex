@@ -455,11 +455,13 @@ defmodule Lemieux.Session do
     GenServer.call(session, prompt_call(text, opts), :infinity)
   end
 
-  # The caller can keep handling events during prompt hooks and reference
-  # expansion. The session replies before emitting the turn's first entry.
+  # Keep the reply in the subscriber's mailbox. A worker forwarding the
+  # acknowledgement of a prompt or retry can be overtaken by :finished.
   @doc false
-  @spec prompt_request(session :: pid(), text :: String.t(), opts :: keyword()) ::
+  @spec prompt_request(session :: pid(), input :: String.t() | :retry, opts :: keyword()) ::
           :gen_server.request_id()
+  def prompt_request(session, :retry, []), do: :gen_server.send_request(session, :retry)
+
   def prompt_request(session, text, opts) when is_binary(text) and is_list(opts),
     do: :gen_server.send_request(session, prompt_call(text, opts))
 

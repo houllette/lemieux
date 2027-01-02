@@ -140,6 +140,54 @@ defmodule Lemieux.TUI.CommandResultTest do
     assert hint =~ "undoes turn 1"
   end
 
+  test "taking back a steer leaves only the result in the transcript" do
+    result = command(tui(), "/unsteer")
+    assert [{:command, %{label: "/unsteer", value: "no steer is waiting"}}] = result.lines
+    assert "/unsteer" in result.history.entries
+  end
+
+  test "feedback receipts separate the ID from visibility and do not repeat the note" do
+    id = "fb_01EXAMPLE"
+    saved = Effects.answer(tui(), {:feedback_result, {:ok, id}})
+
+    assert [
+             {:command,
+              %{label: "/feedback", value: "Note captured", fields: [{"ID", ^id}], hint: hint}}
+           ] =
+             saved.lines
+
+    assert hint =~ "outside this conversation"
+    assert saved.conversation.pending_context == []
+    assert saved.lines |> RichText.lines(46) |> Enum.map(&text/1) |> Enum.at(1) =~ id
+
+    submitted = Effects.answer(tui(), {:bug_submit_result, {:ok, "https://example.test/42"}})
+
+    assert [
+             {:command,
+              %{value: "Bug report submitted", fields: [{"Issue", "https://example.test/42"}]}}
+           ] =
+             submitted.lines
+  end
+
+  test "opportunity results distinguish an empty assessment, saved IDs and failure" do
+    empty = Effects.answer(tui(), {:opportunities_result, {:ok, []}})
+
+    assert [{:command, %{label: "/reflect", value: "No feedback recorded", tone: :normal}}] =
+             empty.lines
+
+    stored = Effects.answer(tui(), {:opportunities_result, {:ok, ["fb_one", "fb_two"]}})
+
+    assert [
+             {:command,
+              %{value: "2 opportunities recorded", fields: [{"Feedback", "fb_one\nfb_two"}]}}
+           ] =
+             stored.lines
+
+    failed = Effects.answer(tui(), {:opportunities_result, {:error, :eacces}})
+    assert [{:command, %{label: "/reflect", tone: :warning, value: reason}}] = failed.lines
+    assert reason =~ "could not record"
+  end
+
   test "an asynchronous command notice is bound to its original session" do
     session = fake_session(snapshot("01SESSION"))
     state = tui(session: session)

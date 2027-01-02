@@ -1707,8 +1707,9 @@ the written assessment). A cancellation alone is not scored as a failure. See
 
 `/reflect opportunities` asks for records instead of prose: each opportunity
 the model names is written to the feedback ledger, as `lmx feedback --mine`
-would, without a second paid review. A model that answers in prose records
-nothing, which is not an error.
+would, without a second paid review. The result lists the saved feedback
+IDs. If the response was prose or contained no qualifying suggestions,
+the screen confirms that no feedback was recorded.
 
 ### Capture feedback without leaving the session
 
@@ -1721,8 +1722,9 @@ line to a note.
 
 In **Review**, move to a field to edit it, or page through the note and
 choose **Save**. **Esc** or `/cancel` discards it. Only saving writes to
-the local `lmx feedback` ledger. The answers stay outside the transcript.
-Wait for an idle turn to start feedback.
+the local `lmx feedback` ledger. The screen shows the saved ID. Your note
+and answers stay outside the conversation. Wait for an idle turn to start
+feedback.
 
 #### Sanitized bug reports
 
