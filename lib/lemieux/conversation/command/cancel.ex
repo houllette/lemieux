@@ -16,7 +16,17 @@ defmodule Lemieux.Conversation.Command.Cancel do
   alias Lemieux.Session
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "cancel", description: "stop the current turn", action: :cancel}
+  def spec,
+    do: %{
+      guide: %{
+        group: "Activity",
+        intent: :act,
+        note: "Stop the active turn or leave the current feedback dialogue."
+      },
+      name: "cancel",
+      description: "stop the current turn",
+      action: :cancel
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, %Conversation{busy?: true} = conversation),

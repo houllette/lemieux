@@ -52,7 +52,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                :tools,
                :browser,
                :plan,
-               :approval_review
+               :approval_review,
+               :inspector
              ],
         do: module(kind).mouse(event, state)
 
@@ -101,6 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Notices.resume(%{state | modal: nil})
     end
 
+    defp module(:inspector), do: Lemieux.TUI.Inspector
     defp module(:approval_review), do: Lemieux.TUI.ApprovalReview
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager

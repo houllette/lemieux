@@ -16,7 +16,17 @@ defmodule Lemieux.Conversation.Command.Doctor do
   alias Lemieux.Conversation.Doctor
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "doctor", description: "check this session's setup", action: :doctor}
+  def spec,
+    do: %{
+      guide: %{
+        group: "Diagnostics",
+        intent: :inspect,
+        note: "Inspect setup and readiness. Start with warnings and available remedies."
+      },
+      name: "doctor",
+      description: "check this session's setup",
+      action: :doctor
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, _conversation), do: [:doctor]

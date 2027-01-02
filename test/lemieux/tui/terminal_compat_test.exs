@@ -151,12 +151,8 @@ defmodule Lemieux.TUI.TerminalCompatTest do
     end
 
     test "/help lists it" do
-      helped = command(tui(), "/help")
-
-      assert Enum.any?(helped.lines, fn
-               {:lmx, text} when is_binary(text) -> text =~ "/unsteer"
-               _row -> false
-             end)
+      helped = command(tui(), "/help unsteer")
+      assert screen(helped) =~ "/unsteer"
     end
   end
 

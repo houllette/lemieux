@@ -34,6 +34,35 @@ defmodule Lemieux.TUI.CommandsTest do
       block.border_style.fg
     end
 
+    test "highlighting previews the whole frame without writing state or history" do
+      state = tui(theme: "dark") |> type("/theme ") |> press("down")
+      assert rails(state) == Theme.light().accent
+      assert screen_at(state, @frame) =~ "Preview"
+      assert state.appearance.theme.name == "dark"
+      assert state.history.entries == []
+      filled = press(state, "tab")
+      assert typed(filled) == "/theme light"
+      assert rails(filled) == Theme.dark().accent
+
+      state = tui() |> type("/colour mag")
+      assert rails(state) == :magenta
+      assert rails(press(state, "esc")) == Theme.dark().accent
+    end
+
+    test "typed spaces and palette selection start at the current value" do
+      for line <- ["/theme", "/theme "] do
+        state = tui(theme: "light") |> type(line)
+        state = if line == "/theme", do: press(state, "enter"), else: state
+        assert state.command_index == 1
+        assert rails(state) == Theme.light().accent
+      end
+
+      state = tui() |> command("/color green") |> type("/color ")
+      picker = suggestions(state)
+      assert Enum.at(picker.items, picker.selected) == "green"
+      assert rails(state) == :green
+    end
+
     test "a bare /name says what the session is called and how to change it" do
       state = command(tui(), "/name") |> press("enter")
       said(state, "name: #{Shorthand.of("01SESSION")}")
@@ -225,7 +254,10 @@ defmodule Lemieux.TUI.CommandsTest do
       session = fake_session(snapshot("01SESSION"), fast_modes: ["fast", "ultrafast"])
       state = tui(session: session, fast_modes: ["fast", "ultrafast"])
       state = put_in(state.conversation.busy?, true)
-      enabled = state |> type("/fas") |> press("enter")
+      filled = state |> type("/fas") |> press("enter")
+      refute_received {:set_fast_mode, _}
+      assert typed(filled) == "/fast"
+      enabled = press(filled, "enter")
       assert_receive {:set_fast_mode, "toggle"}
       assert enabled.conversation.fast_mode == "fast"
       assert enabled.conversation.busy?
@@ -234,7 +266,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "unsupported models hide the command and deny explicit invocation" do
       state = tui(session: fake_session(snapshot("01SESSION")))
-      refute Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
+      refute Enum.any?(command(state, "/help").modal.rows, &(&1.label == "/fast"))
       assert suggestions(type(tui(), "/fast")) == nil
       assert screen(command(state, "/fast on")) =~ "not supported"
       refute_receive {:set_fast_mode, _}, 20
@@ -243,7 +275,7 @@ defmodule Lemieux.TUI.CommandsTest do
     test "supported modes complete and toggle through the Session API" do
       session = fake_session(snapshot("01SESSION"), fast_modes: ["fast", "ultrafast"])
       state = tui(session: session, fast_modes: ["fast", "ultrafast"])
-      assert Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
+      assert Enum.any?(command(state, "/help").modal.rows, &(&1.label == "/fast"))
 
       completing = tui(fast_modes: ["fast", "ultrafast"]) |> type("/fast ")
       assert suggestions(completing).items == ["on", "off", "fast", "ultrafast"]
@@ -941,7 +973,8 @@ defmodule Lemieux.TUI.CommandsTest do
   describe "a host's own slash command" do
     test "is completed with the built-ins, and its argument through its own completions" do
       offered = tui(commands: [Wave]) |> type("/wa") |> suggestions()
-      assert offered.items == ["/wave — wave at the room"]
+      assert ["/wave " <> group] = offered.items
+      assert String.trim(group) == "Host"
 
       names = tui(commands: [Wave]) |> type("/wave a") |> suggestions()
       assert names.items == ["alice"]
@@ -950,14 +983,9 @@ defmodule Lemieux.TUI.CommandsTest do
     test "is listed by /help, parsed, and performed through the dispatcher" do
       session = fake_session(snapshot("01SESSION"))
 
-      # The host's command leads the list, which a 24-row screen has scrolled
-      # past by the time the footer of the help is drawn; the rows say it.
-      helped = command(tui(session: session, commands: [Wave]), "/help")
-
-      assert Enum.any?(helped.lines, fn
-               {:lmx, text} -> text =~ ~r"/wave +wave at the room"
-               _row -> false
-             end)
+      helped = command(tui(session: session, commands: [Wave]), "/help wave")
+      assert screen(helped) =~ "/wave"
+      assert screen(helped) =~ "wave at the room"
 
       waved = command(tui(session: session, commands: [Wave]), "/wave alice")
       assert screen(waved) =~ "waved at alice"
@@ -1008,7 +1036,8 @@ defmodule Lemieux.TUI.CommandsTest do
 
       offered = tui(commands: [Wave], skills: [skill]) |> type("/wa") |> suggestions()
 
-      assert offered.items == ["/wave — wave at the room"]
+      assert ["/wave " <> group] = offered.items
+      assert String.trim(group) == "Host"
     end
   end
 end

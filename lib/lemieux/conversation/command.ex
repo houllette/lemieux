@@ -20,7 +20,7 @@ defmodule Lemieux.Conversation.Command do
 
     * `c:spec/0` — the data `/help` and the completion menu read. `name`,
       `description` and `action` are required; `aliases`,
-      `accepts_arguments?`, `hidden?`, `actions` and `subcommands` default as
+      `accepts_arguments?`, `hidden?`, `guide`, `actions` and `subcommands` default as
       `spec!/1` documents. `action` is the effect a host's `command_policy`
       is shown when it decides whether to list the command at all —
       `:compact`, or `{:attach, nil}` for a command whose real effects carry
@@ -100,6 +100,8 @@ defmodule Lemieux.Conversation.Command do
     * `:hidden?` — parsed but never listed or completed. `/habs` is one.
   """
   @type spec :: %{
+          module: module(),
+          guide: guide() | nil,
           name: String.t(),
           aliases: [String.t()],
           description: String.t(),
@@ -108,6 +110,20 @@ defmodule Lemieux.Conversation.Command do
           actions: [action()],
           subcommands: [{String.t(), action()}],
           hidden?: boolean()
+        }
+
+  @typedoc """
+  Optional guidance for discovery. Syntax and example are arguments without
+  the command name, so they also work with aliases. Intent distinguishes a
+  read, a choice, required input, an operation with review, and an immediate
+  action. It never grants permission or changes how the host parses input.
+  """
+  @type guide :: %{
+          required(:group) => String.t(),
+          required(:intent) => :inspect | :choose | :input | :review | :act,
+          required(:note) => String.t(),
+          optional(:syntax) => String.t(),
+          optional(:example) => String.t()
         }
 
   @typedoc "What `c:parse/2` answers. A bare list leaves the conversation as it was."
@@ -122,6 +138,7 @@ defmodule Lemieux.Conversation.Command do
               required(:description) => String.t(),
               required(:action) => action(),
               optional(:aliases) => [String.t()],
+              optional(:guide) => guide(),
               optional(:accepts_arguments?) => boolean(),
               optional(:actions) => [action()],
               optional(:subcommands) => [{String.t(), action()}],
@@ -215,6 +232,8 @@ defmodule Lemieux.Conversation.Command do
     action = Map.fetch!(spec, :action)
 
     %{
+      module: module,
+      guide: Map.get(spec, :guide),
       name: Map.fetch!(spec, :name),
       aliases: Map.get(spec, :aliases, []),
       description: Map.fetch!(spec, :description),

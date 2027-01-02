@@ -20,6 +20,14 @@ defmodule Lemieux.Conversation.Command.Verify do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Changes",
+        intent: :inspect,
+        note:
+          "Inspect the configured check and its last result. Automatic checks run after edits.",
+        syntax: "[on | off]",
+        example: "on"
+      },
       name: "verify",
       description: "check the project after the agent edits files (on/off)",
       accepts_arguments?: true,

@@ -27,6 +27,13 @@ defmodule Lemieux.Conversation.Command.Export do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Session",
+        intent: :review,
+        note: "Save the conversation as Markdown. Check the destination before writing.",
+        syntax: "[PATH]",
+        example: "notes/session.md"
+      },
       name: "export",
       description: "write this conversation to a Markdown file",
       accepts_arguments?: true,

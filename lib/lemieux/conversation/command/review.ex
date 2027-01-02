@@ -18,6 +18,14 @@ defmodule Lemieux.Conversation.Command.Review do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        group: "Changes",
+        intent: :review,
+        note:
+          "Review tracked Git changes with the model in read-only mode. Untracked contents are excluded. The diff limit is 48,000 bytes.",
+        syntax: "[working | staged | commit REF | range BASE..HEAD | report | end]",
+        example: "staged"
+      },
       name: "review",
       description: "review working, staged, commit or range changes read-only",
       accepts_arguments?: true,

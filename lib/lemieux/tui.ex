@@ -149,6 +149,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Events
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Hover
+    alias Lemieux.TUI.Inspector
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
@@ -663,7 +664,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               },
               command_index: 0,
               model_tab: "Automatic",
-              command_tab: "Commands",
+              command_tab: "Quick",
               command_menu?: true,
               # Input history, where you are in it, and the staged queue. One
               # field: `draft` exists only while `index` does, and the queue is
@@ -738,8 +739,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # Between frames, use `Lemieux.TUI.Screen.panes/1` for the current layout.
     @impl ExRatatui.App
-    def render(state, frame),
-      do: Screen.render(state, frame, fn panes -> Composer.autocomplete(state, panes) end)
+    def render(state, frame) do
+      visible = Composer.preview(state)
+      Screen.render(visible, frame, fn panes -> Composer.autocomplete(visible, panes) end)
+    end
 
     @doc """
     The accent colours `/color` offers, as `/color` spells them.
@@ -1030,6 +1033,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
+
+    defp route_info({:inspector_copied, token, result}, state),
+      do: {:noreply, Inspector.copied(state, token, result)}
 
     defp route_info({:browser_panel_result, session, token, result}, state),
       do: {:noreply, BrowserPanel.answer(state, session, token, result)}

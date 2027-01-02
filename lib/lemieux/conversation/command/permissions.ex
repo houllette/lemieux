@@ -27,6 +27,14 @@ defmodule Lemieux.Conversation.Command.Permissions do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Tools",
+        intent: :inspect,
+        note:
+          "Check approval mode and remembered rules. The operating system sandbox is separate.",
+        syntax: "[MODE | allow RULE | forget RULE]",
+        example: "ask"
+      },
       name: "permissions",
       description: "show or change what the agent may do without asking",
       accepts_arguments?: true,

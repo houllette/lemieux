@@ -5,8 +5,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.CLI.Feedback
     alias Lemieux.Context
     alias Lemieux.Conversation
-    alias Lemieux.Conversation.Columns
-    alias Lemieux.Conversation.Command.Help, as: HelpCommand
     alias Lemieux.Conversation.Dispatch
     alias Lemieux.ModelSpec
     alias Lemieux.Session
@@ -16,10 +14,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
-    alias Lemieux.TUI.Composer
+    alias Lemieux.TUI.CommandHelp
     alias Lemieux.TUI.DiffPanel
     alias Lemieux.TUI.Flash
-    alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.PriorityPicker
@@ -79,6 +76,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp run_effect(state, {:load_skill, _skill, _arguments} = effect, _typed),
       do: apply_command_decision(state, effect, :allow)
 
+    defp run_effect(state, {:help, _} = effect, _) do
+      apply_command_decision(
+        state,
+        effect,
+        Conversation.command_decision(Choices.command_policy(state), :help)
+      )
+    end
+
     defp run_effect(state, effect, typed) do
       decision =
         if Conversation.command_action?(state.conversation, effect),
@@ -125,29 +130,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:load_skill, skill, arguments}),
       do: SkillLoading.start(state, skill, arguments)
 
-    defp perform(state, :help) do
-      help = Conversation.help(state.conversation, Choices.command_policy(state))
-      commands = Conversation.commands(state.conversation, Choices.command_policy(state))
-
-      skills =
-        state
-        |> Composer.command_definitions()
-        |> Enum.reject(fn command -> Enum.any?(commands, &(&1.name == command.name)) end)
-
-      skill_help =
-        case skills do
-          [] -> ""
-          skills -> "\n\nSkills\n" <> (skills |> Enum.map(&skill_help/1) |> columns())
-        end
-
-      keys = key_help(state.status.keys)
-
-      Transcript.say(
-        state,
-        :lmx,
-        Enum.join([help <> skill_help, keys, HelpCommand.links()], "\n\n")
-      )
-    end
+    defp perform(state, :help), do: CommandHelp.open(state, "")
+    defp perform(state, {:help, topic}), do: CommandHelp.open(state, topic)
 
     defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
     defp perform(state, :diff), do: DiffPanel.open(state)
@@ -521,61 +505,5 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: "Mining opportunities from the transcript; they become feedback, never assets."
 
     defp reflecting(_assessment), do: "Reflecting on the transcript; recommendations only."
-
-    defp skill_help(skill), do: {"/" <> skill.name, skill.description}
-
-    defp columns(rows), do: rows |> Columns.format() |> Enum.join("\n")
-
-    # The screen's own keys, from the table `Lemieux.TUI.Keys` reads — the
-    # configured one, so a remapped key is listed where it now is — followed
-    # by what the editor and the prompt do that no table maps.
-    @editing [
-      {"shift-enter", "new line (where the terminal can tell it from enter)"},
-      {"@path", "attach a file to the message (tab completes)"},
-      {"!command", "run a shell command and share its output"}
-    ]
-
-    defp key_help(module) when is_atom(module) and not is_nil(module),
-      do: "Keys\nthis screen's keys are mapped by #{inspect(module)}"
-
-    defp key_help(keys) do
-      table = Keys.to_map(keys || Keys.default())
-
-      bound =
-        table
-        |> Enum.group_by(fn {_key, action} -> action end, fn {key, _action} -> key end)
-        |> Enum.sort_by(fn {action, _keys} -> action_rank(action) end)
-        |> Enum.map(fn {action, keys} ->
-          labels = keys |> Enum.map(&HelpCommand.key_label/1) |> Enum.uniq() |> Enum.sort()
-          {Enum.join(labels, ", "), action_words(action)}
-        end)
-
-      "Keys\n" <> columns(bound ++ @editing)
-    end
-
-    defp action_rank(action) do
-      Enum.find_index(Keys.names(), &(&1 == action)) || length(Keys.names())
-    end
-
-    @action_words %{
-      "interrupt" => "cancel the turn · twice to quit",
-      "submit" => "send",
-      "previous" => "previous menu item or history entry",
-      "next" => "next menu item or history entry",
-      "scroll_up" => "scroll the transcript up",
-      "scroll_down" => "scroll the transcript down",
-      "page_up" => "scroll the transcript a page up",
-      "page_down" => "scroll the transcript a page down",
-      "cycle_mode" => "cycle permission modes (on with --permission-mode ask)",
-      "complete" => "complete · queue a message while the agent works",
-      "select_queued" => "pick a queued message",
-      "revise_queued" => "edit the picked queued message",
-      "unstage_queued" => "drop the picked queued message",
-      "dismiss" => "clear the input, menus and notices",
-      "tasks" => "open background tasks and live logs"
-    }
-
-    defp action_words(action),
-      do: Map.get_lazy(@action_words, action, fn -> String.replace(action, "_", " ") end)
   end
 end

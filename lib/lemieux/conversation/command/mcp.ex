@@ -24,6 +24,13 @@ defmodule Lemieux.Conversation.Command.MCP do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Tools",
+        intent: :inspect,
+        note: "Manage server connections. Adding from a file changes only this session.",
+        syntax: "[list | add PATH | remove NAME | reconnect [NAME]]",
+        example: "list"
+      },
       name: "mcp",
       description: "list and manage MCP servers",
       accepts_arguments?: true,

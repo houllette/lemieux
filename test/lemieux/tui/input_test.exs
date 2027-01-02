@@ -826,14 +826,10 @@ defmodule Lemieux.TUI.InputTest do
 
       state = tui(session: session, skills: [skill]) |> type("/help")
       assert {:noreply, completed} = TUI.handle_event(key("enter"), state)
-      assert {:noreply, sent} = TUI.handle_event(key("enter"), completed)
-
-      # The trailer rather than a command line: the built-in help is longer
-      # than the pane, so which commands are still on screen depends on how
-      # many there are, and this assertion is about which help ran. The key
-      # bindings close it, so they are what the bottom of the pane shows.
-      assert screen(sent) =~ "@path attach a file"
-      refute screen(sent) =~ "COLLIDING SKILL"
+      assert completed.modal.title == "Help"
+      assert screen(completed) =~ "/model"
+      refute Enum.any?(completed.modal.sections, fn {tab, _} -> tab == "Skills" end)
+      refute screen(completed) =~ "COLLIDING SKILL"
     end
 
     test "leaves one blank row between the previous answer and the next prompt", %{

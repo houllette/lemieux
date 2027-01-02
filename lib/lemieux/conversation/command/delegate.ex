@@ -22,6 +22,13 @@ defmodule Lemieux.Conversation.Command.Delegate do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Planning",
+        intent: :inspect,
+        note: "Check whether the agent can delegate work to a scout during this session.",
+        syntax: "[on | off]",
+        example: "off"
+      },
       name: "subagents",
       aliases: ["delegate"],
       description: "let the agent send work to subagents (on/off)",

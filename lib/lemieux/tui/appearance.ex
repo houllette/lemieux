@@ -35,6 +35,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec accents() :: [String.t()]
     def accents, do: @accent_names
 
+    @doc "Apply the highlighted choice to this frame only, with no transcript or title change."
+    @spec preview(state :: TUI.t(), choice :: map() | nil) :: TUI.t()
+    def preview(state, %{preview: :theme, label: name}) do
+      case Theme.named(name, Screen.themes(state)) do
+        {:ok, theme} -> put_in(state.appearance.theme, theme)
+        :error -> state
+      end
+    end
+
+    def preview(state, %{preview: :accent, label: "default"}),
+      do: put_in(state.appearance.colour, nil)
+
+    def preview(state, %{preview: :accent, label: name}) do
+      case parse_accent(name) do
+        {:ok, colour} -> put_in(state.appearance.colour, colour)
+        :error -> state
+      end
+    end
+
+    def preview(state, _choice), do: state
+
     @doc false
     @spec name_status(TUI.t()) :: TUI.t()
     def name_status(state) do

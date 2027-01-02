@@ -11,6 +11,13 @@ defmodule Lemieux.Conversation.Command.Priority do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Model",
+        intent: :inspect,
+        note: "Compare service tiers for the next request. Faster service may cost more.",
+        syntax: "[TIER]",
+        example: "standard"
+      },
       name: "priority",
       description: "choose the service tier for the next request",
       accepts_arguments?: true,

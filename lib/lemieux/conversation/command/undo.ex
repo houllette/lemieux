@@ -47,6 +47,12 @@ defmodule Lemieux.Conversation.Command.Undo do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Changes",
+        intent: :review,
+        note: "Preview the last turn’s checkpoint. Force may overwrite later edits.",
+        syntax: "[--force]"
+      },
       name: "undo",
       description: "put back the files the agent changed last turn",
       accepts_arguments?: true,

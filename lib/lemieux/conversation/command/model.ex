@@ -41,6 +41,13 @@ defmodule Lemieux.Conversation.Command.Model do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Model",
+        intent: :choose,
+        note:
+          "Choose a model on this provider. A different route may have different access or pricing.",
+        syntax: "[MODEL]"
+      },
       name: "model",
       description: "switch model in this provider",
       accepts_arguments?: true,

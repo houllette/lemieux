@@ -17,6 +17,13 @@ defmodule Lemieux.Conversation.Command.Fast do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Model",
+        intent: :act,
+        note: "Toggle faster service. Use the priority picker to compare tiers.",
+        syntax: "[on | off | MODE]",
+        example: "off"
+      },
       name: "fast",
       description: "compatibility shortcut for faster service (see /priority)",
       accepts_arguments?: true,

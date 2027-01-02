@@ -6,12 +6,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Sends what was typed into a `Lemieux.TUI` to its conversation and session."
 
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.Conversation.Command.Unsteer
     alias Lemieux.Extensions.Workspace.Skill
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Effects
@@ -95,7 +97,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp send_input(typed, state, parsed) do
       {conversation, effects} = parsed || conversation_input(state, typed)
-      effects = command_effects(typed, effects)
+      effects = command_effects(state.conversation, typed, effects)
       notes = state.conversation.pending_context -- conversation.pending_context
 
       cond do
@@ -156,7 +158,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           command_menu?: true,
           command_index: 0,
           model_tab: "Automatic",
-          command_tab: "Commands",
+          command_tab: "Quick",
           history: state.history |> History.record(typed) |> History.browsing(nil)
       }
     end
@@ -200,12 +202,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp invoked_skill(_state, _typed), do: :error
 
     defp find_invoked_skill(state, name, arguments) do
-      reserved =
-        state.conversation
-        |> Conversation.commands(Choices.command_policy(state))
-        |> Enum.flat_map(&[&1.name | &1.aliases])
-
-      if name in reserved do
+      if MapSet.member?(CompletionSources.reserved_names(state.conversation), name) do
         :error
       else
         case Enum.find(state.skills, &(Skill.qualified_name(&1) == name)) do
@@ -243,11 +240,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp panel_effect?(action)
-         when action in [:tools_status, :mcp_status, :mcp_prompts, :browser_settings],
+         when action in [
+                :help,
+                :priority_status,
+                :resume_status,
+                :tools_status,
+                :mcp_status,
+                :mcp_prompts,
+                :browser_settings
+              ],
          do: true
 
     defp panel_effect?({action, _names})
-         when action in [:enable_tools, :disable_tools, :mcp_add, :mcp_remove, :mcp_reconnect],
+         when action in [
+                :help,
+                :resume_list,
+                :enable_tools,
+                :disable_tools,
+                :mcp_add,
+                :mcp_remove,
+                :mcp_reconnect
+              ],
          do: true
 
     defp panel_effect?(_effect), do: false
@@ -256,11 +269,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # two commands normally become already-rendered `:say` effects; the
     # TUI keeps their parsed action until dispatch so its host policy can both
     # filter their contents and deny a command typed by hand.
-    defp command_effects(typed, effects) do
-      case String.trim(typed) do
-        "/help" -> replace_said(effects, :help)
-        "/context" -> replace_said(effects, :context_status)
-        _other -> effects
+    defp command_effects(%{feedback: %Lemieux.Feedback.Dialogue{}}, _, effects), do: effects
+
+    defp command_effects(%{commands: commands}, typed, effects) do
+      case String.split(String.trim(typed), ~r/\s+/, parts: 2) do
+        ["/help" | args] ->
+          if Command.find(commands, "help") == Command.Help,
+            do: replace_said(effects, {:help, List.first(args, "")}),
+            else: effects
+
+        ["/context"] ->
+          if Command.find(commands, "context") == Command.Context,
+            do: replace_said(effects, :context_status),
+            else: effects
+
+        _ ->
+          effects
       end
     end
 

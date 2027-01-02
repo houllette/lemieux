@@ -16,7 +16,16 @@ defmodule Lemieux.Conversation.Command.Retry do
 
   @impl Lemieux.Conversation.Command
   def spec,
-    do: %{name: "retry", description: "send the request that failed again", action: :retry}
+    do: %{
+      guide: %{
+        group: "Activity",
+        intent: :act,
+        note: "Send the failed request again. A retry can incur model costs."
+      },
+      name: "retry",
+      description: "send the request that failed again",
+      action: :retry
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, %Conversation{busy?: true}), do: [{:say, "it is still running"}]

@@ -13,21 +13,25 @@ defmodule Lemieux.Conversation.Command.HelpTest do
     # It printed the key map's grammar: "back_tab, shift-back_tab  cycle
     # mode" and "page_up  page up".
     test "names keys as a person says them" do
-      text = tui() |> command("/help") |> lmx_text()
-
-      assert text =~ ~r/shift-tab\s+cycle permission modes \(on with --permission-mode ask\)/
-      assert text =~ ~r/page up\s+scroll the transcript a page up/
-      assert text =~ ~r/page down\s+scroll the transcript a page down/
+      keys = tui() |> command("/help") |> press("tab")
+      text = Enum.map_join(keys.modal.rows, "\n", &"#{&1.label} #{&1.summary}")
+      assert text =~ ~r/shift-tab\s+switch tabs in a menu or cycle permission modes/
+      assert text =~ "--permission-mode ask"
+      assert text =~ ~r/page up\s+page up in a menu or the transcript/
+      assert text =~ ~r/page down\s+page down in a menu or the transcript/
       refute text =~ "back_tab"
       refute text =~ "page_up"
     end
 
-    test "ends with where the docs are and where to ask" do
-      text = tui() |> command("/help") |> lmx_text()
+    test "keeps the docs and support destinations on the Links tab" do
+      links = tui() |> command("/help") |> press("back_tab")
+      assert links.modal.tab == "Links"
 
-      assert text =~ ~r/docs\s+https:\/\/hexdocs\.pm\/lemieux/
-      assert text =~ ~r/issues\s+https:\/\/github\.com\/houllette\/lemieux\/issues/
-      assert text =~ ~r/questions\s+https:\/\/github\.com\/houllette\/lemieux\/discussions/
+      assert Enum.map(links.modal.rows, &{&1.label, &1.summary}) == [
+               {"Docs", "https://hexdocs.pm/lemieux"},
+               {"Issues", "https://github.com/houllette/lemieux/issues"},
+               {"Questions", "https://github.com/houllette/lemieux/discussions"}
+             ]
     end
   end
 

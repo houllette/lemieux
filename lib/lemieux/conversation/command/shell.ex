@@ -25,6 +25,13 @@ defmodule Lemieux.Conversation.Command.Shell do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Tools",
+        intent: :input,
+        note: "Run a local command. Its output is shared with your next message.",
+        syntax: "COMMAND",
+        example: "git status"
+      },
       name: "shell",
       description: "run a command here, shared with your next message (or type !command)",
       accepts_arguments?: true,

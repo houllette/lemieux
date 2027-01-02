@@ -13,7 +13,17 @@ defmodule Lemieux.Conversation.Command.New do
   alias Lemieux.Conversation.Command
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "new", description: "start a new session", action: :new}
+  def spec,
+    do: %{
+      guide: %{
+        group: "Session",
+        intent: :act,
+        note: "Start a fresh session here. The current one remains available to resume."
+      },
+      name: "new",
+      description: "start a new session",
+      action: :new
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, %Conversation{busy?: true}), do: Command.wait()

@@ -1,0 +1,209 @@
+if Code.ensure_loaded?(ExRatatui.App) do
+  defmodule Lemieux.TUI.Inspector.View do
+    @moduledoc false
+
+    alias ExRatatui.Text.{Line, Span}
+    alias ExRatatui.Widgets.{Paragraph, Scrollbar}
+    alias Lemieux.TUI
+    alias Lemieux.TUI.{CommandPalette, Responsive, RichText, Takeover, Width, WizardStyle}
+    alias Lemieux.TUI.RichText.Wrap
+    alias Lemieux.TUI.Wizard.{Input, View}
+
+    @spec build(state :: TUI.t(), panes :: map()) :: map()
+    def build(%{modal: m} = state, panes) do
+      area = Takeover.area(panes, 32)
+      inner = Takeover.tray_inner(area)
+      look = WizardStyle.for_state(state)
+      row = Enum.at(m.rows, m.index)
+      count = length(m.rows)
+      title = " #{m.title} · #{if(row, do: m.index + 1, else: 0)}/#{count} "
+      body = Takeover.rows(inner, 2, max(inner.height - 3, 0))
+
+      base = %{
+        area: area,
+        title: title,
+        look: look,
+        page: body.height,
+        action: nil,
+        offset: 0,
+        last: 0,
+        scrolling?: false
+      }
+
+      if body.height > 0 and inner.width >= 20 do
+        {view, content} = content(base, body, state, row, count)
+        tabs = tabs(m, Takeover.rows(inner, 0, 1), look)
+
+        search =
+          if m.query == "",
+            do:
+              WizardStyle.field("Find  ", "Type to filter", inner.width, look.prompt, look.hint),
+            else: WizardStyle.field("Find  ", m.query, inner.width, look.prompt, look.text)
+
+        filter = {nil, search, Takeover.rows(inner, 1, 1)}
+        buttons = footer(state, view, Takeover.rows(inner, inner.height - 1, 1))
+        Map.put(view, :items, tabs ++ [filter] ++ content ++ buttons)
+      else
+        Map.put(base, :items, [
+          {nil, %Paragraph{text: "Enlarge · Esc close", style: look.warning}, inner}
+        ])
+      end
+    end
+
+    defp tabs(m, rect, look) do
+      labels = Enum.map(m.sections, &elem(&1, 0))
+      width = min(div(rect.width, length(labels)), 16)
+
+      for {tab, i} <- Enum.with_index(labels) do
+        style =
+          if tab == m.tab, do: %{look.focus | modifiers: [:bold, :underlined]}, else: look.hint
+
+        {{:tab, tab}, %Paragraph{text: Responsive.fit(tab, width - 1), style: style},
+         %{rect | x: rect.x + width * i, width: width}}
+      end
+    end
+
+    defp content(view, body, _state, nil, _count) do
+      {view,
+       [
+         {nil,
+          %Paragraph{text: "No matches · Ctrl-U clears the filter", style: view.look.warning},
+          body}
+       ]}
+    end
+
+    defp content(view, body, state, row, count) do
+      full? = state.modal.detail? or count == 1
+      wide? = body.width >= 68
+      left = if wide?, do: min(div(body.width * 45, 100), 54), else: body.width
+
+      cond do
+        full? ->
+          details(%{view | scrolling?: true}, state, row, body)
+
+        wide? ->
+          list = list(state.modal, %{body | width: left}, view.look)
+          side = %{body | width: body.width - left - 2, x: body.x + left + 2}
+          {view, details} = details(view, state, row, side)
+          {view, list ++ details}
+
+        true ->
+          {%{view | action: :details}, list(state.modal, body, view.look)}
+      end
+    end
+
+    defp list(m, area, look) do
+      visible = View.visible(m.rows, m.index, area.height)
+      first = elem(hd(visible), 1)
+
+      rows =
+        for {item, index} <- visible do
+          {marker, style} = WizardStyle.selection(m.index == index, look)
+          style = if index == m.index, do: style, else: Map.get(look, item[:role], style)
+          width = area.width - 4
+          label = Responsive.fit(item.label, width)
+          gap = String.duplicate(" ", max(min(div(width, 2), 15) - Width.of(label), 1))
+          summary = Responsive.fit(subtitle(item, width), width - Width.of(label <> gap))
+
+          line =
+            Line.new([
+              Span.new(marker <> label, style: style),
+              Span.new(gap <> summary, style: look.hint)
+            ])
+
+          {{:row, index}, %Paragraph{text: [line]}, Takeover.rows(area, index - first, 1)}
+        end
+
+      rows ++ scrollbar(area, first, length(m.rows), look)
+    end
+
+    defp subtitle(%{detail: {:command, command}}, width) when width < 40,
+      do: command.guide.group
+
+    defp subtitle(item, _), do: item.summary
+
+    defp details(view, state, row, area) do
+      lines = lines(row.detail, state, area.width - 1, view.look)
+      last = max(length(lines) - area.height, 0)
+      offset = min(last, state.modal.offset)
+      body = %Paragraph{text: Enum.slice(lines, offset, area.height)}
+
+      action =
+        cond do
+          row[:fill] && (not view.scrolling? and last > 0) -> :details
+          row[:fill] -> {:fill, row.fill}
+          row[:copy] && view.scrolling? -> :copy
+          state.modal.detail? -> :back
+          true -> :details
+        end
+
+      updated = %{view | offset: offset, last: last, action: action}
+      {updated, [{:details, body, area} | scrollbar(area, offset, length(lines), view.look)]}
+    end
+
+    defp lines({:command, item}, state, width, look),
+      do: CommandPalette.detail_rows(state, item, width, look)
+
+    defp lines(parts, _, width, look) do
+      Enum.flat_map(parts, fn
+        {:raw, text} ->
+          String.split(text, "\n") |> Enum.flat_map(&RichText.literal(&1, width, look.text))
+
+        {role, text} ->
+          Wrap.wrap([{text, Map.fetch!(look, role)}], width)
+      end)
+    end
+
+    defp scrollbar(area, position, length, look) when length > area.height do
+      widget = %Scrollbar{
+        content_length: length,
+        viewport_content_length: area.height,
+        position: position,
+        track_style: look.border,
+        thumb_style: look.activity
+      }
+
+      [{nil, widget, %{area | x: area.x + area.width - 1, width: 1}}]
+    end
+
+    defp scrollbar(_, _, _, _), do: []
+
+    defp footer(state, view, rect) do
+      key = Input.submit_label(state)
+
+      label =
+        case view.action do
+          {:fill, _} -> "[#{key} Fill]"
+          :details -> "[#{key} Details]"
+          :back -> "[← List]"
+          :copy -> "[#{key} Copy]"
+          _ -> ""
+        end
+
+      width = min(Width.of(label), rect.width)
+
+      button =
+        {view.action, %Paragraph{text: label, style: view.look.primary}, %{rect | width: width}}
+
+      rest = %{rect | x: rect.x + width, width: rect.width - width}
+
+      hint = state.modal.notice || hint(view)
+
+      help =
+        {nil, %Paragraph{text: Responsive.fit("  " <> hint, rest.width), style: view.look.hint},
+         rest}
+
+      [button, help]
+    end
+
+    defp hint(%{scrolling?: true, last: n}) when n > 0, do: "Esc close · ↑↓ scroll · Tab sections"
+    defp hint(%{scrolling?: true}), do: "Esc close · Tab sections · Ctrl-U clear filter"
+    defp hint(_), do: "Esc close · Tab sections · type to filter · PgUp/PgDn"
+
+    @spec render(view :: map()) :: list()
+    def render(view), do: View.render(view.area, view.title, view.look, view.items)
+
+    @spec hit(view :: map(), event :: map()) :: term()
+    def hit(view, event), do: View.hit(view.items, event)
+  end
+end

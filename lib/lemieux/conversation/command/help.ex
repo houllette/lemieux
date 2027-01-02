@@ -20,7 +20,20 @@ defmodule Lemieux.Conversation.Command.Help do
   alias Lemieux.Conversation.Columns
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "help", description: "show commands", action: :help}
+  def spec,
+    do: %{
+      guide: %{
+        group: "Help",
+        intent: :inspect,
+        note: "Browse commands, skills, current key bindings and documentation.",
+        syntax: "[COMMAND]",
+        example: "review"
+      },
+      name: "help",
+      accepts_arguments?: true,
+      description: "show commands",
+      action: :help
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, conversation),

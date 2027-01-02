@@ -16,6 +16,13 @@ defmodule Lemieux.Conversation.Command.Color do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Appearance",
+        intent: :choose,
+        note: "Preview a session accent or return to the theme default.",
+        syntax: "[COLOR | default]",
+        example: "default"
+      },
       name: "color",
       aliases: ["colour"],
       description: "recolour this screen's accents",

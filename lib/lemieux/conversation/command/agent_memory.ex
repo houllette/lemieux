@@ -31,6 +31,13 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   @impl true
   def spec do
     %{
+      guide: %{
+        group: "Memory",
+        intent: :choose,
+        note: "Inspect cited decisions and recall settings for this session or project.",
+        syntax: "[list SCOPE | search SCOPE TEXT | why | enable | disable]",
+        example: "list session"
+      },
       name: "agent-memory",
       description: "inspect memory, enable project recall or correct a decision",
       accepts_arguments?: true,

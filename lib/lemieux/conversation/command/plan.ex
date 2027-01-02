@@ -18,6 +18,14 @@ defmodule Lemieux.Conversation.Command.Plan do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        group: "Planning",
+        intent: :act,
+        note:
+          "Start a read-only conversation with the model or inspect the current draft. Use F5 to review it before approval.",
+        syntax: "[TOPIC | show | edit TEXT | approve | export PATH | end]",
+        example: "show"
+      },
       name: "plan",
       description: "start a planning conversation or review the current draft",
       accepts_arguments?: true,

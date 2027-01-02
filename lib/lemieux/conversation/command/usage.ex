@@ -8,6 +8,14 @@ defmodule Lemieux.Conversation.Command.Usage do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        group: "Context",
+        intent: :act,
+        note:
+          "Request account usage from connected providers. This is separate from session cost.",
+        syntax: "[refresh]",
+        example: "refresh"
+      },
       name: "usage",
       description: "show provider account spend and quotas",
       accepts_arguments?: true,

@@ -25,6 +25,13 @@ defmodule Lemieux.Conversation.Command.Tools do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Tools",
+        intent: :inspect,
+        note: "Inspect local and MCP tools. Changes apply to future requests in this session.",
+        syntax: "[list | enable NAME… | disable NAME…]",
+        example: "list"
+      },
       name: "tools",
       description: "manage session tools",
       accepts_arguments?: true,

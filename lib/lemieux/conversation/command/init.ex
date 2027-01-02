@@ -24,6 +24,11 @@ defmodule Lemieux.Conversation.Command.Init do
   @impl Lemieux.Conversation.Command
   def spec,
     do: %{
+      guide: %{
+        group: "Memory",
+        intent: :act,
+        note: "Ask the model to inspect this repository and draft AGENTS.md."
+      },
       name: "init",
       description: "have the agent write this repository's AGENTS.md",
       action: :init

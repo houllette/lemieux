@@ -520,8 +520,14 @@ defmodule Lemieux.TUI.TestSupport do
         # independent of row tinting; rendering tests inspect the real widget.
         items =
           Enum.map(list.items, fn
-            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: label}]} -> label
-            item -> item
+            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: label}]} ->
+              label
+
+            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: "/" <> _} | _]} = line ->
+              line_text(line) |> String.trim_trailing()
+
+            item ->
+              item
           end)
 
         %{list | items: items}

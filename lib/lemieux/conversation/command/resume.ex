@@ -17,6 +17,13 @@ defmodule Lemieux.Conversation.Command.Resume do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Session",
+        intent: :inspect,
+        note: "Search this folder first, or include sessions in other workspaces.",
+        syntax: "[SESSION | all]",
+        example: "all"
+      },
       name: "resume",
       description: "find a previous session in this folder or across all folders",
       accepts_arguments?: true,

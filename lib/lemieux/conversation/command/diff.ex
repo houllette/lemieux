@@ -49,7 +49,16 @@ defmodule Lemieux.Conversation.Command.Diff do
 
   @impl Lemieux.Conversation.Command
   def spec,
-    do: %{name: "diff", description: "show what changed in the working tree", action: :diff}
+    do: %{
+      guide: %{
+        group: "Changes",
+        intent: :inspect,
+        note: "Browse changed paths and hunks locally. No model request."
+      },
+      name: "diff",
+      description: "show what changed in the working tree",
+      action: :diff
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, _conversation), do: [:diff]

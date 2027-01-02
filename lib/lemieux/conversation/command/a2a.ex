@@ -10,6 +10,12 @@ defmodule Lemieux.Conversation.Command.A2A do
   @impl Lemieux.Conversation.Command
   def spec,
     do: %{
+      guide: %{
+        group: "Planning",
+        intent: :inspect,
+        note: "List configured peers. Asking a peer sends it the supplied message.",
+        syntax: "[ask PEER MESSAGE]"
+      },
       name: "a2a",
       description: "show peers or ask PEER MESSAGE",
       action: :a2a_status,

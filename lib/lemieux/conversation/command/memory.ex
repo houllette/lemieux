@@ -24,6 +24,13 @@ defmodule Lemieux.Conversation.Command.Memory do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Memory",
+        intent: :inspect,
+        note: "See where instructions live. New entries inform this session and future sessions.",
+        syntax: "[--project] TEXT",
+        example: "--project Run the focused tests first"
+      },
       name: "memory",
       description: "remember something for later sessions ([--project] TEXT)",
       accepts_arguments?: true,

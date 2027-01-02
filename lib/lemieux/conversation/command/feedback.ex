@@ -23,6 +23,14 @@ defmodule Lemieux.Conversation.Command.Feedback do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        group: "Feedback",
+        intent: :inspect,
+        note:
+          "Record a correction about a past turn. Bug publication requires a separate submission.",
+        syntax: "[TEXT | bug [turn N] [TEXT] | bug submit]",
+        example: "The formatter never ran"
+      },
       name: "feedback",
       description: "record what should have gone differently",
       accepts_arguments?: true,

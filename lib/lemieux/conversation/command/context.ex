@@ -12,7 +12,17 @@ defmodule Lemieux.Conversation.Command.Context do
   alias Lemieux.Conversation
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "context", description: "show context usage", action: :context_status}
+  def spec,
+    do: %{
+      guide: %{
+        group: "Context",
+        intent: :inspect,
+        note: "See how much of the context window is used, and what contributed."
+      },
+      name: "context",
+      description: "show context usage",
+      action: :context_status
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, conversation) do
