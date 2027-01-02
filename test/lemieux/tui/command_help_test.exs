@@ -111,6 +111,23 @@ defmodule Lemieux.TUI.CommandHelpTest do
     assert press(links, "back_tab").modal.tab == "Keys"
   end
 
+  test "search reaches long-form subcommands and excludes verbs declined by the host" do
+    state = tui(commands: [Command.AgentMemory])
+    shown = command(state, "/help reindex")
+    assert [%{label: "/agent-memory"}] = shown.modal.rows
+    assert screen(press(shown, "end")) =~ "replace SCOPE KEY ENTRY_ID TEXT"
+
+    deny = fn
+      {:mcp_remove, _} -> {:deny, "No changes"}
+      _ -> :allow
+    end
+
+    help = command(tui(command_policy: deny), "/help mcp")
+    assert screen(help) =~ "add PATH"
+    refute screen(help) =~ "remove NAME"
+    refute screen(type(tui(command_policy: deny), "/mcp")) =~ "remove NAME"
+  end
+
   test "wheel, page keys and the mouse operate only the visible viewer" do
     shown = tui() |> sized() |> command("/help")
     moved = press(shown, "page_down")

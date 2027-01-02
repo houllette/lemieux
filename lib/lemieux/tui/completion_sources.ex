@@ -302,7 +302,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         end)
         |> Enum.reject(&MapSet.member?(reserved, &1.name))
 
-      Enum.map(builtins, &definition/1) ++ skills
+      CommandCatalog.link(Enum.map(builtins, &definition/1)) ++ skills
     end
 
     defp definition(spec) do

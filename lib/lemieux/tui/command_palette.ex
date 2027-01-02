@@ -82,6 +82,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
 
       %{
         area: area,
+        tab: menu.tab,
         list: list,
         detail: detail,
         count: count,
@@ -161,6 +162,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     defp inspect_choice(state, %{current: %{command: item}, detail: area}, look) do
       block = WizardStyle.block(" #{group(item)} ", look)
       width = area.width - 4
+      item = CommandCatalog.describe(item, TUI.Choices.command_policy(state))
       rows = detail_rows(state, item, width, look)
 
       [
@@ -182,6 +184,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
       current = fact(state, item)
       example = CommandCatalog.example(item)
       aliases = Enum.map_join(item.aliases, "  ", &("/" <> &1))
+      related = Enum.join(Map.get(item, :related, []), " ")
 
       [
         {CommandCatalog.syntax(item), look.focus},
@@ -190,11 +193,26 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
         {"", look.text},
         {item.guide.note, look.text},
         {if(example, do: "Try  " <> example), look.prompt},
-        {if(aliases != "", do: "Also  " <> aliases), look.hint}
+        {if(aliases != "", do: "Also  " <> aliases), look.hint},
+        {if(item[:shortcut], do: "Shortcut " <> item.shortcut), look.answer},
+        {if(related != "", do: "Related " <> related), look.hint}
       ]
+      |> Kernel.++(forms(item, look))
       |> Enum.reject(fn {text, _} -> is_nil(text) end)
-      |> Enum.flat_map(fn {text, style} -> Wrap.wrap([{text, style}], max(width, 1)) end)
+      |> Enum.flat_map(fn {text, style} ->
+        Wrap.wrap([{TUI.Screen.printable(text), style}], max(width, 1))
+      end)
     end
+
+    defp forms(%{forms: [_ | _] = forms} = item, look) do
+      extra = Enum.reject(forms, &String.contains?(item.guide[:syntax] || "", &1))
+
+      if extra == [],
+        do: [],
+        else: [{"", look.text}, {"Arguments", look.focus} | Enum.map(extra, &{&1, look.text})]
+    end
+
+    defp forms(_, _), do: []
 
     defp fact(state, %{module: Command.Model}) do
       count = length(state.catalog.models)
@@ -214,6 +232,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     defp fact(_state, %{module: Command.Review}), do: "Uses model · report is local"
     defp fact(_state, %{module: Command.Diff}), do: "Local · no model request"
     defp fact(_state, %{module: Command.Shell}), do: "Shared with your next message"
+    defp fact(_state, %{module: Command.Init}), do: "Uses model · may edit AGENTS.md"
     defp fact(_state, %{module: Command.Usage}), do: "Provider account request"
     defp fact(_state, %{module: Command.Feedback}), do: "Local · review before saving"
     defp fact(_state, %{module: nil} = item), do: group(item) <> " skill · uses model"
@@ -230,17 +249,22 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
       tips = %{g.footer | x: button.x + button.width, width: g.footer.width - button.width}
       context = if g.detail.width == 0, do: fact(state, g.current.command)
 
-      hint =
-        if context,
-          do: "  " <> context,
-          else:
-            "  #{Input.complete_label(state)} fill · Shift-Tab switch · #{Input.dismiss_label(state)} clear"
+      hint = footer_hint(state, g, context)
 
       [
         {%Paragraph{text: label, style: look.primary}, button},
         {%Paragraph{text: Responsive.fit(hint, tips.width), style: look.hint}, tips}
       ]
     end
+
+    defp footer_hint(_, %{tab: "Quick", detail: %{width: 0}}, context),
+      do: if(context, do: "  Shift-Tab all · " <> context, else: "  Shift-Tab all")
+
+    defp footer_hint(_, _, context) when is_binary(context), do: "  " <> context
+
+    defp footer_hint(state, _, _),
+      do:
+        "  #{Input.complete_label(state)} fill · Shift-Tab switch · #{Input.dismiss_label(state)} clear"
 
     @picker_titles %{
       Command.Model => "Model",

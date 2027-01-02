@@ -226,6 +226,15 @@ defmodule Lemieux.TUI.CommandsTest do
   end
 
   describe "/priority" do
+    test "the sole active tier is a status result with no redundant selection" do
+      session = fake_session(snapshot("01SESSION"))
+      state = command(tui(session: session), "/priority")
+      assert state.modal == nil
+      assert screen(state) =~ "Standard"
+      assert screen(state) =~ "only tier"
+      refute_received {:set_priority, _}
+    end
+
     test "highlights the current tier and applies the next selection without changing effort" do
       tiers = [{"flex", "Provider Flex description"}, {"fast", "Priority service"}]
       session = fake_session(snapshot("01SESSION"), priority_tiers: tiers)

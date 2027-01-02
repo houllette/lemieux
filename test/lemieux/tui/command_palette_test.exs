@@ -57,6 +57,7 @@ defmodule Lemieux.TUI.CommandPaletteTest do
              ~w(/model /resume /plan /team /diff /tools /context /help)
 
     assert paint(resize(state, 48, 16)) =~ "All commands"
+    assert paint(resize(state, 48, 16)) =~ "Shift-Tab all"
     assert paint(resize(state, 48, 16)) =~ "Enter"
     all = press(state, "back_tab")
     assert all.command_tab == "All commands"
@@ -75,6 +76,29 @@ defmodule Lemieux.TUI.CommandPaletteTest do
 
     assert tui(commands: [HostModel], models: ["test:one"]) |> type("/model ") |> suggestions() ==
              nil
+  end
+
+  test "the tier picker advertises its shortcut once, and typed search preserves the toggle" do
+    all = tui(fast_modes: ["fast"]) |> sized() |> type("/") |> press("back_tab")
+    assert select_name(all) == "/model"
+    assert paint(all) =~ "Related"
+    assert paint(all) =~ "/provider"
+    refute Enum.any?(suggestions(all).items, &String.starts_with?(&1, "/fast "))
+    priority = all |> press("down") |> press("down")
+    assert select_name(priority) == "/priority"
+    assert paint(priority) =~ "Shortcut /fast"
+    assert select_name(type(priority, "fa")) == "/fast"
+
+    policy = fn
+      :priority_status -> {:deny, "No picker"}
+      _ -> :allow
+    end
+
+    standalone =
+      tui(fast_modes: ["fast"], command_policy: policy) |> type("/") |> press("back_tab")
+
+    assert Enum.any?(suggestions(standalone).items, &String.starts_with?(&1, "/fast "))
+    refute paint(type(tui(), "/priority")) =~ "/fast"
   end
 
   test "the visible list owns page keys, wheel and clicks without running the choice" do

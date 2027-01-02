@@ -10,6 +10,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     alias ExRatatui.Widgets.SlashCommands
     alias ExRatatui.Widgets.SlashCommands.Command, as: Candidate
+    alias Lemieux.Conversation
     alias Lemieux.Conversation.Command
     alias Lemieux.ModelSpec
 
@@ -25,6 +26,46 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     ]
     @groups ~w(Model Session Planning Changes Tools Context Activity Memory Appearance Diagnostics Feedback Help Host Skills)
     @sources ~w(Project Personal Claude Codex Agents System Plugins --skill-dir)
+
+    @doc "Link sibling destinations from the permitted registry, without inventing slash names."
+    @spec link(definitions :: [map()]) :: [map()]
+    def link(definitions) do
+      by_group =
+        definitions
+        |> Enum.reject(&(&1.guide.group == "Host"))
+        |> grouped()
+        |> Enum.group_by(& &1.guide.group)
+
+      fast = Enum.find(definitions, &(&1.module == Command.Fast))
+
+      Enum.map(definitions, fn item ->
+        siblings =
+          for sibling <- Map.get(by_group, item.guide.group, []),
+              sibling.module not in [item.module, Command.Fast],
+              do: "/" <> sibling.name
+
+        shortcut = if fast && item.module == Command.Priority, do: syntax(fast)
+        Map.merge(item, %{related: siblings, shortcut: shortcut})
+      end)
+    end
+
+    @doc "Only show subcommands the host allows, including in shorthand syntax and examples."
+    @spec describe(item :: map(), policy :: Conversation.command_policy()) :: map()
+    def describe(%{subcommands: [_ | _]} = item, policy) do
+      allowed =
+        Enum.filter(item.subcommands, fn {_, action} ->
+          Conversation.command_decision(policy, action) == :allow
+        end)
+
+      if allowed == item.subcommands do
+        item
+      else
+        guide = Map.drop(item.guide, [:syntax, :example])
+        %{item | guide: guide, subcommands: allowed}
+      end
+    end
+
+    def describe(item, _), do: item
 
     @doc "Builds a single snapshot for both tab navigation and the visible list."
     @spec menu([map()], String.t(), map()) :: map()
@@ -75,9 +116,17 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
       case tab do
         "Quick" -> {tab, quick}
-        "All commands" -> {tab, grouped(commands)}
+        "All commands" -> {tab, browse_commands(commands)}
         tab -> {tab, skills |> Enum.filter(&(&1.tab == tab)) |> by_name()}
       end
+    end
+
+    # /fast toggles immediately. Present it with the tier picker while
+    # browsing, preserving the original command for search and typed input.
+    defp browse_commands(commands) do
+      if Enum.any?(commands, &(&1.module == Command.Priority)),
+        do: commands |> Enum.reject(&(&1.module == Command.Fast)) |> grouped(),
+        else: grouped(commands)
     end
 
     @doc "Keep related actions together in the full list and in help."

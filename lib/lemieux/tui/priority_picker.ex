@@ -20,21 +20,31 @@ if Code.ensure_loaded?(ExRatatui.App) do
           Conversation.command_decision(policy, {:set_priority, tier}) == :allow
         end)
 
-      if choices == [] do
-        CommandResult.put(state, "Priority", "This host offers no selectable tiers")
-      else
-        index = Enum.find_index(choices, &(elem(&1, 0) == active)) || 0
+      case choices do
+        [] ->
+          CommandResult.put(state, "Priority", "This host offers no selectable tiers")
 
-        %{
-          state
-          | modal: %{
-              kind: :priority_picker,
-              choices: choices,
-              index: index,
-              active: active,
-              session: state.session
-            }
-        }
+        [{^active, description}] ->
+          CommandResult.put(
+            state,
+            "Priority",
+            String.capitalize(active) <> " · only tier available",
+            hint: description
+          )
+
+        choices ->
+          index = Enum.find_index(choices, &(elem(&1, 0) == active)) || 0
+
+          %{
+            state
+            | modal: %{
+                kind: :priority_picker,
+                choices: choices,
+                index: index,
+                active: active,
+                session: state.session
+              }
+          }
       end
     end
 

@@ -5,15 +5,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.CLI.Help, as: CLIHelp
     alias Lemieux.Conversation.Command.Help, as: HelpCommand
     alias Lemieux.TUI
-    alias Lemieux.TUI.{CommandCatalog, Composer, Inspector, Keys}
+    alias Lemieux.TUI.{Choices, CommandCatalog, Composer, Inspector, Keys}
 
     @doc false
     @spec open(state :: TUI.t(), topic :: String.t()) :: TUI.t()
     def open(state, topic) do
       {commands, skills} = state |> Composer.command_definitions() |> Enum.split_with(& &1.module)
+      policy = Choices.command_policy(state)
+      visible = Enum.map(commands, &CommandCatalog.describe(&1, policy))
 
       sections = [
-        {"Commands", entries(commands)},
+        {"Commands", entries(visible)},
         {"Skills", entries(skills)},
         {"Keys", key_help(state.status.keys)},
         {"Links", Enum.map(CLIHelp.links(), &pair/1)}
@@ -29,13 +31,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> CommandCatalog.grouped()
       |> Enum.map(fn item ->
         suffix = if item.guide.intent == :input, do: " ", else: ""
+        forms = Enum.map(Map.get(item, :subcommands, []), &elem(&1, 0))
 
         %{
           label: "/" <> item.name,
           aliases: item.aliases,
           summary: item.description,
-          search: Enum.join([item.guide.group, item.tab], " "),
-          detail: {:command, item},
+          search: Enum.join([item.guide.group, item.tab, item.guide[:syntax] | forms], " "),
+          detail: {:command, Map.put(item, :forms, forms)},
           fill: "/" <> item.name <> suffix
         }
       end)

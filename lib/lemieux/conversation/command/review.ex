@@ -22,7 +22,7 @@ defmodule Lemieux.Conversation.Command.Review do
         group: "Changes",
         intent: :review,
         note:
-          "Review tracked Git changes with the model in read-only mode. Untracked contents are excluded. The diff limit is 48,000 bytes.",
+          "Untracked files are excluded. Limit 48,000 bytes. Use /review end to leave read-only mode.",
         syntax: "[working | staged | commit REF | range BASE..HEAD | report | end]",
         example: "staged"
       },
