@@ -116,6 +116,34 @@ defmodule Lemieux.TUI.CheckpointPickerTest do
     assert File.exists?(Path.join(ctx.work, "two"))
   end
 
+  test "every page precedes a restore, and a stale or busy session cannot confirm it", ctx do
+    for n <- 1..7, do: edit(ctx, "notes-#{n}", "text")
+    turns = ctx |> start("/rewind") |> result() |> resize(30, 12)
+    assert press(turns, "page_up").modal.count == 7
+    assert press(turns, "page_down").modal.count == 1
+    review = turns |> press("page_up") |> press("enter") |> result()
+    assert press(review, "y").modal == review.modal
+    assert File.exists?(Path.join(ctx.work, "notes-7"))
+    assert {:noreply, shifted} = TUI.handle_event(%Mouse{kind: "scroll_down"}, review)
+    assert shifted.modal.offset == 1
+    assert press(shifted, "page_up").modal.offset == 0
+
+    last = Enum.reduce(1..6, review, fn _, s -> press(s, "page_down") end)
+    assert screen_at(last, %Frame{width: 30, height: 12}) =~ "notes-1"
+    busy = put_in(last.conversation.busy?, true)
+    assert press(busy, "y").modal.notice =~ "Wait"
+    changed = press(%{last | id: "another-session"}, "y")
+    assert changed.modal == nil
+    assert screen(changed) =~ "Session changed"
+    assert File.exists?(Path.join(ctx.work, "notes-7"))
+
+    applying = press(last, "y")
+    assert applying.modal.phase == :committing
+    assert press(applying, "esc").modal == applying.modal
+    assert result(applying).modal == nil
+    for n <- 1..7, do: refute(File.exists?(Path.join(ctx.work, "notes-#{n}")))
+  end
+
   test "no force option is offered and host policy sees the chosen count", ctx do
     edit(ctx, "one", "one")
     edit(ctx, "two", "two")

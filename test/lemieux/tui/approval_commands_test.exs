@@ -2,7 +2,7 @@ defmodule Lemieux.TUI.ApprovalCommandsTest do
   use ExUnit.Case, async: true
 
   import Lemieux.TUI.TestSupport
-  alias ExRatatui.Event.{Key, Resize}
+  alias ExRatatui.Event.{Key, Mouse, Paste, Resize}
   alias Lemieux.TUI
 
   defp waiting do
@@ -125,6 +125,35 @@ defmodule Lemieux.TUI.ApprovalCommandsTest do
     confirmed = command(stale, "/approve all") |> press("y")
     assert confirmed.conversation.approvals == []
     for id <- ~w(call_b call_a call_c), do: assert_receive({:resolved, ^id, :allow})
+  end
+
+  test "a long batch requires the last page and an explicit click on the confirmation" do
+    queued = Enum.reduce(1..12, waiting(), &park(&2, "read_#{&1}", "file_#{&1}.txt"))
+    review = command(queued, "/deny all")
+    frame = %ExRatatui.Frame{width: 34, height: 12}
+    assert {:noreply, first} = TUI.handle_event(%Resize{width: 34, height: 12}, review)
+    assert screen_at(first, frame) =~ "Review more"
+    assert press(first, "y").modal == first.modal
+    assert {:noreply, pasted} = TUI.handle_event(%Paste{content: "y"}, first)
+    assert pasted.modal == first.modal
+    assert {:noreply, next} = TUI.handle_event(%Mouse{kind: "scroll_down"}, first)
+    assert next.modal.offset > 0
+    assert press(next, "page_up").modal.offset == 0
+    last = Enum.reduce(1..6, next, fn _, s -> press(s, "page_down") end)
+    assert screen_at(last, frame) =~ "file_12.txt"
+    cell = label_cell(painted_cells(last, frame), "[y Confirm]")
+    event = %Mouse{kind: "down", button: "left", y: cell.row, x: cell.col + 14}
+    assert {:noreply, outside} = TUI.handle_event(event, last)
+    assert outside.modal == last.modal
+    refute_received {:resolved, _, _}
+    assert {:noreply, done} = TUI.handle_event(%{event | x: cell.col}, last)
+    assert done.modal == nil
+    assert done.conversation.approvals == []
+
+    for call <- queued.conversation.approvals do
+      id = call.call_id
+      assert_receive {:resolved, ^id, {:deny, _}}
+    end
   end
 
   test "bulk review can be cancelled and cannot be confirmed at a hidden size" do

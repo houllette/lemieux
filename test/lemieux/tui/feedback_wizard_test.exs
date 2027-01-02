@@ -137,6 +137,44 @@ defmodule Lemieux.TUI.FeedbackWizardTest do
     assert raw.raw_text == "Old draft corrected"
   end
 
+  test "a failed save retains multiline feedback and the exact answers for retry", ctx do
+    ledger = Path.join(ctx.tmp_dir, "ledger")
+    File.write!(ledger, "fixture blocks directory creation")
+    form = open(ctx.state, "/feedback") |> type("One") |> press("enter", ["shift"]) |> type("Two")
+    anchors = press(form, "tab")
+    last = press(anchors, "page_down")
+    assert last.modal.selected > 0
+    first = press(last, "page_up")
+    assert first.modal.selected == 0
+
+    review = Enum.reduce(1..4, first, fn _, state -> press(state, "enter") end)
+    saving = press(review, "enter")
+    assert saving.modal.phase == :saving
+    assert press(saving, "esc").modal == saving.modal
+    assert {{:feedback_result, {:error, _}}, failed} = workflow_reply(saving)
+    assert failed.modal.answers == review.modal.answers
+    assert failed.modal.review?
+    assert screen(failed) =~ "Could not save"
+    assert failed.modal.phase == :editing
+    File.rm!(ledger)
+    assert {{:feedback_result, {:ok, id}}, done} = failed |> press("enter") |> workflow_reply()
+    assert done.modal == nil
+    assert {:ok, [raw | _]} = Store.read(ctx.ledger, id)
+    assert raw.raw_text == "One\nTwo"
+  end
+
+  test "a review is scoped to the original session even after navigating back", ctx do
+    kind = open(ctx.state, "/feedback Test earlier") |> press("tab")
+    anchor = press(kind, "left")
+    assert TUI.Wizard.current(anchor.modal).id == :anchor
+    review = Enum.reduce(1..4, anchor, fn _, state -> press(state, "enter") end)
+    assert review.modal.review?
+    changed = press(%{review | id: "other"}, "enter")
+    assert changed.modal == nil
+    assert screen(changed) =~ "Feedback was not saved"
+    refute File.exists?(Path.join(ctx.tmp_dir, "ledger"))
+  end
+
   test "small windows cannot save a clipped review or a form disallowed by a new policy", ctx do
     form = open(ctx.state, "/feedback choose another tool")
     review = Enum.reduce(1..4, form, fn _, s -> press(s, "enter") end)
