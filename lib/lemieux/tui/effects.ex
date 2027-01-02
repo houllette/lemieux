@@ -4,6 +4,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.CLI.Feedback
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.Conversation.Command.Review
     alias Lemieux.Conversation.Dispatch
     alias Lemieux.ModelSpec
@@ -95,8 +96,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp run_effect(state, effect, typed) do
+      owner = Command.owner(state.conversation.commands, effect)
+
       decision =
-        if Conversation.command_action?(state.conversation, effect),
+        if owner,
           do: Conversation.command_decision(Choices.command_policy(state), effect),
           else: :allow
 
@@ -106,7 +109,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
           other -> other
         end
 
-      apply_command_decision(state, effect, decision)
+      # A host can take a name and reuse its effect shape. Only give lmx's
+      # own actions the terminal-specific panel, even for identical effects.
+      if decision == :allow and not is_nil(owner) and not CommandOutput.shipped?(owner) do
+        {:cont, {:noreply, Dispatch.perform(state, host(state), effect)}}
+      else
+        apply_command_decision(state, effect, decision)
+      end
     end
 
     # Task titles and diff lines may contain @file references. They are

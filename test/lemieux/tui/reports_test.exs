@@ -3,12 +3,45 @@ defmodule Lemieux.TUI.ReportsTest do
   import Lemieux.TUI.TestSupport
 
   alias ExRatatui.Event.{Mouse, Paste}
+  alias Lemieux.Conversation.Dispatch
   alias Lemieux.Extensions.{Permissions, Verify}
   alias Lemieux.{Harness, TUI}
   alias Lemieux.Providers.Scripted
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
+
+  defmodule HostDoctor do
+    @moduledoc false
+    @behaviour Lemieux.Conversation.Command
+    @impl true
+    def spec, do: %{name: "doctor", description: "Host health", action: :doctor}
+    @impl true
+    def parse(_, _), do: [:doctor]
+    @impl true
+    def perform(acc, host, :doctor), do: Dispatch.say(acc, host, "Host is healthy")
+  end
+
+  test "a replacement using the same effect still owns its action" do
+    state = tui(commands: [HostDoctor]) |> command("/doctor")
+    assert state.modal == nil
+    assert screen(state) =~ "Host is healthy"
+    denied = tui(commands: [HostDoctor], command_policy: fn _ -> {:deny, "Offline"} end)
+    result = command(denied, "/doctor")
+    assert screen(result) =~ "Offline"
+    refute screen(result) =~ "Host is healthy"
+  end
+
+  test "removing every allowed choice while a report is in flight closes the loading view" do
+    waiting = command(tui(), "/doctor")
+    assert_receive {:inspector_result, token, _}
+    panel = {:panel, [{"Items", [%{label: "Hidden", requires: :doctor}]}]}
+    restricted = put_in(waiting.tool_choices.command_policy, fn _ -> {:deny, "Offline"} end)
+    assert {:noreply, result} = TUI.handle_info({:inspector_result, token, panel}, restricted)
+    assert result.modal == nil
+    refute screen(result) =~ "Hidden"
+    assert screen(result) =~ "No options available"
+  end
 
   test "doctor opens searchable facts with an exact copy of the original text and no chat rows" do
     session = fake_session(snapshot("01SESSION"))

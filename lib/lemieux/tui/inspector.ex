@@ -50,10 +50,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
           ) :: TUI.t()
     def open(state, title, sections, opts \\ []) do
       case Enum.reject(sections, fn {_, rows} -> rows == [] end) do
-        [] -> Flash.show(state, "No options available in this session.")
+        [] -> empty(state)
         available -> mount(state, title, available, opts)
       end
     end
+
+    defp empty(%{modal: %{kind: :inspector, loading: _}} = state), do: empty(Modal.close(state))
+    defp empty(state), do: Flash.show(state, "No options available in this session.")
 
     defp mount(state, title, [{first, _} | _] = sections, opts) do
       {tab, _} = List.keyfind(sections, opts[:tab], 0, {first, nil})

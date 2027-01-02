@@ -1462,7 +1462,9 @@ Host and uses `accepts_arguments?` to decide whether to open an input
 field. A guide can instead describe the bare invocation with `:inspect`,
 `:choose`, `:input`, `:review` or `:act`. Supply `group`, `intent` and
 `note`, and optionally the syntax and an example **without** the command
-name. The metadata affects discovery only. A host supplying a review
+name. The registry checks guides when it loads commands, so incomplete
+metadata is reported before the first keystroke. The metadata affects
+discovery only. A host supplying a review
 command still implements its own review, data collection and confirmation.
 The resolved spec returned by `Lemieux.Conversation.Command.spec!/1` now
 also includes `module` and `guide`. Consumers matching the whole map can

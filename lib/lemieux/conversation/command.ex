@@ -210,9 +210,16 @@ defmodule Lemieux.Conversation.Command do
 
   defp spec_problems(module) do
     case module.spec() do
-      %{name: name, description: description, action: _action}
+      %{name: name, description: description, action: _action} = spec
       when is_binary(name) and name != "" and is_binary(description) ->
-        []
+        if valid_guide?(Map.get(spec, :guide)) do
+          []
+        else
+          [
+            "#{inspect(module)}.spec/0 must supply a :guide with :group, :intent and :note " <>
+              "and optional text :syntax and :example, or omit it"
+          ]
+        end
 
       other ->
         [
@@ -221,6 +228,17 @@ defmodule Lemieux.Conversation.Command do
         ]
     end
   end
+
+  defp valid_guide?(nil), do: true
+
+  defp valid_guide?(%{group: group, intent: intent, note: note} = guide)
+       when intent in [:inspect, :choose, :input, :review, :act] do
+    Enum.all?([group, note, Map.get(guide, :syntax, ""), Map.get(guide, :example, "")], fn text ->
+      is_binary(text) and String.valid?(text)
+    end) and String.trim(group) != "" and String.trim(note) != ""
+  end
+
+  defp valid_guide?(_), do: false
 
   @doc """
   The module's spec with its owner in `:module` and every optional key

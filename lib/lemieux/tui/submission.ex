@@ -345,7 +345,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when is_map(cached), do: {:account_usage, nil, cached}
 
     defp local_reply(module, _, _, text) do
-      if module in Command.Builtin.all() or module in Command.Builtin.elixir(),
+      if CommandOutput.shipped?(module),
         do: {:command_reply, "/" <> Command.spec!(module).name, text},
         else: {:say, text}
     end

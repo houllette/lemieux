@@ -33,6 +33,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Command.Verify
     ]
 
+    @doc "Built-ins and the optional commands supplied by lmx itself."
+    @spec shipped?(module :: module()) :: boolean()
+    def shipped?(module) do
+      module in Command.Builtin.all() or module in Command.Builtin.elixir() or
+        module in [Command.A2A, Command.AgentMemory, Command.Browser, Command.Team]
+    end
+
     @doc "Local output already identifies the command. Keep user-authored prompts in chat."
     @spec local?(commands :: [module()], effect :: term()) :: boolean()
     def local?(_, {:plan, "export " <> _}), do: true
