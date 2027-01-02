@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Doctor do
   def spec,
     do: %{
       guide: %{
+        label: "Check session setup",
         group: "Diagnostics",
         intent: :inspect,
         note: "Inspect setup and readiness. Start with warnings and available remedies."

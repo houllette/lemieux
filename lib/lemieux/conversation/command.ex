@@ -115,7 +115,8 @@ defmodule Lemieux.Conversation.Command do
         }
 
   @typedoc """
-  Optional guidance for discovery. Syntax and example are arguments without
+  Optional guidance for discovery. A short label can replace a long description
+  on narrow screens. Syntax and example are arguments without
   the command name, so they also work with aliases. Intent distinguishes a
   read, a choice, required input, an operation with review, and an immediate
   action. It never grants permission or changes how the host parses input.
@@ -124,6 +125,7 @@ defmodule Lemieux.Conversation.Command do
           required(:group) => String.t(),
           required(:intent) => :inspect | :choose | :input | :review | :act,
           required(:note) => String.t(),
+          optional(:label) => String.t(),
           optional(:syntax) => String.t(),
           optional(:example) => String.t()
         }
@@ -217,7 +219,7 @@ defmodule Lemieux.Conversation.Command do
         else
           [
             "#{inspect(module)}.spec/0 must supply a :guide with :group, :intent and :note " <>
-              "and optional text :syntax and :example, or omit it"
+              "and optional text :label, :syntax and :example, or omit it"
           ]
         end
 
@@ -231,11 +233,13 @@ defmodule Lemieux.Conversation.Command do
 
   defp valid_guide?(nil), do: true
 
-  defp valid_guide?(%{group: group, intent: intent, note: note} = guide)
+  defp valid_guide?(%{group: _, intent: intent, note: _} = guide)
        when intent in [:inspect, :choose, :input, :review, :act] do
-    Enum.all?([group, note, Map.get(guide, :syntax, ""), Map.get(guide, :example, "")], fn text ->
-      is_binary(text) and String.valid?(text)
-    end) and String.trim(group) != "" and String.trim(note) != ""
+    fields = Map.take(guide, [:group, :note, :label, :syntax, :example])
+
+    Enum.all?(fields, fn {_, text} ->
+      is_binary(text) and String.valid?(text) and String.trim(text) != ""
+    end)
   end
 
   defp valid_guide?(_), do: false

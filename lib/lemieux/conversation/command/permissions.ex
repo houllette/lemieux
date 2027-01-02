@@ -28,6 +28,7 @@ defmodule Lemieux.Conversation.Command.Permissions do
   def spec do
     %{
       guide: %{
+        label: "Manage approval rules",
         group: "Tools",
         intent: :inspect,
         note:

@@ -18,6 +18,7 @@ defmodule Lemieux.Conversation.Command.Fast do
   def spec do
     %{
       guide: %{
+        label: "Toggle faster service",
         group: "Model",
         intent: :act,
         note: "Toggle faster service. Use the priority picker to compare tiers.",

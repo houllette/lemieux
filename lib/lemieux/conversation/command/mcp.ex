@@ -25,6 +25,7 @@ defmodule Lemieux.Conversation.Command.MCP do
   def spec do
     %{
       guide: %{
+        label: "Manage MCP servers",
         group: "Tools",
         intent: :inspect,
         note: "Manage server connections. Adding from a file changes only this session.",

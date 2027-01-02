@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Plan do
   def spec,
     do: %{
       guide: %{
+        label: "Plan in read-only chat",
         group: "Planning",
         intent: :act,
         note:

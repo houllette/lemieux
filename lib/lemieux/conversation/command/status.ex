@@ -9,6 +9,7 @@ defmodule Lemieux.Conversation.Command.Status do
   def spec,
     do: %{
       guide: %{
+        label: "Inspect extensions",
         group: "Diagnostics",
         intent: :inspect,
         note: "Inspect extension readiness and discover available local actions.",

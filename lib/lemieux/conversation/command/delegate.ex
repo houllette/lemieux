@@ -23,6 +23,7 @@ defmodule Lemieux.Conversation.Command.Delegate do
   def spec do
     %{
       guide: %{
+        label: "Enable or disable scouts",
         group: "Planning",
         intent: :inspect,
         note: "Check whether the agent can delegate work to a scout during this session.",

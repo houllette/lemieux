@@ -17,6 +17,7 @@ defmodule Lemieux.Conversation.Command.Color do
   def spec do
     %{
       guide: %{
+        label: "Preview accent colors",
         group: "Appearance",
         intent: :choose,
         note: "Preview a session accent or return to the theme default.",

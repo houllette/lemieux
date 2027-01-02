@@ -12,6 +12,7 @@ defmodule Lemieux.Conversation.Command.Quit do
   def spec,
     do: %{
       guide: %{
+        label: "Leave this session",
         group: "Session",
         intent: :act,
         note: "Leave the terminal session, including any active turn."

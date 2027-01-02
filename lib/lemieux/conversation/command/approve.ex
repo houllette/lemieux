@@ -26,6 +26,7 @@ defmodule Lemieux.Conversation.Command.Approve do
   def spec do
     %{
       guide: %{
+        label: "Allow a waiting tool call",
         group: "Activity",
         intent: :act,
         note: "Run the oldest waiting call, select one by ID or review the whole group.",

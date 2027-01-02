@@ -32,6 +32,7 @@ defmodule Lemieux.Conversation.Command.Team do
   def spec do
     %{
       guide: %{
+        label: "Set up or inspect a team",
         group: "Planning",
         intent: :inspect,
         note:

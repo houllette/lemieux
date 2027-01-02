@@ -26,6 +26,7 @@ defmodule Lemieux.Conversation.Command.Shell do
   def spec do
     %{
       guide: %{
+        label: "Run and share output",
         group: "Tools",
         intent: :input,
         note: "Run a local command. Its output is shared with your next message.",

@@ -51,6 +51,7 @@ defmodule Lemieux.Conversation.Command.Diff do
   def spec,
     do: %{
       guide: %{
+        label: "Browse local changes",
         group: "Changes",
         intent: :inspect,
         note: "Browse changed paths and hunks locally. No model request."

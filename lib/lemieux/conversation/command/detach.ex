@@ -12,6 +12,7 @@ defmodule Lemieux.Conversation.Command.Detach do
   def spec,
     do: %{
       guide: %{
+        label: "Return to the local node",
         group: "Tools",
         intent: :act,
         note: "Return Elixir evaluation to this session’s local node."

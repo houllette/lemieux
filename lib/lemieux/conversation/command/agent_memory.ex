@@ -32,6 +32,7 @@ defmodule Lemieux.Conversation.Command.AgentMemory do
   def spec do
     %{
       guide: %{
+        label: "Explore cited decisions",
         group: "Memory",
         intent: :choose,
         note: "Inspect cited decisions and recall settings for this session or project.",

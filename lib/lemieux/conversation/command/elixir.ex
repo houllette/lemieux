@@ -17,6 +17,7 @@ defmodule Lemieux.Conversation.Command.Elixir do
   def spec,
     do: %{
       guide: %{
+        label: "Toggle Elixir tooling",
         group: "Tools",
         intent: :act,
         note: "Toggle the Elixir evaluator and the set of tools offered to the model."

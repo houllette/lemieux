@@ -25,6 +25,7 @@ defmodule Lemieux.Conversation.Command.Memory do
   def spec do
     %{
       guide: %{
+        label: "Save startup instructions",
         group: "Memory",
         intent: :inspect,
         note: "See where instructions live. New entries inform this session and future sessions.",

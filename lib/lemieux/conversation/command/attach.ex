@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Attach do
   def spec do
     %{
       guide: %{
+        label: "Select an evaluation node",
         group: "Tools",
         intent: :inspect,
         note: "Show connection options for evaluating in a running application.",

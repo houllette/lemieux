@@ -21,6 +21,7 @@ defmodule Lemieux.Conversation.Command.Verify do
   def spec do
     %{
       guide: %{
+        label: "Check edits automatically",
         group: "Changes",
         intent: :inspect,
         note:

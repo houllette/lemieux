@@ -18,6 +18,7 @@ defmodule Lemieux.Conversation.Command.Retry do
   def spec,
     do: %{
       guide: %{
+        label: "Retry the failed request",
         group: "Activity",
         intent: :act,
         note: "Send the failed request again. A retry can incur model costs."

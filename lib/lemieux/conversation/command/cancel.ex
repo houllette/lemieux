@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Cancel do
   def spec,
     do: %{
       guide: %{
+        label: "Stop the current turn",
         group: "Activity",
         intent: :act,
         note: "Stop the active turn or leave the current feedback dialogue."

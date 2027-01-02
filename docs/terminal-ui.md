@@ -1436,6 +1436,7 @@ defmodule MyApp.Commands.Ticket do
       description: "open a ticket for what the agent just did",
       guide: %{
         group: "Host",
+        label: "Open a ticket",
         intent: :input,
         syntax: "TITLE",
         example: "Investigate the failing check",
@@ -1467,11 +1468,12 @@ Existing hosts can omit `guide`. The palette groups such commands under
 Host and uses `accepts_arguments?` to decide whether to open an input
 field. A guide can instead describe the bare invocation with `:inspect`,
 `:choose`, `:input`, `:review` or `:act`. Supply `group`, `intent` and
-`note`, and optionally the syntax and an example **without** the command
-name. The registry checks guides when it loads commands, so incomplete
-metadata is reported before the first keystroke. The metadata affects
-discovery only. A host supplying a review
-command still implements its own review, data collection and confirmation.
+`note`. An optional `label` gives a short description for smaller screens.
+If you supply `syntax` or `example`, leave out the command name. The
+registry checks guides when it loads commands, so incomplete metadata is
+reported before the first keystroke. The metadata affects discovery only.
+A host supplying a review command still implements its own review, data
+collection and confirmation.
 The resolved spec returned by `Lemieux.Conversation.Command.spec!/1` now
 also includes `module` and `guide`. Consumers matching the whole map can
 pattern match just the keys they use.

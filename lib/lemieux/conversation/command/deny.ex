@@ -23,6 +23,7 @@ defmodule Lemieux.Conversation.Command.Deny do
   def spec do
     %{
       guide: %{
+        label: "Decline a waiting tool call",
         group: "Activity",
         intent: :act,
         note: "Refuse the oldest waiting call. A reason is returned to the model.",

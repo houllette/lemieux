@@ -9,6 +9,7 @@ defmodule Lemieux.Conversation.Command.Usage do
   def spec,
     do: %{
       guide: %{
+        label: "Check account quotas",
         group: "Context",
         intent: :act,
         note:

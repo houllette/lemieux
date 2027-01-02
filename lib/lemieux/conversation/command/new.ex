@@ -16,6 +16,7 @@ defmodule Lemieux.Conversation.Command.New do
   def spec,
     do: %{
       guide: %{
+        label: "Start a new session",
         group: "Session",
         intent: :act,
         note: "Start a fresh session here. The current one remains available to resume."

@@ -24,6 +24,7 @@ defmodule Lemieux.Conversation.Command.Unsteer do
   def spec do
     %{
       guide: %{
+        label: "Withdraw a queued steer",
         group: "Activity",
         intent: :act,
         note: "Withdraw the pending steering message before the next request consumes it."

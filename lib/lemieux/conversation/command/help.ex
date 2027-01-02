@@ -22,6 +22,7 @@ defmodule Lemieux.Conversation.Command.Help do
   def spec,
     do: %{
       guide: %{
+        label: "Find commands and keys",
         group: "Help",
         intent: :inspect,
         note: "Browse commands, skills, current key bindings and documentation.",

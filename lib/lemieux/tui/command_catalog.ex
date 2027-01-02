@@ -271,6 +271,10 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp cue(item, syntax, example, note),
       do: %{item | guide: %{syntax: syntax, example: example, note: note}}
 
+    @doc "A narrow menu label. The full description stays searchable in the guide."
+    @spec label(item :: map()) :: String.t()
+    def label(item), do: item.guide[:label] || item.description
+
     @doc "Build the exact syntax, including the slash, for a command or skill."
     @spec syntax(item :: map()) :: String.t()
     def syntax(item), do: String.trim_trailing("/#{item.name} #{item.guide[:syntax]}")

@@ -142,25 +142,15 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     defp item(command, g, look) do
       width = g.list.width - 4
       name = Responsive.fit("/" <> command.name, width)
-      detail = if g.detail.width > 0, do: group(command), else: compact_label(command)
+      detail = if g.detail.width > 0, do: group(command), else: CommandCatalog.label(command)
       gap = max(min(15, div(width, 2)) - Width.of(name), 2)
-      tail = Responsive.fit(detail, width - Width.of(name) - gap)
+      tail = Responsive.fit(Screen.printable(detail), width - Width.of(name) - gap)
 
       Line.new([
         Span.new(name, style: look.text),
         Span.new(String.duplicate(" ", gap) <> tail, style: look.hint)
       ])
     end
-
-    defp compact_label(%{module: Command.Model}), do: "Switch model"
-    defp compact_label(%{module: Command.Resume}), do: "Find a previous session"
-    defp compact_label(%{module: Command.Plan}), do: "Plan in read-only chat"
-    defp compact_label(%{module: Command.Team}), do: "Set up or inspect a team"
-    defp compact_label(%{module: Command.Diff}), do: "Browse local changes"
-    defp compact_label(%{module: Command.Tools}), do: "Manage session tools"
-    defp compact_label(%{module: Command.Context}), do: "Inspect context usage"
-    defp compact_label(%{module: Command.Help}), do: "Find commands and keys"
-    defp compact_label(command), do: command.description
 
     defp group(%{module: nil, tab: "All commands"}), do: "Bundled"
     defp group(%{module: nil, tab: tab}), do: tab
@@ -191,7 +181,8 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
             look :: WizardStyle.t()
           ) :: [Line.t()]
     def detail_rows(state, item, width, look) do
-      current = fact(state, item)
+      facts = facts(state, item)
+      current = if facts != [], do: Enum.join(facts, " · ")
       example = CommandCatalog.example(item)
       aliases = Enum.map_join(item.aliases, "  ", &("/" <> &1))
       related = Enum.join(Map.get(item, :related, []), " ")
@@ -224,57 +215,65 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
 
     defp forms(_, _), do: []
 
-    defp fact(state, %{module: Command.Model}) do
+    defp facts(state, %{module: Command.Model}) do
       count = length(state.catalog.models)
-      "#{state.conversation.model} · #{count} #{if count == 1, do: "model", else: "models"}"
+      [state.conversation.model, "#{count} #{if count == 1, do: "model", else: "models"}"]
     end
 
-    defp fact(state, %{module: Command.Effort}),
-      do: "Current · #{state.conversation.reasoning_effort}"
+    defp facts(state, %{module: Command.Effort}),
+      do: ["Current · #{state.conversation.reasoning_effort}"]
 
-    defp fact(state, %{module: Command.Provider}), do: "Current · #{state.conversation.model}"
-    defp fact(state, %{module: Command.Theme}), do: "Current · #{TUI.Screen.theme(state).name}"
+    defp facts(state, %{module: Command.Provider}), do: ["Current · #{state.conversation.model}"]
+    defp facts(state, %{module: Command.Theme}), do: ["Current · #{TUI.Screen.theme(state).name}"]
 
-    defp fact(state, %{module: m}) when m in [Command.Approve, Command.Deny],
-      do: "#{length(state.conversation.approvals)} waiting"
+    defp facts(state, %{module: m}) when m in [Command.Approve, Command.Deny],
+      do: ["#{length(state.conversation.approvals)} waiting"]
 
-    defp fact(_state, %{module: Command.Plan}), do: "Read-only · uses model"
-    defp fact(_state, %{module: Command.Review}), do: "Uses model · report is local"
-    defp fact(_state, %{module: Command.Diff}), do: "Local · no model request"
-    defp fact(_state, %{module: Command.Shell}), do: "Shared with your next message"
-    defp fact(_state, %{module: Command.Init}), do: "Uses model · may edit AGENTS.md"
-    defp fact(_state, %{module: Command.Usage}), do: "Provider account request"
-    defp fact(_state, %{module: Command.Feedback}), do: "Local · review before saving"
-    defp fact(_state, %{module: nil} = item), do: group(item) <> " skill · uses model"
-    defp fact(_, _), do: nil
+    defp facts(_, %{module: Command.Plan}), do: ["Read-only", "uses model"]
+    defp facts(_, %{module: Command.Review}), do: ["Uses model", "report is local"]
+    defp facts(_, %{module: Command.Diff}), do: ["Local", "no model request"]
+    defp facts(_, %{module: Command.Shell}), do: ["Shared with your next message"]
+    defp facts(_, %{module: Command.Init}), do: ["Uses model", "may edit AGENTS.md"]
+    defp facts(_, %{module: Command.Usage}), do: ["Provider account request"]
+    defp facts(_, %{module: Command.Feedback}), do: ["Local", "review before saving"]
+    defp facts(_, %{module: nil} = item), do: [group(item) <> " skill", "uses model"]
+    defp facts(_, _), do: []
 
     defp footer(_, %{footer: %{height: 0}}, _), do: []
 
-    defp footer(_, %{current: nil, footer: rect}, look),
-      do: [{%Paragraph{text: "Edit your search · Esc clear", style: look.hint}, rect}]
+    defp footer(state, %{current: nil, footer: rect}, look) do
+      hint =
+        Responsive.hints(["Edit your search", "#{Input.dismiss_label(state)} clear"], rect.width)
+
+      [{%Paragraph{text: hint, style: look.hint}, rect}]
+    end
 
     defp footer(state, g, look) do
-      label = "[#{Input.submit_label(state)} #{g.current.action}]"
+      key = Input.submit_label(state)
+      label = "[#{key} #{g.current.action}]"
+      label = if Width.of(label) <= g.footer.width, do: label, else: "[#{key}]"
       button = %{g.footer | width: min(Width.of(label), g.footer.width)}
       tips = %{g.footer | x: button.x + button.width, width: g.footer.width - button.width}
-      context = if g.detail.width == 0, do: fact(state, g.current.command)
-
-      hint = footer_hint(state, g, context)
+      context = if g.detail.width == 0, do: facts(state, g.current.command), else: []
+      hint = footer_hints(state, g, context) |> Responsive.hints(tips.width - 2)
 
       [
         {%Paragraph{text: label, style: look.primary}, button},
-        {%Paragraph{text: Responsive.fit(hint, tips.width), style: look.hint}, tips}
+        {%Paragraph{text: "  " <> hint, style: look.hint}, tips}
       ]
     end
 
-    defp footer_hint(_, %{tab: "Quick", detail: %{width: 0}}, context),
-      do: if(context, do: "  Shift-Tab all · " <> context, else: "  Shift-Tab all")
+    defp footer_hints(_, %{tab: "Quick", detail: %{width: 0}}, context),
+      do: ["Shift-Tab all" | context]
 
-    defp footer_hint(_, _, context) when is_binary(context), do: "  " <> context
+    defp footer_hints(_, _, [_ | _] = context), do: context
 
-    defp footer_hint(state, _, _),
-      do:
-        "  #{Input.complete_label(state)} fill · Shift-Tab switch · #{Input.dismiss_label(state)} clear"
+    defp footer_hints(state, _, []),
+      do: [
+        "#{Input.complete_label(state)} fill",
+        "Shift-Tab switch",
+        "#{Input.dismiss_label(state)} clear"
+      ]
 
     @picker_titles %{
       Command.Model => "Model",

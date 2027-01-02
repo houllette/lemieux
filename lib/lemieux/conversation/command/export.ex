@@ -28,6 +28,7 @@ defmodule Lemieux.Conversation.Command.Export do
   def spec do
     %{
       guide: %{
+        label: "Save chat as Markdown",
         group: "Session",
         intent: :review,
         note: "Save the conversation as Markdown. Check the destination before writing.",

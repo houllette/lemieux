@@ -26,6 +26,7 @@ defmodule Lemieux.Conversation.Command.Tools do
   def spec do
     %{
       guide: %{
+        label: "Manage session tools",
         group: "Tools",
         intent: :inspect,
         note: "Inspect local and MCP tools. Changes apply to future requests in this session.",

@@ -18,6 +18,7 @@ defmodule Lemieux.Conversation.Command.Resume do
   def spec do
     %{
       guide: %{
+        label: "Find a previous session",
         group: "Session",
         intent: :inspect,
         note: "Search this folder first, or include sessions in other workspaces.",

@@ -20,6 +20,7 @@ defmodule Lemieux.Conversation.Command.Copy do
   def spec,
     do: %{
       guide: %{
+        label: "Copy the latest response",
         group: "Session",
         intent: :act,
         note: "Copy the latest reply. Use source for the original Markdown and JSON.",

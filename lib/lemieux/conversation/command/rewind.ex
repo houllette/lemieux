@@ -22,6 +22,7 @@ defmodule Lemieux.Conversation.Command.Rewind do
   def spec do
     %{
       guide: %{
+        label: "Review changes by turn",
         group: "Changes",
         intent: :review,
         note:

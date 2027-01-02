@@ -276,7 +276,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       rest = %{rect | x: rect.x + width, width: rect.width - width}
 
-      hint = state.modal.notice || hint(view, state)
+      hint = state.modal.notice || hint(view, state, rest.width - 2)
 
       help =
         {nil, %Paragraph{text: Responsive.fit("  " <> hint, rest.width), style: view.look.hint},
@@ -285,22 +285,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       [button, help]
     end
 
-    defp hint(view, %{modal: m} = state) do
+    defp hint(view, %{modal: m} = state, width) do
       close = if m.compact?, do: "cancel", else: "close"
       tabs = if length(m.sections) > 1, do: "#{Input.complete_label(state)} sections"
-      clear = if m.query != "", do: "Ctrl-U clear filter"
+      clear = if m.query != "", do: "Ctrl-U clear"
+      back = if m.detail? and length(m.rows) > 1 and view.action != :back, do: "← list"
 
-      ["#{Input.dismiss_label(state)} #{close}", navigation(view, m), clear, tabs]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" · ")
+      ["#{Input.dismiss_label(state)} #{close}", back, tabs, clear | navigation(view, m)]
+      |> Responsive.hints(width)
     end
 
-    defp navigation(%{scrolling?: true, last: n}, %{rows: [_]}) when n > 0, do: "↑↓ scroll"
-    defp navigation(%{scrolling?: true, last: n}, _) when n > 0, do: "↑↓ scroll · ← list"
-    defp navigation(_, %{detail?: true, rows: [_, _ | _]}), do: "← list"
-    defp navigation(%{scrolling?: true}, _), do: nil
-    defp navigation(_, %{compact?: true}), do: "↑↓ select · → details"
-    defp navigation(_, _), do: "PgUp/PgDn · → details"
+    defp navigation(%{scrolling?: true, last: n}, _) when n > 0, do: ["↑↓ scroll"]
+    defp navigation(%{scrolling?: true}, _), do: []
+    defp navigation(_, %{compact?: true}), do: ["↑↓ select", "→ details"]
+    defp navigation(_, _), do: ["PgUp/PgDn", "→ details"]
 
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, view.title, view.look, view.items)

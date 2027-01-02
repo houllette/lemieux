@@ -12,6 +12,7 @@ defmodule Lemieux.Conversation.Command.Priority do
   def spec do
     %{
       guide: %{
+        label: "Choose service tier",
         group: "Model",
         intent: :inspect,
         note: "Compare service tiers for the next request. Faster service may cost more.",

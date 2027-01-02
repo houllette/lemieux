@@ -36,8 +36,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
         %{
           label: "/" <> item.name,
           aliases: item.aliases,
-          summary: item.description,
-          search: Enum.join([item.guide.group, item.tab, item.guide[:syntax] | forms], " "),
+          summary: CommandCatalog.label(item),
+          search:
+            Enum.join(
+              [item.description, item.guide.group, item.tab, item.guide[:syntax] | forms],
+              " "
+            ),
           detail: {:command, Map.put(item, :forms, forms)},
           fill: "/" <> item.name <> suffix
         }

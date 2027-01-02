@@ -41,6 +41,7 @@ defmodule Lemieux.Conversation.Command.Provider do
   def spec do
     %{
       guide: %{
+        label: "Switch provider",
         group: "Model",
         intent: :choose,
         note: "Switch connections and load the models that provider offers.",

@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Compact do
   def spec,
     do: %{
       guide: %{
+        label: "Summarize earlier messages",
         group: "Context",
         intent: :act,
         note: "Summarize earlier messages to free context. This can use the model."

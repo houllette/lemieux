@@ -25,6 +25,7 @@ defmodule Lemieux.Conversation.Command.Init do
   def spec,
     do: %{
       guide: %{
+        label: "Ask model for AGENTS.md",
         group: "Memory",
         intent: :act,
         note: "Ask the model to inspect this repository and draft AGENTS.md."

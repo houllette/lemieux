@@ -29,6 +29,7 @@ defmodule Lemieux.Conversation.Command.Redo do
   def spec do
     %{
       guide: %{
+        label: "Reapply an undone change",
         group: "Changes",
         intent: :review,
         note: "Preview the files from the last undo. Later edits can block a restore.",

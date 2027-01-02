@@ -18,6 +18,7 @@ defmodule Lemieux.Conversation.Command.Name do
   def spec do
     %{
       guide: %{
+        label: "Rename this session",
         group: "Session",
         intent: :inspect,
         note: "Show the session label or choose a more recognizable name.",

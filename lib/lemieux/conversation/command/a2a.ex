@@ -11,6 +11,7 @@ defmodule Lemieux.Conversation.Command.A2A do
   def spec,
     do: %{
       guide: %{
+        label: "Browse or message peers",
         group: "Planning",
         intent: :inspect,
         note: "List configured peers. Asking a peer sends it the supplied message.",

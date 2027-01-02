@@ -48,6 +48,7 @@ defmodule Lemieux.Conversation.Command.Undo do
   def spec do
     %{
       guide: %{
+        label: "Review last turn’s files",
         group: "Changes",
         intent: :review,
         note: "Preview the last turn’s checkpoint. Force may overwrite later edits.",

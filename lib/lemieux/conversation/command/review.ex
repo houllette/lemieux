@@ -19,6 +19,7 @@ defmodule Lemieux.Conversation.Command.Review do
   def spec,
     do: %{
       guide: %{
+        label: "Review Git changes",
         group: "Changes",
         intent: :review,
         note:

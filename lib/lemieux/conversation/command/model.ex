@@ -42,6 +42,7 @@ defmodule Lemieux.Conversation.Command.Model do
   def spec do
     %{
       guide: %{
+        label: "Switch model",
         group: "Model",
         intent: :choose,
         note:

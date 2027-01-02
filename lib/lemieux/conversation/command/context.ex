@@ -15,6 +15,7 @@ defmodule Lemieux.Conversation.Command.Context do
   def spec,
     do: %{
       guide: %{
+        label: "Inspect context usage",
         group: "Context",
         intent: :inspect,
         note: "See how much of the context window is used, and what contributed."

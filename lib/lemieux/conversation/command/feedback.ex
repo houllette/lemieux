@@ -24,6 +24,7 @@ defmodule Lemieux.Conversation.Command.Feedback do
   def spec do
     %{
       guide: %{
+        label: "Record feedback locally",
         group: "Feedback",
         intent: :inspect,
         note:

@@ -65,6 +65,19 @@ defmodule Lemieux.TUI.Responsive do
   @spec fit_tail(text :: String.t(), width :: integer()) :: String.t()
   def fit_tail(text, width), do: text |> String.reverse() |> fit(width) |> String.reverse()
 
+  @doc "Show complete key hints in priority order, skipping any that no longer fit."
+  @spec hints(parts :: [String.t() | nil], width :: integer()) :: String.t()
+  def hints(parts, width) do
+    Enum.reduce(parts, "", fn
+      part, acc when part in [nil, ""] ->
+        acc
+
+      part, acc ->
+        next = if acc == "", do: part, else: acc <> " · " <> part
+        if Width.of(next) <= width, do: next, else: acc
+    end)
+  end
+
   @doc "Packs complete labelled values in order; an individually over-wide value gets an ellipsis."
   @spec pages(items :: [{atom(), String.t()}], width :: non_neg_integer()) :: [
           {[atom()], String.t()}

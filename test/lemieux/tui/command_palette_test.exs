@@ -8,7 +8,7 @@ defmodule Lemieux.TUI.CommandPaletteTest do
   alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.TUI
-  alias Lemieux.TUI.Composer
+  alias Lemieux.TUI.{Composer, Width}
 
   defmodule HostModel do
     @behaviour Command
@@ -46,6 +46,8 @@ defmodule Lemieux.TUI.CommandPaletteTest do
       assert %{group: group, intent: intent, note: note} = spec[:guide], spec.name
       assert intent in [:inspect, :choose, :input, :review, :act]
       assert group != "" and String.length(note) > 12
+      assert is_binary(spec.guide[:label]), spec.name
+      assert Width.of(spec.guide.label) in 4..27, spec.name
       if spec.accepts_arguments?, do: assert(is_binary(spec.guide[:syntax]), spec.name)
     end
   end
@@ -56,15 +58,23 @@ defmodule Lemieux.TUI.CommandPaletteTest do
     assert Enum.map(suggestions(state).items, &(String.split(&1) |> hd())) ==
              ~w(/model /resume /plan /team /diff /tools /context /help)
 
-    assert paint(resize(state, 48, 16)) =~ "All commands"
-    assert paint(resize(state, 48, 16)) =~ "Shift-Tab all"
-    assert paint(resize(state, 48, 16)) =~ "Enter"
+    quick = paint(resize(state, 48, 16))
+    assert quick =~ "All commands"
+    assert quick =~ "Shift-Tab all · test:model"
+    assert quick =~ "Enter"
+    refute quick =~ "test:model · "
     all = press(state, "back_tab")
     assert all.command_tab == "All commands"
     expected = Enum.map(Composer.command_definitions(all), &("/" <> &1.name))
     {seen, _} = Enum.map_reduce(expected, all, fn _, s -> {select_name(s), press(s, "down")} end)
     assert Enum.sort(seen) == Enum.sort(expected)
     assert length(Enum.uniq(seen)) == length(expected)
+  end
+
+  test "narrow help keeps the key to other sections and drops incomplete hints" do
+    help = tui() |> command("/help") |> resize(48, 16) |> paint()
+    assert help =~ "[Enter Details]  Esc close · Tab sections"
+    refute help =~ "→ de…"
   end
 
   test "a custom command owns its aliases, argument behavior and help, even over a quick name" do

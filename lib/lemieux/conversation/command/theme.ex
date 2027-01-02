@@ -14,6 +14,7 @@ defmodule Lemieux.Conversation.Command.Theme do
   def spec do
     %{
       guide: %{
+        label: "Preview screen themes",
         group: "Appearance",
         intent: :choose,
         note: "Preview the terminal palette before applying it.",
