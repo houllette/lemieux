@@ -28,6 +28,12 @@ defmodule Lemieux.Contribution do
   @enforce_keys [:namespace, :module, :state]
   defstruct @enforce_keys ++ [commands: %{}]
   @type t :: %__MODULE__{namespace: String.t(), module: module(), state: term(), commands: map()}
+  @typedoc "A declared local command with its namespace, name and kind."
+  @type local_command :: {String.t(), String.t(), :observe | :cancel}
+
+  @typedoc "Bounded status values and declared commands from one session runtime."
+  @type overview :: %{statuses: [map()], commands: [local_command()]}
+
   @type status :: %{
           optional(:message) => String.t(),
           optional(:badge) => String.t(),

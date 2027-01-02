@@ -59,8 +59,14 @@ commands: %{"cancel" => :cancel})` to `harness.contributions`. Implement
 see `Lemieux.Contribution` for startup and teardown ownership.
 
 `Session.extension_status/1` and `Session.extension_command/4` use the current
-session environment. `/status` and `/status my_extension cancel` run outside the
-terminal draw loop. `mix lmx status` and `mix lmx status my_extension cancel`
+session environment. To build a picker, `Session.extension_overview/1` collects
+status and lists the available `{namespace, name, kind}` tuples from the same
+runtime without invoking any commands. In the terminal, `/status` opens that
+report. Selecting a permitted action fills the composer so you can review
+the arguments before running `/status my_extension cancel`. Status and
+commands run outside the draw loop.
+
+`mix lmx status` and `mix lmx status my_extension cancel`
 inspect currently selected configuration without starting a session, connecting
 MCP or sending a model request. Selected extensions still execute trusted
 initialization code. Callback code is never restored from a transcript.

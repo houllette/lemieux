@@ -12,17 +12,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def open(%{session: session} = state),
       do:
         Reports.read(state, "Extensions", fn ->
-          report(session, Session.extension_status(session))
+          report(Session.extension_overview(session))
         end)
 
-    defp report(_, []), do: {:rows, [CommandResult.row("Extensions", Contribution.format([]))]}
+    defp report(%{statuses: []}),
+      do: {:rows, [CommandResult.row("Extensions", Contribution.format([]))]}
 
-    defp report(session, statuses) do
+    defp report(%{statuses: statuses, commands: available}) do
       rows = statuses |> Enum.map(&entry/1) |> Enum.sort_by(&rank(&1.role))
 
       commands =
-        session
-        |> Session.extension_commands()
+        available
         |> Enum.sort_by(fn {_, _, kind} -> kind == :cancel end)
         |> Enum.map(&action/1)
 

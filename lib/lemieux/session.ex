@@ -225,6 +225,7 @@ defmodule Lemieux.Session do
   alias Lemieux.Session.Boot
   alias Lemieux.Session.Calls
   alias Lemieux.Session.Configuration
+  alias Lemieux.Session.Contributions
   alias Lemieux.Session.Document
   alias Lemieux.Session.DocumentRequest
   alias Lemieux.Session.Mailbox
@@ -1414,17 +1415,11 @@ defmodule Lemieux.Session do
 
   @doc "Provider-free bounded extension status, evaluated outside the session process."
   @spec extension_status(session :: session()) :: [map()]
-  def extension_status(session) do
-    {runtime, context} = GenServer.call(session, :contribution_context)
-    ContributionRuntime.status(runtime, context)
-  end
+  defdelegate extension_status(session), to: Contributions, as: :status
 
-  @doc "Names and kinds of available local extension commands, without running them."
-  @spec extension_commands(session :: session()) :: [{String.t(), String.t(), :observe | :cancel}]
-  def extension_commands(session) do
-    {runtime, _} = GenServer.call(session, :contribution_context)
-    ContributionRuntime.commands(runtime)
-  end
+  @doc "Status and declared local actions from the same runtime. No action is run."
+  @spec extension_overview(session :: session()) :: Lemieux.Contribution.overview()
+  defdelegate extension_overview(session), to: Contributions, as: :overview
 
   @doc "Run an explicitly declared local observation or cancellation command; never grants approval."
   @spec extension_command(
@@ -1433,10 +1428,9 @@ defmodule Lemieux.Session do
           name :: String.t(),
           args :: String.t()
         ) :: {:ok, map()} | {:error, atom()}
-  def extension_command(session, namespace, name, args \\ "") do
-    {runtime, context} = GenServer.call(session, :contribution_context)
-    ContributionRuntime.command(runtime, namespace, name, args, context)
-  end
+  defdelegate extension_command(session, namespace, name, args \\ ""),
+    to: Contributions,
+    as: :command
 
   @doc """
   Records a bounded host notification at an idle boundary, once per event id.

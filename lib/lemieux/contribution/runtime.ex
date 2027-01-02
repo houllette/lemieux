@@ -60,7 +60,7 @@ defmodule Lemieux.Contribution.Runtime do
   end
 
   @doc "Only names and kinds of active local commands, without invoking any callback."
-  @spec commands(runtime :: pid() | nil) :: [{String.t(), String.t(), :observe | :cancel}]
+  @spec commands(runtime :: pid() | nil) :: [Contribution.local_command()]
   def commands(nil), do: []
 
   def commands(runtime) do
