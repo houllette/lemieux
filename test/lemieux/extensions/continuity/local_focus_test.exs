@@ -2,7 +2,7 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
   use ExUnit.Case, async: true
 
   import LemieuxTest.ContinuityFixtures
-  alias Lemieux.Extensions.Continuity
+  alias Lemieux.Extensions.{Continuity, Planning, Workflow}
   alias Lemieux.Extensions.Continuity.EpisodeReader
   alias Lemieux.Memory
   alias Lemieux.Memory.Episodes.Local
@@ -45,6 +45,33 @@ defmodule Lemieux.Extensions.Continuity.LocalFocusTest do
     assert cut(session) == c.summary
     assert Session.summarized_entry_ids(session, [id]) == [id]
     {session, entry}
+  end
+
+  test "a projected draft preserves the authored trigger for certified read-only memory", c do
+    {session, _} = checkpoint(c)
+    GenServer.stop(session)
+    {Continuity, opts} = local()
+    readonly = Keyword.put(opts, :agent_memory, mode: :session, access: :read_only)
+    extensions = [Planning, Workflow, {Continuity, readonly}]
+    {session, provider} = open(c, answers(1), extensions: extensions, resume: c.id)
+    assert {:ok, _} = Workflow.enter(session, "planning", %{"discovery" => true})
+    assert {:ok, _} = Planning.new(session, [%{"title" => "Check data", "status" => "pending"}])
+    prompt = say(session, "Which format for job 17?")
+    receipt = verified(session)
+    assert receipt["trigger_id"] == prompt.id
+    assert receipt["reason"] == "active_task"
+    assert receipt["delivered"]
+    assert [request] = Scripted.requests(provider)
+    assert [quote] = injected(request)
+    assert quote =~ c.original
+    assert Enum.any?(request.tools, &(Lemieux.Tool.name(&1) == "agent_memory"))
+
+    assert Enum.any?(
+             request.entries,
+             &(&1.meta["synthetic"] && &1.payload["text"] =~ "Check data")
+           )
+
+    GenServer.stop(session)
   end
 
   test "one task-specific checkpoint survives tool capture, a cut and a restart", c do

@@ -293,12 +293,28 @@ defmodule Lemieux.Extensions.SourceMemory do
     end
   end
 
+  # Only an uncommitted plan reminder is transparent. A different
+  # synthetic, redacted or ineligible user turn must still stop the scan.
+  @doc false
+  @spec recent(entries :: [Entry.t()]) :: [Entry.t()]
+  def recent(entries) do
+    entries
+    |> Enum.reverse()
+    |> Enum.drop_while(fn
+      %Entry{type: :user, seq: 0, meta: %{"synthetic" => true, "planning_context" => true}} ->
+        true
+
+      _ ->
+        false
+    end)
+  end
+
   # Job inputs remain applicable through failed tools and derived lookups.
   # Only the newest matching entry can trigger a workflow. Looking past
   # an ineligible follow-up could apply an earlier prompt to an unrelated wake.
   defp trigger(entries, mode) do
     types = trigger_types(mode)
-    entry = entries |> Enum.reverse() |> Enum.find(&(&1.type in types))
+    entry = entries |> recent() |> Enum.find(&(&1.type in types))
 
     case entry do
       %Entry{type: :tool_result} ->

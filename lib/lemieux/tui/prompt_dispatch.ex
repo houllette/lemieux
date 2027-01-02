@@ -19,8 +19,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
             session: pid(),
             queued?: boolean(),
             notes: [String.t()],
-            waiting: {:prepare, Task.t()} | {:reply, :gen_server.request_id()}
+            waiting: {:workflow | :prepare, Task.t()} | {:reply, :gen_server.request_id()}
           }
+
+    @doc "Reserves dispatch for a workflow command until it returns its prompt or status."
+    @spec workflow(state :: TUI.t(), work :: (-> term())) :: TUI.t()
+    def workflow(state, work) do
+      task =
+        async(state, fn ->
+          try do
+            work.()
+          catch
+            :exit, _reason -> {:said, "The session did not answer the workflow command."}
+          end
+        end)
+
+      dispatch = %{session: state.session, queued?: false, notes: [], waiting: {:workflow, task}}
+      put_in(state.history[:dispatch], dispatch)
+    end
+
+    defp async(%{resume: %{task_supervisor: nil}}, work), do: Task.async(work)
+    defp async(state, work), do: Task.Supervisor.async_nolink(state.resume.task_supervisor, work)
 
     @doc "Starts prompt dispatch with any consumed context notes."
     @spec start(
@@ -50,12 +69,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         prepare ->
           work = fn -> prepare(prepare, session, text, opts) end
 
-          task =
-            case state.resume.task_supervisor do
-              nil -> Task.async(work)
-              supervisor -> Task.Supervisor.async_nolink(supervisor, work)
-            end
-
+          task = async(state, work)
           put_in(state.history[:dispatch], Map.put(dispatch, :waiting, {:prepare, task}))
       end
     end
@@ -80,6 +94,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc "Incorporates a dispatch reply into the current terminal state."
     @spec receive_reply(state :: TUI.t(), message :: term()) :: TUI.t()
+    def receive_reply(%{history: %{dispatch: %{waiting: {:workflow, _}}}} = state, _message),
+      do: state
+
     def receive_reply(
           %{history: %{dispatch: %{waiting: {:prepare, task}} = dispatch}} = state,
           message
@@ -101,7 +118,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec cancel(state :: TUI.t()) :: TUI.t()
     def cancel(%{history: %{dispatch: %{waiting: waiting} = dispatch}} = state) do
       case waiting do
-        {:prepare, task} -> Task.shutdown(task, :brutal_kill)
+        {kind, task} when kind in [:workflow, :prepare] -> Task.shutdown(task, :brutal_kill)
         {:reply, request} -> :gen_server.receive_response(request, 0)
       end
 

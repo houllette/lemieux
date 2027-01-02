@@ -2,6 +2,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.TeamModelChoices do
     @moduledoc "Shared model choices for the team command and the Tasks panel."
 
+    alias Lemieux.CLI.TeamPlan
     alias Lemieux.Conversation
     alias Lemieux.Conversation.Command
     alias Lemieux.TUI.Choices
@@ -43,6 +44,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp choices(catalog, :lead), do: catalog.team_model_choices
     defp choices(catalog, :model), do: @modes ++ choices(catalog, :lead)
+
+    @doc "The model supporting an effort override. Auto can select a different route for each role."
+    @spec effort_model(choice :: String.t(), lead :: String.t()) :: String.t() | nil
+    def effort_model("auto", _lead), do: nil
+    def effort_model("lead", lead), do: lead
+    def effort_model(model, _lead), do: model
+
+    @doc "Permitted levels from the host's model catalog, without launching a candidate session."
+    @spec efforts(state :: map(), model :: String.t() | nil) :: [String.t()]
+    def efforts(%{resume: %{team_setup: %{efforts: levels}}} = state, model)
+        when is_binary(model) do
+      policy = Choices.command_policy(state)
+
+      for level <- levels.(model),
+          TeamPlan.effort?(level),
+          allowed?(policy, {:set_reasoning_effort, level}),
+          uniq: true,
+          do: level
+    end
+
+    def efforts(_, _), do: []
 
     # An exact spec wins even if a gateway offers it as part of another
     # name. Filter permissions afterwards so denying the exact target

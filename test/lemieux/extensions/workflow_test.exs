@@ -106,6 +106,66 @@ defmodule Lemieux.Extensions.WorkflowTest do
     assert reason =~ "approved plan changed"
   end
 
+  test "discovery projects only its draft across resume and protects the agreed outcome", %{
+    tmp_dir: dir
+  } do
+    {session, _provider, opts} = start(dir, [])
+
+    assert {:ok, _} =
+             Planning.new(session, [%{"title" => "Unrelated work", "status" => "pending"}])
+
+    assert {:ok, _} = Workflow.enter(session, "planning", %{"discovery" => true})
+    request = Lemieux.Request.new("test:model")
+    assert {:ok, ^request} = Planning.prepare(request, %{session: session})
+    assert {:error, :no_plan_to_approve} = Workflow.approve(session)
+
+    brief = %{"goal" => "Read invoices", "success" => "", "constraints" => "Keep the API"}
+    command = %{"action" => "new", "tasks" => [], "brief" => brief}
+    assert {:ok, _} = Planning.replace(session, command)
+    id = SessionFixtures.stop_and_return_id(session)
+    assert {:ok, resumed} = Lemieux.resume_session(Keyword.put(opts, :resume, id))
+    context = %{session: resumed}
+    assert {:ok, %{entries: [entry]}} = Planning.prepare(request, context)
+    assert entry.payload["text"] =~ "Read invoices"
+    assert {:ok, prepared} = Workflow.prepare(request, context)
+    assert prepared.system =~ "one question"
+    assert {:error, :no_plan_to_approve} = Workflow.approve(resumed)
+
+    tasks = [%{"title" => "Verify invoice search", "status" => "pending"}]
+    assert {:ok, plan} = Planning.set(resumed, tasks)
+    assert {:ok, _} = Workflow.approve(resumed, plan.revision)
+
+    change = %{
+      "action" => "set",
+      "tasks" => tasks,
+      "brief" => %{brief | "constraints" => "Break the API"}
+    }
+
+    assert {:deny, _} = Workflow.check(%{name: "todo", arguments: change}, context)
+
+    progress = %{
+      "action" => "update",
+      "id" => "t2",
+      "status" => "in_progress",
+      "revision" => plan.revision
+    }
+
+    assert :allow = Workflow.check(%{name: "todo", arguments: progress}, context)
+  end
+
+  test "end keeps a draft inspectable without presenting it as work to do", %{tmp_dir: dir} do
+    {session, _provider, _opts} = start(dir, [])
+    assert {:ok, _} = Workflow.enter(session, "planning", %{"discovery" => true})
+
+    assert {:ok, saved} =
+             Planning.new(session, [%{"title" => "Check invoices", "status" => "pending"}])
+
+    assert {:ok, _} = Workflow.enter(session, "idle")
+    assert {:ok, ^saved} = Planning.read(session)
+    request = Lemieux.Request.new("test:model")
+    assert {:ok, ^request} = Planning.prepare(request, %{session: session})
+  end
+
   test "resume retains review restrictions under the new host", %{tmp_dir: dir} do
     {session, _provider, opts} = start(dir, [])
     assert {:ok, _document} = Workflow.enter(session, "review", %{"target" => "staged"})

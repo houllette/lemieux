@@ -44,6 +44,36 @@ defmodule Lemieux.TUI.ToolPresentationTest do
     end
   end
 
+  test "saved discovery receipts surface the brief and proposed steps without execution counters" do
+    brief = %{"goal" => "Improve navigation", "success" => "", "constraints" => "Entire app"}
+    call = %{id: "draft", name: "todo", arguments: %{"action" => "set", "brief" => brief}}
+
+    for tasks <- [[], [List.last(@tasks)]] do
+      payload =
+        put_in(
+          todo_result(call.id, 3, tasks).payload,
+          ["structured_content", "plan", "brief"],
+          brief
+        )
+
+      assert {:replace, rows} = ToolText.result(call, payload, Theme.dark())
+      assert Renderer.check_rows(rows, call.id) == :ok
+      text = rendered(rows, Theme.dark())
+      assert text =~ "Plan draft"
+      assert text =~ "Goal: Improve navigation"
+      assert text =~ "Scope: Entire app"
+      assert text =~ "F5"
+      if tasks != [], do: assert(text =~ "1 proposed step")
+
+      for noise <- ["No tasks", "complete", "Pending", "Open for discussion"],
+          do: refute(text =~ noise)
+
+      execution = put_in(payload, ["structured_content", "draft"], false)
+      assert {:replace, rows} = ToolText.result(call, execution, Theme.dark())
+      assert rendered(rows, Theme.dark()) =~ "Todo List"
+    end
+  end
+
   test "todo status rows wrap long titles and historical text-only receipts remain readable" do
     call = %{id: "todo-1", name: "todo", arguments: %{"action" => "list"}}
     title = "Inspect runtime, TUI, and test paths for concrete efficiency opportunities"

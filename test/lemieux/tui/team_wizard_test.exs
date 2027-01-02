@@ -7,6 +7,7 @@ defmodule Lemieux.TUI.TeamWizardTest do
   alias Lemieux.Agent.Team
   alias Lemieux.CLI.{Options, ProviderMux, Runtime, SessionSummary, TeamPlan}
   alias Lemieux.CLI.TUI, as: Host
+  alias Lemieux.Extensions.Workflow
   alias Lemieux.Providers.Scripted
   alias Lemieux.Session
   alias Lemieux.Tool
@@ -22,6 +23,10 @@ defmodule Lemieux.TUI.TeamWizardTest do
     defdelegate run(agent, request, emit), to: Scripted
     @impl true
     def available_models(_agent, _opts), do: ~w(planner:expert peer:worker)
+    @impl true
+    def reasoning_efforts(_, "planner:expert"), do: ~w(medium high)
+    def reasoning_efforts(_, "peer:worker"), do: ~w(low medium)
+    def reasoning_efforts(_, _), do: []
   end
 
   @goal "Diagnose search latency"
@@ -34,10 +39,10 @@ defmodule Lemieux.TUI.TeamWizardTest do
     Scripted.tool_call(id, "todo", %{"action" => "new", "tasks" => [task]})
   end
 
-  defp launch(ctx, script, flags) do
+  defp launch(ctx, script, flags, solo \\ []) do
     {Scripted, lead} = planner = Scripted.new(script)
     {Scripted, worker} = member = Scripted.new([Scripted.complete("Confirmed cache miss")])
-    direct = Scripted.new([])
+    direct = Scripted.new(solo)
     routes = [{"planner", {Catalog, lead}}, {"peer", {Catalog, worker}}]
     args = ["--config", "none", "--no-sandbox", "--model", "test:base" | flags]
     {:ok, options} = Options.parse(args, command: :tui)
@@ -86,7 +91,7 @@ defmodule Lemieux.TUI.TeamWizardTest do
               __STACKTRACE__
   end
 
-  defp brief(app) do
+  defp brief(app, adjust \\ []) do
     keys = [
       "enter",
       {:paste, @done},
@@ -95,12 +100,18 @@ defmodule Lemieux.TUI.TeamWizardTest do
       "enter",
       "enter",
       {:paste, "planner:expert"},
+      adjust[:lead],
       "enter",
       {:paste, "peer:worker"},
+      adjust[:member],
       "enter"
     ]
 
-    await(app, keys, &match?(%{modal: %{kind: :team_setup, review?: true}}, &1))
+    await(
+      app,
+      Enum.reject(keys, &is_nil/1),
+      &match?(%{modal: %{kind: :team_setup, review?: true}}, &1)
+    )
   end
 
   defp review?(state, revision) do
@@ -113,6 +124,76 @@ defmodule Lemieux.TUI.TeamWizardTest do
     try do
       brief(app)
       test.(run)
+    after
+      GenServer.stop(app)
+      Runtime.stop_sessions(ctx.runtime)
+    end
+  end
+
+  test "a discovery draft prefills editable team fields and still requires review", ctx do
+    brief = %{"goal" => @goal, "success" => @done, "constraints" => @scope}
+    task = %{"title" => "Trace @private.txt", "status" => "pending"}
+
+    solo = [
+      Scripted.tool_call("save", "todo", %{"action" => "new", "brief" => brief, "tasks" => [task]}),
+      Scripted.complete("How does this look?")
+    ]
+
+    script = [draft("assignment", "Trace retries"), Scripted.complete("Review the assignments")]
+    %{app: app} = run = launch(ctx, script, [], solo)
+    File.write!(Path.join(ctx.tmp_dir, "private.txt"), "outside the brief")
+
+    try do
+      original =
+        await(
+          app,
+          [{:paste, "/plan Check latency"}, "enter"],
+          &(&1.session_view.plan_revision == 1 and not &1.conversation.busy?)
+        )
+
+      wizard = await(app, [{:paste, "/team"}, "enter"], &match?(%{kind: :team_setup}, &1.modal))
+      assert TUI.QuestionFlow.current(wizard.modal).id == :mode
+      assert ExRatatui.textarea_get_value(wizard.modal.inputs.goal) == @goal
+      assert ExRatatui.textarea_get_value(wizard.modal.inputs.success) == @done
+      assert ExRatatui.textarea_get_value(wizard.modal.inputs.constraints) == @scope
+      assert ExRatatui.textarea_get_value(wizard.modal.inputs.steps) =~ "Trace @private.txt"
+      cancelled = await(app, ["esc"], &is_nil(&1.modal))
+      assert cancelled.session == original.session
+
+      assert {:ok, %{value: %{"phase" => "planning"}}} =
+               Workflow.read(original.session)
+
+      keys = [
+        {:paste, "/team swarm"},
+        "enter",
+        "back_tab",
+        "back_tab",
+        {:paste, ". Local only"},
+        "enter",
+        "enter",
+        "enter",
+        {:paste, "planner:expert"},
+        "enter",
+        {:paste, "peer:worker"},
+        "enter"
+      ]
+
+      review = await(app, keys, &match?(%{kind: :team_setup, review?: true}, &1.modal))
+      assert screen(review) =~ "Local only"
+      assert Scripted.requests(run.planner) == []
+      planned = await(app, ["enter"], &review?(&1, 1))
+      assert planned.session != original.session
+      assert planned.modal.review.spec.mode == "swarm"
+      assert planned.modal.review.spec.constraints =~ "Local only"
+      assert [first, _] = Scripted.requests(run.planner)
+      text = for %{type: :user, payload: payload} <- first.entries, into: "", do: payload["text"]
+
+      for field <- [@goal, @done, @scope, "Trace @private.txt", "Local only"],
+          do: assert(text =~ field)
+
+      refute text =~ "outside the brief"
+      assert {:error, :team_plan_not_approved} = TeamPlan.authorize(planned.session)
+      assert Scripted.requests(run.member) == []
     after
       GenServer.stop(app)
       Runtime.stop_sessions(ctx.runtime)
@@ -305,7 +386,10 @@ defmodule Lemieux.TUI.TeamWizardTest do
       assert initial.terminal.last_program_status == {:blocked, :question}
       assert initial.modal.defaults.mode == "swarm"
       assert screen(initial) =~ @goal
-      assert screen(brief(app)) =~ "Draft plan"
+      review = screen(brief(app, lead: "left", member: "right"))
+      assert review =~ "Draft plan"
+      assert review =~ "planner:expert · high"
+      assert review =~ "peer:worker · low"
       assert Scripted.requests(run.direct) == []
       assert Scripted.requests(run.planner) == []
       assert Scripted.requests(run.member) == []
@@ -313,6 +397,10 @@ defmodule Lemieux.TUI.TeamWizardTest do
       assert first.id != initial.id
       assert first.terminal.last_program_status == {:blocked, :permission}
       assert first.conversation.model == "planner:expert"
+      assert first.modal.review.spec.lead_effort == "high"
+      assert first.modal.review.spec.member_effort == "low"
+      assert screen(first) =~ "Lead · planner:expert · high"
+      assert screen(first) =~ "Members · peer:worker · low"
       assert SessionSummary.preview(Session.snapshot(first.session).entries) == @goal
       assert first.session_view.team_models.member == "peer:worker"
       assert {:error, :no_team} = Team.roster(first.session)
@@ -329,6 +417,7 @@ defmodule Lemieux.TUI.TeamWizardTest do
       assert Scripted.requests(run.member) == []
       planner_requests = Scripted.requests(run.planner)
       assert Enum.map(planner_requests, & &1.model) == List.duplicate("planner:expert", 4)
+      assert Enum.all?(planner_requests, &(&1.params[:reasoning_effort] == "high"))
       [a, b, c, d] = planner_requests
       assert Enum.any?(a.entries, &String.contains?(&1.payload["text"] || "", @goal))
       assert Enum.any?(c.entries, &String.contains?(&1.payload["text"] || "", @change))
@@ -358,6 +447,7 @@ defmodule Lemieux.TUI.TeamWizardTest do
       assert child["result"] == "Confirmed cache miss"
       assert child["session_id"] != finished.id
       assert [%{model: "peer:worker"}] = Scripted.requests(run.member)
+      assert hd(Scripted.requests(run.member)).params[:reasoning_effort] == "low"
       assert Scripted.requests(run.direct) == []
       solo = await(app, [{:paste, "/new"}, "enter"], &(&1.id != finished.id))
       refute "team" in Session.snapshot(solo.session).tools

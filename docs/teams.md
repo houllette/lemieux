@@ -14,6 +14,14 @@ You can also type `/team` or `/team swarm`. With a draft in the composer,
 F6 copies it into the wizard, including the full text of collapsed pastes.
 **Esc** keeps the original chat and draft.
 
+If you are [planning together](workflows.md#planning-with-an-approval-boundary),
+type `/team` directly from that conversation. The wizard copies **Goal**,
+**Done**, **Scope** and any open **Steps** into editable fields. It starts
+at the first missing detail, or at **Mode** when the brief is complete.
+**Shift+Tab** moves back through the filled fields. The lead gets the brief
+you review, including any proposed steps you keep. Your original chat stays
+in its own session.
+
 1. **Describe the goal.** Give the lead the result you want and where to
    start. Include any context it needs from the current conversation.
    The lead gets a new session with its own transcript.
@@ -22,10 +30,12 @@ F6 copies it into the wizard, including the full text of collapsed pastes.
    leave alone. These instructions complement the host's permissions.
 3. **Choose how the team works.** Confirm the mode and choose models for
    the lead and for new teammates. Type to search across configured
-   providers. **Enter** advances and **Shift+Tab** goes back.
+   providers. On **Lead** and **Members**, use **←** and **→** or click
+   the arrows to cycle through the highlighted model's reasoning efforts.
+   **Enter** advances and **Shift+Tab** goes back.
 4. **Review the brief.** Select any answer to edit it. **Draft plan** saves
    the previous chat and sends the brief to the lead. This is the first
-   model request. The lead can investigate with read-only tools, ask
+   request to the lead. The lead can investigate with read-only tools, ask
    questions and record tasks. It cannot delegate, run shell commands
    or edit the workspace while planning.
 5. **Review the lead's plan.** Check the proposed assignments, dependencies
@@ -209,12 +219,21 @@ keeps its original model, provider and history. Check `/team members` to
 see what actually ran. A new member must still support its role's tools
 and any fixed reasoning effort.
 
+The wizard lets you set the two reasoning efforts independently. For
+example, choose a high effort for the lead, then choose `lead` for members
+and use a lower effort on that same model. A model change resets the
+picker to its default. Leave it there to keep the configured behavior.
+The arrows appear only for models that offer a permitted level.
+With `auto`, each role can use a different model, so the wizard keeps role
+defaults. A fixed effort in a role profile always takes precedence.
+
 To save a member preference, set `teams.member_model` in your personal
 [configuration file](configuration.md#teams). An explicit model or `lead`
 overrides all role models. Choose `auto` to let the lead use the role models
 again. `--team-model` takes priority over the file. It never starts a
 team on its own. The wizard, **F6** and `/team model` change the member
-selection only for the live session. Supply credentials through
+selection only for the live session. The wizard's member effort applies
+to that selection on its original model. Supply credentials through
 the normal [provider configuration](providers.md).
 For separate direct endpoints, set `providers.<name>.base_url` for each
 one that needs an override. The [global gateway](providers.md#gateways-and-routes)
@@ -237,8 +256,8 @@ set by `--base-url` or `LMX_BASE_URL` takes precedence across direct providers.
 ```
 
 Use models your installation serves. The lead can select a profile and
-request a supported reasoning effort at launch unless the profile fixes
-one. It cannot submit credentials or arbitrary provider URLs. Each
+request a supported reasoning effort at launch unless the profile or
+wizard fixes one. It cannot submit credentials or arbitrary provider URLs. Each
 provider can see that member's assignments, applicable workspace rules,
 tool results and delivered messages. Choose profiles accordingly.
 

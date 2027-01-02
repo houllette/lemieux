@@ -45,6 +45,34 @@ defmodule Lemieux.TUI.TeamSetupTest do
     %{state: put_in(state.resume[:team_setup], setup), provider: provider}
   end
 
+  test "resume restores the partial brief and opens at the first unanswered question", ctx do
+    brief = %{"goal" => "Invoice search", "success" => "", "constraints" => "Offline"}
+
+    entries = [
+      Lemieux.Entry.new(:extension_state, %{
+        "namespace" => "lemieux.workflow",
+        "value" => %{"phase" => "planning", "after_revision" => 1}
+      }),
+      Lemieux.Entry.new(:extension_state, %{
+        "namespace" => "lemieux.plan",
+        "revision" => 2,
+        "value" => %{"brief" => brief, "tasks" => []}
+      })
+    ]
+
+    state = TUI.PlanPanel.restore(ctx.state, entries)
+    assert screen(press(state, "f5")) =~ "Invoice search"
+    wizard = TeamSetup.open(state, "orchestrated", "")
+    assert TUI.QuestionFlow.current(wizard.modal).id == :success
+    assert wizard.modal.answers.goal == %{"text" => "Invoice search"}
+    assert ExRatatui.textarea_get_value(wizard.modal.inputs.constraints) == "Offline"
+    assert TeamSetup.open(state, "swarm", "New goal").modal.index == 0
+    fresh = state |> TUI.PlanPanel.restore([]) |> TeamSetup.open("swarm", "")
+    assert ExRatatui.textarea_get_value(fresh.modal.inputs.goal) == ""
+    refute fresh.session_view.planning
+    assert Scripted.requests(ctx.provider) == []
+  end
+
   test "F6 copies the full paste into the goal and cancellation preserves the compact draft",
        ctx do
     goal = String.duplicate("Trace the cold path. ", 60) <> "Include timings."
@@ -192,6 +220,49 @@ defmodule Lemieux.TUI.TeamSetupTest do
                     }}
 
     assert_receive {:team_launch, _, {:error, :test_failure}}
+    assert Scripted.requests(ctx.provider) == []
+  end
+
+  test "effort follows the highlighted route, respects policy and stays independent on the lead model",
+       ctx do
+    levels = fn
+      "test:model" -> ~w(default low high)
+      _ -> []
+    end
+
+    state = ctx.state
+    state = put_in(state.resume.team_setup[:efforts], levels)
+    state = TeamSetup.open(state, "orchestrated", "Check search")
+    lead = Enum.reduce(1..4, state, fn _, state -> press(state, "enter") end)
+    assert screen(lead) =~ "Effort · default"
+    high = click(lead, "[←]")
+    assert screen_at(high, %Frame{width: 38, height: 12}) =~ "Effort · high"
+    other = press(high, "down")
+    refute screen(other) =~ "[←]"
+    assert screen(press(other, "up")) =~ "Effort · default"
+    assert screen(type(high, "no-such-model")) =~ "No matching models"
+    refute screen(type(high, "missing")) =~ "[→]"
+
+    auto = press(high, "enter")
+    assert screen(auto) =~ "role defaults"
+    refute screen(auto) =~ "[→]"
+    review = auto |> press("down") |> click("[→]") |> press("enter")
+    assert screen(review) =~ "test:model · high"
+    assert screen(review) =~ "Members · lead · low"
+    assert screen(press(review, "back_tab")) =~ "Effort · low"
+
+    policy = fn
+      {:set_reasoning_effort, "low"} -> {:deny, "disabled"}
+      _ -> :allow
+    end
+
+    denied = put_in(review.tool_choices.command_policy, policy)
+    refute press(denied, "enter").resume.busy?
+    member = press(denied, "back_tab")
+    assert screen(press(member, "right")) =~ "Effort · high"
+    stale = put_in(review.resume.team_setup.efforts, fn _ -> [] end)
+    refute press(stale, "enter").resume.busy?
+    refute_received {:start, _}
     assert Scripted.requests(ctx.provider) == []
   end
 

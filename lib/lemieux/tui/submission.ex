@@ -394,6 +394,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    # A queued command predates the draft it would approve. Team approval
+    # already opens a separate review and confirmation for that revision.
+    defp submit_queued_command(
+           %{session_view: %{team_review: nil}} = state,
+           _next,
+           {_, [{:plan, "approve"}]}
+         ) do
+      state = %{state | history: History.advance(state.history)}
+
+      {:noreply,
+       Transcript.say(state, :lmx, "Review the draft with F5, then enter /plan approve directly.")}
+    end
+
     defp submit_queued_command(state, next, command) do
       draft = Pastes.text(state)
       state = %{state | history: History.advance(state.history)}

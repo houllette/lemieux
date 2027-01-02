@@ -960,11 +960,19 @@ typed into the waiting terminal are read by the screen after the editor
 closes, where a Ctrl-C arms quit or cancels a running turn. A resize during
 the edit reaches a terminal editor only when it redraws.
 
+**Planning together.** Type [`/plan`](workflows.md#planning-with-an-approval-boundary)
+to start a read-only conversation. Reply in chat to refine the outcome,
+scope and success criteria. **F5** shows the draft and proposed steps.
+Enter `/plan approve` to start solo execution, `/team` to open the wizard
+with the draft filled in, or `/plan end` to leave without starting work.
+
 **Starting a team.** Plain `lmx` starts an ordinary coding session with
 read-only scouts. While idle, open **F6** and press **g** for direct
 assignments or **u** for a swarm. The [wizard](teams.md#start-a-team)
 copies any draft into the goal field. Give the lead success criteria
-and scope, choose models and review the brief. **Draft plan** opens a
+and scope, then choose models. Use **←** and **→** on the model screens
+to set separate reasoning efforts for the lead and new teammates when
+available. Review the brief and choices. **Draft plan** opens a
 new session and lets the lead investigate and write a plan. Press **r**
 to ask for changes, **a** then **Enter** to approve, or **Esc** to read
 the chat. **F5** reopens a pending review. **/new** returns to solo work.

@@ -10,6 +10,10 @@ defmodule Lemieux.Extensions.Team do
   `:workspace` options for `Lemieux.Agent.Team.Workspace`. A profile can never
   supply credentials, a session id, arbitrary tools or a checkout path.
 
+  A host can pair its initial member selection with `:member_effort` as
+  `{resolved_model, level}`. It applies while both the selection and the
+  model match. Fixed role efforts take precedence.
+
   `:authorize` takes an action (`:start`, `:spawn`, `:reopen`, `:dispatch`, `:tool` or `:integrate`)
   and a map including `:parent`. It must return `:ok` to grant access.
   Write operations also require an explicitly mounted local workspace.

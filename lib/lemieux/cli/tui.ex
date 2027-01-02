@@ -49,6 +49,7 @@ defmodule Lemieux.CLI.TUI do
   alias Lemieux.Harness
   alias Lemieux.ID.Shorthand
   alias Lemieux.ModelSpec
+  alias Lemieux.Provider
   alias Lemieux.Terminal
 
   @source_url "https://github.com/houllette/lemieux"
@@ -809,10 +810,12 @@ defmodule Lemieux.CLI.TUI do
           |> Teams.launch_options(spec.mode)
           |> Map.update!(:given, &Keyword.put(&1, :team_model, spec.member))
 
-        new_session(selected, opts, prepared).(subscriber)
+        options = Keyword.put(opts, :team_member_effort, spec[:member_effort])
+        new_session(selected, options, prepared).(subscriber)
       end
 
-      Map.put(defaults, :start, start)
+      provider = prepared.options[:provider]
+      Map.merge(defaults, %{start: start, efforts: &Provider.reasoning_efforts(provider, &1)})
     end
   end
 

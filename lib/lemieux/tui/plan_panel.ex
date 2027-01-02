@@ -10,8 +10,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     long task is easier to follow as a list with the current item marked than
     as tool calls scrolling past.
 
-    Drawn only while some task is not completed — a finished plan has said
-    what it had to — and never taller than a third of the screen; a longer
+    During discovery one row keeps planning and the exits visible even before
+    the first task. Otherwise only open plans need a preview. A longer
     plan shows the tasks around the one in progress.
 
     F5 or a title click opens the full, wrapped list in `PlanInspector`.
@@ -26,6 +26,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Widgets.Block
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Extensions.Planning
+    alias Lemieux.Extensions.Planning.Brief
+    alias Lemieux.Extensions.Workflow
     alias Lemieux.TUI
     alias Lemieux.TUI.Art
     alias Lemieux.TUI.Flash
@@ -43,20 +45,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec observe(TUI.t(), term()) :: TUI.t()
     def observe(state, %{
           type: :extension_state,
+          payload: %{"namespace" => "lemieux.workflow", "value" => value}
+        })
+        when is_map(value) do
+      planning =
+        if value["phase"] == "planning" and not Map.has_key?(value, "required_plan"), do: value
+
+      state
+      |> put_in([Access.key!(:session_view), :planning], planning)
+      |> put_in([Access.key!(:session_view), :dismissed_plan], value["dismissed_revision"])
+    end
+
+    def observe(state, %{
+          type: :extension_state,
           payload: %{"namespace" => namespace, "value" => value} = payload
         }) do
       if namespace == Planning.namespace(),
-        do: put_plan(state, Planning.tasks(value), payload["revision"] || 0),
+        do: put_plan(state, value, payload["revision"] || 0),
         else: state
     end
 
     def observe(state, _entry), do: state
 
-    defp put_plan(state, tasks, revision) do
+    defp put_plan(state, value, revision) do
+      tasks = Planning.tasks(value)
+      brief = if is_map(value) and Brief.valid?(value["brief"]), do: value["brief"]
       progress = if tasks != [], do: Art.progress(Planning.progress(tasks), "todo")
 
       state
       |> put_in([Access.key!(:session_view), :plan], tasks)
+      |> put_in([Access.key!(:session_view), :plan_brief], brief)
       |> put_in([Access.key!(:session_view), :plan_revision], revision)
       |> put_in([Access.key!(:session_view), :plan_progress], progress)
     end
@@ -64,9 +82,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "The newest plan in `entries`, as `observe/2` would have kept it."
     @spec restore(TUI.t(), [map()]) :: TUI.t()
     def restore(state, entries) do
+      cleared = %{
+        state
+        | session_view: %{state.session_view | planning: nil, dismissed_plan: nil}
+      }
+
       entries
-      |> Enum.reduce(put_plan(state, [], 0), &observe(&2, &1))
+      |> Enum.reduce(put_plan(cleared, nil, 0), &observe(&2, &1))
       |> put_in([Access.key!(:session_view), :plan_collapsed?], false)
+    end
+
+    @doc "The draft visible to the inspector and the team wizard, excluding earlier work."
+    @spec draft(state :: TUI.t()) :: map()
+    def draft(%{session_view: view}) do
+      if Workflow.current_draft?(view.planning || %{}, view.plan_revision) do
+        %{tasks: view.plan || [], brief: view.plan_brief, revision: view.plan_revision}
+      else
+        %{tasks: [], brief: nil, revision: 0}
+      end
     end
 
     @doc false
@@ -75,6 +108,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           %{session_view: %{team_review: %{summary: _}}, conversation: %{busy?: false}} = state
         ),
         do: TeamReview.open(state)
+
+    def open(%{session_view: %{planning: planning, plan_brief: brief}} = state)
+        when is_map(planning) or is_map(brief),
+        do: %{state | modal: %{kind: :plan, offset: 0}}
 
     def open(%{session_view: %{plan: [_ | _]}} = state),
       do: %{state | modal: %{kind: :plan, offset: 0}}
@@ -99,7 +136,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def rows(state, available) do
       case visible(state) do
         [] ->
-          0
+          if state.session_view.planning, do: 1, else: 0
 
         tasks ->
           if state.session_view.plan_collapsed?,
@@ -110,6 +147,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec render(TUI.t(), Rect.t()) :: [{term(), Rect.t()}]
+    def render(%{session_view: %{planning: %{}}} = state, %Rect{height: 1} = area) do
+      text =
+        if draft(state).tasks == [],
+          do: " Planning · read-only · reply to refine · F5 inspect · /team · /plan end",
+          else: " Planning · F5 review · /plan approve · /team · /plan end"
+
+      [{%Paragraph{text: Responsive.fit(text, area.width)}, area}]
+    end
+
     def render(state, %Rect{height: 1} = area) do
       tasks = visible(state)
       roots = Enum.filter(tasks, &is_nil(&1["parent_id"]))
@@ -123,7 +169,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def render(state, %Rect{height: height} = area) when height >= 3 do
       tasks = visible(state)
-      progress? = height >= 5 and area.width >= 28
+      progress? = height >= 5 and area.width >= 28 and is_nil(state.session_view.planning)
       room = height - 2 - if(progress?, do: 1, else: 0)
       theme = Screen.theme(state)
 
@@ -132,16 +178,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
           Enum.find_index(tasks, &(&1["status"] == "in_progress")) || 0
 
       start = max(min(current - div(room, 2), length(tasks) - room), 0)
-      roots = Enum.filter(tasks, &is_nil(&1["parent_id"]))
-      done = Enum.count(roots, &(&1["status"] == "completed"))
-
-      progress =
-        if length(roots) != length(tasks), do: " · #{round(Planning.progress(tasks))}%", else: ""
 
       lines =
         tasks
         |> Enum.slice(start, room)
-        |> Enum.map(&line(&1, theme, area.width - 4))
+        |> Enum.map(&line(&1, theme, area.width - 4, state.session_view.planning))
 
       lines =
         if progress? and not is_nil(state.session_view.plan_progress) do
@@ -156,13 +197,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
           lines
         end
 
+      {title, footer} = captions(state.session_view, tasks, area.width)
+
       panel = %Paragraph{
         text: lines,
         wrap: false,
         block: %Block{
-          title:
-            title(state.session_view.plan_revision, done, length(roots), area.width, progress),
-          titles: [%Block.Title{content: " F5 inspect · Alt-M minimize ", position: :bottom}],
+          title: title,
+          titles: [%Block.Title{content: footer, position: :bottom}],
           borders: [:all],
           border_type: :rounded,
           border_style: %Style{fg: theme.text.muted},
@@ -175,11 +217,29 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def render(_state, _area), do: []
 
+    defp visible(%{session_view: %{dismissed_plan: revision, plan_revision: revision}}), do: []
+    defp visible(%{session_view: %{planning: %{}}} = state), do: draft(state).tasks
+
     defp visible(%TUI{session_view: %{plan: tasks}}) when is_list(tasks) do
       if Enum.any?(tasks, &(&1["status"] != "completed")), do: tasks, else: []
     end
 
     defp visible(_state), do: []
+
+    defp captions(%{planning: %{}, plan_revision: revision}, _tasks, _width) do
+      {" Planning · read-only · r#{revision} ", " F5 review · /plan approve · /team · /plan end "}
+    end
+
+    defp captions(view, tasks, width) do
+      roots = Enum.filter(tasks, &is_nil(&1["parent_id"]))
+      done = Enum.count(roots, &(&1["status"] == "completed"))
+
+      progress =
+        if length(roots) != length(tasks), do: " · #{round(Planning.progress(tasks))}%", else: ""
+
+      {title(view.plan_revision, done, length(roots), width, progress),
+       " F5 inspect · Alt-M minimize "}
+    end
 
     defp title(revision, done, total, width, progress) do
       titles = [
@@ -191,7 +251,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Enum.find(titles, List.last(titles), &(Width.of(&1) <= width - 2))
     end
 
-    defp line(task, theme, width) do
+    @doc false
+    @spec proposal(task :: map()) :: String.t()
+    def proposal(task), do: if(task["parent_id"], do: "  ↳ ", else: "• ") <> task["title"]
+
+    defp line(task, theme, width, %{}) do
+      text = ToolText.one_line(proposal(task))
+      Line.new([Span.new(Responsive.fit(text, width), style: %Style{fg: theme.text.plain})])
+    end
+
+    defp line(task, theme, width, nil) do
       {label, style} = TodoText.status(task["status"], theme)
       prefix = if(task["parent_id"], do: "  ↳ ", else: "") <> label <> " · "
       title = ToolText.one_line(task["title"])

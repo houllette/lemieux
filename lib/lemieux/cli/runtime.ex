@@ -393,7 +393,7 @@ defmodule Lemieux.CLI.Runtime do
              Keyword.values(equipment),
              opts
            ),
-         equipped = restore_plan(equipped, team.plan?, options),
+         equipped = restore_plan(equipped, team.plan?, resume, options),
          {:ok, harness} <-
            Assembly.apply(equipped, Keyword.values(composition), opts) do
       opts =
@@ -442,19 +442,20 @@ defmodule Lemieux.CLI.Runtime do
     end
   end
 
-  # On resume the catalog already contains todo. Running Planning.apply/2
-  # again would duplicate it. Restore only the projection the wizard needs
-  # for an approved plan to remain visible after compaction.
-  defp restore_plan(harness, true, options) do
+  # Resume restores tool modules, but not their hooks. Without the projection
+  # F5 shows the saved brief while the model loses it after compaction.
+  # Applying Planning again would duplicate todo in the restored catalog.
+  defp restore_plan(harness, _required?, nil, _options), do: harness
+
+  defp restore_plan(harness, required?, _resume, options) do
     hook = {:prepare_next_turn, &Planning.prepare/2}
     disabled = Config.get(options.config, "disabled_extensions", [])
+    planning? = required? or Planning.Tool in (harness.tools || [])
 
-    if "planning" in disabled or hook in (harness.hooks || []),
-      do: harness,
-      else: Harness.append_hooks(harness, [hook])
+    if planning? and "planning" not in disabled and hook not in (harness.hooks || []),
+      do: Harness.append_hooks(harness, [hook]),
+      else: harness
   end
-
-  defp restore_plan(harness, false, _options), do: harness
 
   defp assembly_tools(opts, _recorded, nil, _extensions, _loaded),
     do: {:ok, Keyword.get(opts, :tools)}

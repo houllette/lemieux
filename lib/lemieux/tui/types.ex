@@ -268,7 +268,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
     @type session_view :: %{
             optional(:tasks) => map(),
-            optional(:team_models) => %{lead: String.t(), member: String.t()} | nil,
+            optional(:team_models) =>
+              %{
+                required(:lead) => String.t(),
+                required(:member) => String.t(),
+                optional(:member_effort) => String.t()
+              }
+              | nil,
             optional(:team_review) => map() | nil,
             suggestion: Lemieux.TUI.Suggestions.t() | nil,
             assistants: %{
@@ -284,6 +290,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
             mcp_announced?: boolean(),
             plan: [map()] | nil,
             plan_revision: non_neg_integer(),
+            dismissed_plan: non_neg_integer() | nil,
+            planning: map() | nil,
+            plan_brief: map() | nil,
             plan_collapsed?: boolean(),
             plan_progress: {:model_art, term(), String.t()} | nil,
             requests: non_neg_integer(),

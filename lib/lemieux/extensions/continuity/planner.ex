@@ -42,10 +42,11 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
     cond do
       Retrieval.ordinary_turn?(ctx) ->
-        recall(prepare_agent(request, ctx, agent), ctx, %{policy | agent_memory: agent})
+        ordinary(request, ctx, %{policy | agent_memory: agent})
 
       registered?(ctx, policy) ->
-        with {:ok, prepared} <- recall(request, ctx, policy), do: hide_tools(prepared, policy)
+        with {:ok, prepared} <- recall(request, ctx, policy, false),
+             do: hide_tools(prepared, policy)
 
       policy.required and is_nil(ctx.aside) and ctx.session_id == ctx.root_session_id ->
         {:deny, "required memory unavailable for this input"}
@@ -55,16 +56,18 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     end
   end
 
+  defp ordinary(request, ctx, %{agent_memory: agent} = policy) do
+    {request, restricted?} = AgentMemory.prepare_tool(request, ctx, agent && agent.tool)
+    # Abstain before binding a grant. Explicit batches and real denials
+    # still go through normal authorization and keep their diagnostics.
+    skip? = restricted? and policy.focus == :local and policy.keys == []
+    recall(request, ctx, policy, skip?)
+  end
+
   defp hide_tools(request, policy) do
     tools = request.tools -- EpisodeReader.tools(policy)
     agent = policy.agent_memory
     {:ok, %{request | tools: if(agent, do: List.delete(tools, agent.tool), else: tools)}}
-  end
-
-  defp prepare_agent(request, ctx, agent) do
-    if agent && agent.tool in request.tools,
-      do: AgentMemory.prepare_tool(request, ctx, agent.tool),
-      else: request
   end
 
   defp registered?(
@@ -80,17 +83,19 @@ defmodule Lemieux.Extensions.Continuity.Planner do
 
   defp registered?(_, _), do: false
 
-  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: nil}), do: {:ok, request}
+  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: nil}, _skip?), do: {:ok, request}
 
-  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: %{mode: :tool}}),
+  defp recall(request, _ctx, %{keys: [], focus: nil, episodes: %{mode: :tool}}, _skip?),
     do: {:ok, request}
 
-  defp recall(request, ctx, policy) do
+  defp recall(request, ctx, policy, restricted?) do
     # Extract authored text in the preparation task, before crossing the
     # bounded worker's heap. Neither the request nor original_entry? may
     # become part of a selector/authorizer closure.
     query =
-      if follow_up?(request.entries, policy), do: :skip, else: query(request.entries, ctx, policy)
+      if restricted? or follow_up?(request.entries, policy),
+        do: :skip,
+        else: query(request.entries, ctx, policy)
 
     episodes = episode_path(request, policy)
 
@@ -109,16 +114,15 @@ defmodule Lemieux.Extensions.Continuity.Planner do
     lookup = lookup(policy, ctx.session, ctx.session_id, ctx.committed_seq, visible)
     bound = bound_lookup(policy, Map.drop(ctx, [:original_entry?]), lookup)
     reader = checked_reader(bound, query, agent)
-    reason = if policy.keys == [], do: "active_task", else: "explicit_keys"
 
     SourceMemory.prepare(request, ctx,
       namespace: @namespace,
       trigger: :input_ref,
-      reason: reason,
+      reason: reason(policy, restricted?),
       required: policy.required,
       max_bytes: policy.max_bytes,
       timeout_ms: policy.timeout_ms,
-      bind: fn context -> bind(context, policy, offered) end,
+      bind: fn context -> if restricted?, do: :skip, else: bind(context, policy, offered) end,
       select: fn _, context ->
         select(episodes, query, context, Map.put(policy, :visible, visible))
       end,
@@ -126,6 +130,10 @@ defmodule Lemieux.Extensions.Continuity.Planner do
       lookup: reader
     )
   end
+
+  defp reason(_, true), do: "workflow_restricted"
+  defp reason(%{keys: []}, false), do: "active_task"
+  defp reason(_, false), do: "explicit_keys"
 
   # Check the pinned, authorized span, after resolving competition. A
   # veto must never promote the runner-up or affect deliberate lookup.
@@ -155,7 +163,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   # again using the prompt behind it, or any text that the tool returned.
   defp episode_follow_up?(entries) do
     entries
-    |> Enum.reverse()
+    |> SourceMemory.recent()
     |> Enum.take_while(&(&1.type != :user))
     |> Enum.any?(
       &(&1.type == :tool_result and &1.payload["name"] in ["episode_search", "episode_fetch"])
@@ -166,7 +174,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   # authorize another passive disclosure of that message.
   defp follow_up?(entries, %{keys: [], agent_memory: %{tool: %{controls: %{automatic_search: _}}}}) do
     entries
-    |> Enum.reverse()
+    |> SourceMemory.recent()
     |> Enum.take_while(&(&1.type != :user))
     |> Enum.any?(&(&1.type == :tool_result))
   end
@@ -174,7 +182,7 @@ defmodule Lemieux.Extensions.Continuity.Planner do
   defp follow_up?(_, _), do: false
 
   defp query(entries, %{prompt_entry: %{id: id}} = ctx, policy) do
-    case Enum.find(Enum.reverse(entries), &(&1.type == :user)) do
+    case Enum.find(SourceMemory.recent(entries), &(&1.type == :user)) do
       %{id: ^id, payload: %{"source" => "notification", "notification_id" => event}} = trigger ->
         if registered?(ctx, policy) and ctx.original_entry?.(trigger),
           do: {:notification, event},

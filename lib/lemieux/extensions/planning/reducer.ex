@@ -2,13 +2,16 @@ defmodule Lemieux.Extensions.Planning.Reducer do
   @moduledoc false
   import Kernel, except: [apply: 2]
 
+  alias Lemieux.Extensions.Planning.Brief
+
   @statuses ~w(pending in_progress completed deleted)
 
   @doc "Validates a stored plan before applying another command."
   @spec valid?(plan :: term()) :: boolean()
-  def valid?(%{"version" => 1, "tasks" => tasks, "next_id" => next})
+  def valid?(%{"version" => 1, "tasks" => tasks, "next_id" => next} = plan)
       when is_list(tasks) and length(tasks) <= 64 and is_integer(next) and next > 0 do
-    Enum.all?(tasks, &valid_task?/1) and
+    (not Map.has_key?(plan, "brief") or Brief.valid?(plan["brief"])) and
+      Enum.all?(tasks, &valid_task?/1) and
       length(Enum.uniq_by(tasks, & &1["id"])) == length(tasks) and valid_graph?(tasks) and
       valid_hierarchy?(tasks)
   end
@@ -31,8 +34,8 @@ defmodule Lemieux.Extensions.Planning.Reducer do
     validate(%{plan | "next_id" => plan["next_id"] + 1, "tasks" => plan["tasks"] ++ [task]})
   end
 
-  def apply(plan, %{"action" => "new", "tasks" => items}) when is_list(items),
-    do: apply(%{plan | "tasks" => []}, %{"action" => "set", "tasks" => items})
+  def apply(plan, %{"action" => "new", "tasks" => items} = command) when is_list(items),
+    do: apply(Map.delete(%{plan | "tasks" => []}, "brief"), %{command | "action" => "set"})
 
   # The whole plan at once, as the model currently sees it. Items keep the id
   # they already had — named explicitly, or matched by title — so a host
@@ -40,13 +43,14 @@ defmodule Lemieux.Extensions.Planning.Reducer do
   # and another created, and dependencies and evidence recorded through the
   # fine-grained actions survive a `set` that restates them. A task the new
   # list leaves out is gone; its history is the earlier revisions.
-  def apply(plan, %{"action" => "set", "tasks" => items}) when is_list(items) do
+  def apply(plan, %{"action" => "set", "tasks" => items} = command) when is_list(items) do
     live = Enum.reject(plan["tasks"], &(&1["status"] == "deleted"))
 
     # A plain map tracks at most 64 identities. MapSet's inlined OTP sets
     # caused an opaque type mismatch across the recursive call in Dialyzer.
     with {:ok, tasks, next_id, _used} <- set_level(items, live, plan["next_id"], %{}, nil, 0) do
-      validate(%{plan | "tasks" => settle_dependencies(tasks), "next_id" => next_id})
+      next = %{plan | "tasks" => settle_dependencies(tasks), "next_id" => next_id}
+      validate(Map.merge(next, Map.take(command, ["brief"])))
     end
   end
 

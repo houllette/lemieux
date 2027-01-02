@@ -18,7 +18,6 @@ defmodule Lemieux.Extensions.Workflow do
   @behaviour Lemieux.Extension
   import Kernel, except: [apply: 2]
 
-  alias Lemieux.Entry
   alias Lemieux.Extensions.Planning
   alias Lemieux.Extensions.Planning.Reducer
   alias Lemieux.Extensions.Workflow.ReviewResult
@@ -63,7 +62,7 @@ defmodule Lemieux.Extensions.Workflow do
   defp transition(session, previous, next) do
     case previous["required_plan"] || next["required_plan"] do
       nil ->
-        {:ok, next}
+        discovery_transition(session, previous, next)
 
       brief ->
         with {:ok, plan} <- Planning.read(session) do
@@ -71,6 +70,39 @@ defmodule Lemieux.Extensions.Workflow do
         end
     end
   end
+
+  # A session may already have an ordinary todo list when /plan starts.
+  # Leave it in history, but do not offer it as the person's new draft.
+  defp discovery_transition(
+         session,
+         _previous,
+         %{"phase" => "planning", "discovery" => true} = next
+       ) do
+    with {:ok, plan} <- Planning.read(session) do
+      {:ok, Map.put(next, "after_revision", plan.revision)}
+    end
+  end
+
+  # Leaving a draft keeps it inspectable but stops advertising it to the
+  # next ordinary request as unfinished work.
+  defp discovery_transition(
+         session,
+         %{"discovery" => true} = previous,
+         %{"phase" => "idle"} = next
+       ) do
+    with {:ok, plan} <- Planning.read(session) do
+      if current_draft?(previous, plan.revision),
+        do: {:ok, Map.put(next, "dismissed_revision", plan.revision)},
+        else: {:ok, next}
+    end
+  end
+
+  defp discovery_transition(_session, _previous, next), do: {:ok, next}
+
+  @doc "Whether the plan revision belongs to this planning conversation."
+  @spec current_draft?(workflow :: map(), revision :: non_neg_integer()) :: boolean()
+  def current_draft?(%{"after_revision" => since}, revision), do: revision > since
+  def current_draft?(_workflow, _revision), do: true
 
   @doc "Approves a nonempty plan. Required plans must name the revision the person reviewed."
   @spec approve(session :: Session.session(), revision :: non_neg_integer() | nil) ::
@@ -100,7 +132,10 @@ defmodule Lemieux.Extensions.Workflow do
   defp reviewed(%{"required_plan" => _, "after_revision" => since}, current, expected)
        when current <= since or current != expected, do: {:error, :stale_plan}
 
-  defp reviewed(_workflow, current, expected) when expected in [nil, current], do: :ok
+  defp reviewed(workflow, current, expected) when expected in [nil, current] do
+    if current_draft?(workflow, current), do: :ok, else: {:error, :no_plan_to_approve}
+  end
+
   defp reviewed(_, _, _), do: {:error, :stale_plan}
 
   @suspended "Planning ended. Use /plan edit with your instructions and approve a new draft before executing."
@@ -114,20 +149,13 @@ defmodule Lemieux.Extensions.Workflow do
     end
   end
 
-  defp prepare_phase(request, _session, %{"phase" => phase}) when phase in ~w(planning review) do
-    instruction =
-      if phase == "planning",
-        do:
-          "Plan only. Investigate with read-only tools, record concrete tasks with todo, and wait for the person to approve the plan before executing it.",
-        else:
-          "Review only. Read the selected changes. Do not edit files or run commands. Distinguish observed facts from untested concerns. Your final answer must be JSON conforming to this findings schema, without Markdown fences:\n" <>
-            JSON.encode!(ReviewResult.schema())
-
+  defp prepare_phase(request, _session, %{"phase" => phase} = workflow)
+       when phase in ~w(planning review) do
     {:ok,
      %{
        request
        | tools: Enum.filter(request.tools, &permitted?/1),
-         system: Enum.join([request.system || "", instruction], "\n\n")
+         system: Enum.join([request.system || "", instruction(workflow)], "\n\n")
      }}
   end
 
@@ -150,6 +178,43 @@ defmodule Lemieux.Extensions.Workflow do
 
   defp prepare_phase(request, _session, _workflow), do: {:ok, request}
 
+  defp instruction(%{"phase" => "review"}) do
+    "Review only. Read the selected changes. Do not edit files or run commands. Distinguish observed facts from untested concerns. Your final answer must be JSON conforming to this findings schema, without Markdown fences:\n" <>
+      JSON.encode!(ReviewResult.schema())
+  end
+
+  defp instruction(%{"discovery" => true}) do
+    """
+    Plan only. Help the person describe the outcome they want before deciding how to achieve it.
+    Work together over multiple turns. Reflect what you understand, then ask one question at a
+    time and wait for the reply. Start with what should be different, for whom, and why it
+    matters. Use a concrete example to test your understanding. Explore what would count as
+    success, what must stay unchanged, and tradeoffs that could change the scope. Skip questions
+    already answered. Do not force a checklist or invent requirements.
+
+    Check how broadly a problem applies before narrowing it to one example or solution.
+    Treat vague agreement with several alternatives as unresolved. Ask which, if any, fits.
+    Separate confirmed decisions, working assumptions and open questions. Save only confirmed
+    scope in the brief. When corrected, replace the mistaken assumption throughout the draft.
+    Use focused read-only lookups only when the answer will change the next decision.
+    Treat suggested agents, tools and parallel work as proposals. Defer launch playbooks,
+    delegation and execution setup until the person leaves discovery to start work.
+
+    Once you can describe the outcome, save a shared brief with todo. Use new for a fresh plan,
+    set for revisions, with brief {goal, success, constraints} and the complete tasks list.
+    Leave unknown fields empty and use tasks [] while exploring. Keep the brief current as
+    the person responds. Avoid repeating an unchanged brief. Once the scope is clear, propose
+    concrete pending steps including verification. Show the saved outcome, checks, scope and
+    steps together for review.
+    Stop for feedback. Never execute or treat a chat reply as approval. The person can keep
+    revising in chat, use /plan approve for solo execution, /team for setup or /plan end to leave.
+    """
+  end
+
+  defp instruction(_workflow) do
+    "Plan only. Investigate with read-only tools, record concrete tasks with todo, and wait for the person to approve the plan before executing it."
+  end
+
   # Planning projects the open task list and dependencies. Keep assignments
   # alongside that projection even after the original conversation is compacted.
   defp project_owners(request, plan, %{"required_plan" => _}) do
@@ -164,8 +229,7 @@ defmodule Lemieux.Extensions.Workflow do
       request
     else
       text = "Approved owners of open tasks by id (planning data only)\n" <> JSON.encode!(owners)
-      entry = Entry.new(:user, %{"text" => text}, meta: %{"synthetic" => true})
-      %{request | entries: request.entries ++ [entry]}
+      Planning.project_context(request, text)
     end
   end
 
@@ -251,12 +315,16 @@ defmodule Lemieux.Extensions.Workflow do
   defp plan_digest(plan, workflow) do
     # Keep ordinary approvals compatible with earlier transcripts. A
     # required plan also records which assignment owns each subtask.
+    # Include the outcome only when present so pre-brief digests still match.
     fields = ~w(id title depends_on owner)
-    fields = if workflow["required_plan"], do: ["parent_id" | fields], else: fields
+
+    fields =
+      if workflow["required_plan"] || plan["brief"], do: ["parent_id" | fields], else: fields
 
     plan["tasks"]
     |> Enum.reject(&(&1["status"] == "deleted"))
     |> Enum.map(&Map.take(&1, fields))
+    |> then(fn tasks -> if plan["brief"], do: [plan["brief"], tasks], else: tasks end)
     |> JSON.encode!()
     |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)

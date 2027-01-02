@@ -77,6 +77,32 @@ defmodule Lemieux.Agent.Team.ToolTest do
     }
   end
 
+  test "the host effort stays on its chosen route and never overrides a fixed role", ctx do
+    opts = [
+      settings: %{"member_model" => "lead", "profiles" => ctx.tool.policy.settings["profiles"]},
+      providers: ctx.tool.policy.providers,
+      member_effort: {"reasoner:small", "low"}
+    ]
+
+    assert {:ok, policy} = Policy.new(opts)
+    context = %{model: "reasoner:small", provider: ctx.worker}
+    assert {:ok, %{effort: "low"}} = Policy.resolve(policy, context, "specialist", false)
+
+    assert {:error, :fixed_reasoning_effort} =
+             Policy.resolve(policy, context, "specialist", false, "high")
+
+    assert {:ok, %{effort: "high"}} = Policy.resolve(policy, context, "audit", false)
+
+    assert {:ok, %{effort: "default"}} =
+             Policy.resolve(policy, %{context | model: "reasoner:big"}, "specialist", false)
+
+    alternate = Map.put(context, :choices, %{Policy => "auto"})
+    assert {:ok, %{effort: "default"}} = Policy.resolve(policy, alternate, "specialist", false)
+
+    assert {:error, :invalid_team_settings} =
+             Policy.new(Keyword.put(opts, :member_effort, {"lead", "low"}))
+  end
+
   test "the lead sees available profiles and may choose a supported thinking level on a flexible profile",
        ctx do
     description = Tool.description(ctx.tool)

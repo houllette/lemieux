@@ -704,6 +704,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 mcp_announced?: false,
                 plan: nil,
                 plan_revision: 0,
+                dismissed_plan: nil,
+                planning: nil,
+                plan_brief: nil,
                 plan_collapsed?: false,
                 plan_progress: nil,
                 requests: 0,
@@ -1020,6 +1023,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:team_review, session, result}, state),
       do: TeamReview.answer(state, session, result)
 
+    # A workflow can return a turn, a status line or a team review. Only
+    # the screen still awaiting that task may act on the result.
+    defp route_info(
+           {ref, result},
+           %{history: %{dispatch: %{waiting: {:workflow, %Task{ref: ref}}} = dispatch}} = state
+         ) do
+      Process.demonitor(ref, [:flush])
+      state = %{state | history: Map.delete(state.history, :dispatch)}
+
+      if state.session == dispatch.session and not state.resume.busy? do
+        workflow_result(state, result)
+      else
+        {:noreply, state}
+      end
+    end
+
+    defp route_info(
+           {:DOWN, ref, :process, _pid, _reason},
+           %{history: %{dispatch: %{waiting: {:workflow, %Task{ref: ref}}}}} = state
+         ),
+         do: route_info({ref, {:said, "Workflow command stopped."}}, state)
+
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
 
@@ -1217,6 +1242,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: {:noreply, PromptDispatch.receive_reply(state, message)}
 
     defp route_info(_message, state), do: {:noreply, state}
+
+    defp workflow_result(state, {:team_review, session, result}),
+      do: TeamReview.answer(state, session, result)
+
+    defp workflow_result(%{conversation: %{busy?: true}} = state, {:send_prompt, _, _}),
+      do: {:noreply, Effects.answer(state, {:said, "Busy · retry the command when idle"})}
+
+    defp workflow_result(state, result),
+      do: state |> Effects.answer(result) |> Submission.continue_queued()
 
     @impl ExRatatui.App
     def terminate(reason, state) do

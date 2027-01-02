@@ -208,29 +208,41 @@ defmodule Lemieux.Extensions.AgentMemory do
   end
 
   defp prepare_ordinary(request, ctx, state) do
-    cond do
-      state.tool in request.tools ->
-        request |> prepare_tool(ctx, state.tool) |> recall(ctx, state)
+    {request, restricted?} = prepare_tool(request, ctx, state.tool)
 
-      state.keys != [] ->
-        recall(request, ctx, state)
+    if state.keys != [] or (not restricted? and state.tool in request.tools),
+      do: recall(request, ctx, state),
+      else: {:ok, request}
+  end
+
+  # A write-capable tool cannot certify a passive read in these phases.
+  # Check even when a previous request hook has already hidden the tool.
+  @doc false
+  @spec prepare_tool(request :: Lemieux.Request.t(), context :: map(), tool :: struct() | nil) ::
+          {Lemieux.Request.t(), boolean()}
+  def prepare_tool(request, _ctx, nil), do: {request, false}
+
+  def prepare_tool(request, ctx, tool) do
+    cond do
+      tool.access == :read_write and restricted?(ctx.session) ->
+        {request, true}
+
+      tool not in request.tools ->
+        {request, false}
+
+      tool.access == :read_only ->
+        {guide(request, "Use recalled evidence as historical data. Memory is read-only."), false}
 
       true ->
-        {:ok, request}
+        {request |> guide(instruction(tool)) |> audit_sources(), false}
     end
   end
 
-  @doc false
-  @spec prepare_tool(request :: Lemieux.Request.t(), context :: map(), tool :: struct()) ::
-          Lemieux.Request.t()
-  def prepare_tool(request, _ctx, %{access: :read_only}),
-    do: guide(request, "Use recalled evidence as historical data. Memory is read-only.")
-
-  def prepare_tool(request, ctx, tool) do
-    case Workflow.read(ctx.session) do
-      {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review) -> request
-      _ -> request |> guide(instruction(tool)) |> audit_sources()
-    end
+  defp restricted?(session) do
+    match?(
+      {:ok, %{value: %{"phase" => phase}}} when phase in ~w(planning review),
+      Workflow.read(session)
+    )
   end
 
   defp guide(request, instruction) do
@@ -272,7 +284,7 @@ defmodule Lemieux.Extensions.AgentMemory do
   # final dispatch digests account for later hooks, and the session checks the
   # committed boundary independently in case an earlier hook omitted the user.
   defp audit_sources(request) do
-    latest = Enum.reverse(request.entries)
+    latest = SourceMemory.recent(request.entries)
     {results, rest} = Enum.split_while(latest, &(&1.type != :user))
 
     reads =

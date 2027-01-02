@@ -377,19 +377,45 @@ usage. This is accounting evidence, not automatic budget admission.
 
 ## Planning with an approval boundary
 
-`/plan TOPIC` investigates with certified read tools and records tasks with
-`todo`. File writes, commands and external mutation tools are unavailable
-throughout planning, including after resume. This restriction also checks
-actual tool calls, independently of remembered permission rules.
+Type `/plan` to have the agent ask what you want to accomplish. If you
+already have a starting point, type `/plan TOPIC`. Both start a read-only
+conversation. Answer in your own words, give an example, or correct an
+assumption. You can change your mind as the conversation progresses.
 
-`/plan` shows the stored tasks and workflow phase. `/plan edit TOPIC` returns
-to drafting. `/plan approve` records the concrete revision and obligations
-digest, then hands that plan to the agent under the current host permissions
-and budgets. Updating progress or evidence retains approval; changing titles,
-dependencies or owners requires a new human decision. `/plan export PATH`
-writes a Markdown snapshot through the confined workspace environment.
-`/plan end` leaves planning without granting approval. Commands that change
-phase require an idle session; cancelling an active turn retains its state.
+For example, “make invoice search better” might mean “a support rep can
+find the right invoice by its exact number, including leading zeroes.”
+That gives you a check for success. You can also rule out changes to the
+billing API before working out any implementation steps.
+
+The agent can record **Goal**, **Done** and **Scope** in the session plan
+while there are still open questions. The transcript previews the saved
+fields with each draft revision. It shows proposed steps as you settle
+the scope. **F5** opens the full draft. **Esc** returns to the conversation.
+`/plan show` prints the current phase and draft without contacting the model.
+During planning, `/plan` shows a saved draft or restarts the conversation
+if there is only a topic. You can also request a revision with
+`/plan edit TEXT` or save a Markdown snapshot with `/plan export PATH`.
+
+When you are ready, choose how to proceed.
+
+- **Work solo.** Enter `/plan approve` after reviewing the steps. The agent
+  starts work under the current host permissions and budgets. Approval
+  covers the brief and the saved tasks together. A change to the outcome,
+  titles, dependencies or owners requires a new decision. Progress and
+  evidence updates keep approval.
+- **Work with a team.** Type [`/team` or `/team swarm`](teams.md#start-a-team)
+  during planning. The wizard copies the brief and proposed steps. You can
+  edit them and choose models and reasoning efforts before sending
+  anything to the lead. Review the lead's
+  assignments separately before execution.
+- **Leave without starting work.** Use `/plan end`. The saved plan stays
+  available for inspection.
+
+Throughout planning the agent can ask questions, update the plan with
+`todo` and use certified read tools. File writes, commands and external
+mutations remain unavailable, including after resume. The workflow checks
+actual tool calls independently of remembered permissions. Commands that
+change phase require an idle session. Cancelling a turn keeps you in planning.
 
 The CLI applies `Lemieux.Extensions.Workflow`. Embedders can apply it alongside
 `Lemieux.Extensions.Planning`; starting this workflow without its policy hook
