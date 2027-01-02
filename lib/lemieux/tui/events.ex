@@ -23,6 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.QuestionFlow
+    alias Lemieux.TUI.ReviewReport
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SubagentPresentation
     alias Lemieux.TUI.Submission
@@ -668,6 +669,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
            effects
          ),
          do: {state |> TeamReview.observe(value) |> PlanPanel.observe(entry), effects}
+
+    defp present_event(
+           state,
+           {:entry,
+            %{
+              type: :extension_state,
+              payload: %{"namespace" => "lemieux.review_result", "value" => report}
+            }},
+           effects
+         ),
+         do: {ReviewReport.present(state, report), effects}
 
     # F5 can reopen a pending draft after /team swarm or /team orchestrate.
     # Leave an already displayed draft alone. Confirmation checks the mode

@@ -614,6 +614,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def result_notice(_action, {:error, :server_disabled}, _statuses),
       do: "This server is off for this session. Press o to turn it on."
 
+    def result_notice({action, name}, {:error, :unknown_server}, _statuses)
+        when action in [:mcp_reconnect, :mcp_remove] and is_binary(name),
+        do: "No MCP server named #{Screen.printable(name)} in this session."
+
+    def result_notice(_action, {:error, :unknown_server}, _statuses),
+      do: "This server is no longer in the session."
+
     def result_notice(_action, {:error, reason}, _statuses),
       do: "MCP: #{Conversation.describe(reason)}"
 

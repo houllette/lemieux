@@ -2,7 +2,71 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.ReviewReport do
     @moduledoc "Browse the last model-reported findings without feeding them back into the session."
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Inspector, Screen, Transcript}
+
+    alias Lemieux.TUI.{
+      CommandResult,
+      Inspector,
+      Responsive,
+      Screen,
+      Transcript,
+      TranscriptSpacing
+    }
+
+    @doc false
+    @spec present(state :: TUI.t(), report :: term()) :: TUI.t()
+    def present(state, report) do
+      {answer, older} = Enum.split_while(state.lines, &match?({:model, _}, &1))
+
+      case project(Enum.reverse(answer), report) do
+        [{:command, _}] = rows ->
+          result = TranscriptSpacing.newest_first(rows, List.first(older))
+          Transcript.splice(state, [], answer, result, older)
+
+        _unmatched ->
+          state
+      end
+    end
+
+    # A JSON example in an ordinary answer must stay literal. Only the
+    # workflow's validated result can replace its own matching response.
+    # This projection is shared by live delivery and replay, leaving the
+    # durable text intact for copy, export and later model turns.
+    @doc false
+    @spec project(answer :: list(), report :: term()) :: list()
+    def project(
+          answer,
+          %{
+            "status" => "validated",
+            "value" => %{"summary" => summary, "findings" => items} = value
+          } = report
+        )
+        when is_binary(summary) and is_list(items) do
+      with true <- Enum.all?(answer, &match?({:model, _}, &1)),
+           {:ok, ^value} <- JSON.decode(Enum.map_join(answer, "\n", &elem(&1, 1))),
+           {message, rows} <- findings(report),
+           true <- length(rows) == length(items) do
+        [receipt(report, message, rows)]
+      else
+        _unmatched -> answer
+      end
+    end
+
+    def project(answer, _report), do: answer
+
+    defp receipt(report, summary, rows) do
+      target = text(report["target"], "Unknown target")
+      details = if summary == "", do: [], else: [{"Summary", Responsive.fit(summary, 240)}]
+
+      CommandResult.row("Review", "#{target} · #{count(rows, report)}",
+        fields: details ++ first_finding(rows),
+        hint: "Model reported · /review report for details · /review end to exit"
+      )
+    end
+
+    defp first_finding([]), do: []
+
+    defp first_finding([first | _]),
+      do: [{"First", Responsive.fit("#{first.label} · #{first.summary}", 160)}]
 
     @doc false
     @spec open(state :: TUI.t(), report :: map()) :: TUI.t()

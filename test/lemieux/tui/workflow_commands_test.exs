@@ -9,7 +9,8 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
   alias Lemieux.Extensions.{Planning, Workflow}
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.{Session, Tool, TUI}
+  alias Lemieux.{Session, Tool, Transcript, TUI}
+  alias Lemieux.TUI.{Screen, TranscriptPresentation}
   alias LemieuxTest.{GitFixture, SessionFixtures, Sync}
 
   @moduletag :tmp_dir
@@ -299,6 +300,22 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     assert input(request) =~ "+after @private.txt"
     refute input(request) =~ "unrequested file contents"
     assert request.system =~ "Review only"
+
+    live = state(app)
+    assert screen(live) =~ "0 findings"
+    assert screen(live) =~ "/review report"
+    refute screen(live) =~ ~s("findings":)
+    entries = Session.snapshot(session).entries
+    assert {:ok, ^answer} = Transcript.latest_assistant_text(entries)
+    replay = TranscriptPresentation.lines(entries, %{theme: Screen.theme(live), width: 80})
+
+    assert {:command, %{label: "Review", value: value} = receipt} =
+             List.keyfind(replay, :command, 0)
+
+    assert value =~ "0 findings"
+    assert {:command, receipt} in live.lines
+    refute {:model, answer} in replay
+
     enter(app, "/review report")
     :ok = Sync.state(app, &match?(%{kind: :inspector}, &1.user_state.modal))
     assert screen(state(app)) =~ "Looks good"

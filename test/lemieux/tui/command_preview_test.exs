@@ -43,6 +43,14 @@ defmodule Lemieux.TUI.CommandPreviewTest do
       "diff_sha256" => "abc"
     }
 
+    raw = [{:model, JSON.encode!(report["value"])}]
+    assert [{:command, result}] = ReviewReport.project(raw, report)
+    assert result.value == "staged · 2 findings"
+    assert {"Summary", "Two issues"} in result.fields
+    assert {"First", "P1 · auth.ex:19 · Missing check"} in result.fields
+    assert result.hint =~ "Model reported"
+    assert result.hint =~ "/review report"
+
     shown = ReviewReport.open(state, report)
     assert screen(shown) =~ "staged · 2 findings"
     assert shown.lines == []
@@ -59,6 +67,20 @@ defmodule Lemieux.TUI.CommandPreviewTest do
     assert screen(failed) =~ "invalid_json"
     refute screen(failed) =~ "0 findings"
     assert press(failed, "tab").modal.tab == "Raw JSON"
+  end
+
+  test "only the matching validated review can replace a model's JSON on screen" do
+    answer = [{:model, ~s({"summary":"OK",)}, {:model, ~s("findings":[]})}]
+    value = %{"summary" => "OK", "findings" => []}
+    report = %{"status" => "validated", "value" => value, "target" => "working"}
+
+    assert [{:command, %{value: "working · 0 findings"}}] = ReviewReport.project(answer, report)
+    assert ReviewReport.project(answer, %{report | "status" => "invalid"}) == answer
+    assert ReviewReport.project(answer, put_in(report, ["value", "summary"], "Bad")) == answer
+    assert ReviewReport.project([{:model, "Not JSON"}], report) == [{:model, "Not JSON"}]
+    mixed = [{:lmx, "Something else"} | answer]
+    assert ReviewReport.project(mixed, report) == mixed
+    assert ReviewReport.project([], report) == []
   end
 
   test "export freezes the destination for review and never writes on cancel or repeat", %{

@@ -448,7 +448,10 @@ evidence; a model's report is not independent verification.
 
 Review final answers use a JSON findings schema: `summary` and `findings`,
 with severity (P0–P3), file, positive line number, explanation and evidence
-for each finding. `/review report` reads the validated or invalid report,
+for each finding. The terminal shows the summary, count and highest-priority
+finding when the response matches a validated report, including after
+resume. The original answer remains in the transcript for `/copy source`
+and export. `/review report` reads the latest validated or invalid report,
 including the selected diff digest and prompt identity. In the terminal UI,
 Tab switches between the summary, any findings ordered by severity and
 copyable raw JSON. Read the cited evidence alongside each finding. An

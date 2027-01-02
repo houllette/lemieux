@@ -5,6 +5,7 @@ defmodule Lemieux.TUI.MCPCommandsTest do
   alias Lemieux.Feedback.Dialogue
   alias Lemieux.MCP.Config, as: MCPConfig
   alias Lemieux.TUI
+  alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
 
@@ -129,6 +130,18 @@ defmodule Lemieux.TUI.MCPCommandsTest do
     assert removed.tools.mcp_flow.statuses == []
     assert removed.tools.mcp_flow.notice =~ "removed"
     assert (removed |> press("esc") |> command("/mcp list")).tools.mcp_flow.mode == :list
+  end
+
+  test "missing server messages name the attempted server in the empty manager", %{tmp_dir: cwd} do
+    {session, _provider} = SessionFixtures.start_session(SessionFixtures.runtime(cwd), [])
+    state = tui(session: session, cwd: cwd)
+
+    for verb <- ["remove", "reconnect"] do
+      done = state |> command("/mcp #{verb} absent") |> result()
+      assert screen(done) =~ "No MCP server named absent"
+      refute screen(done) =~ ":unknown_server"
+      assert done.tools.mcp_flow.statuses == []
+    end
   end
 
   test "malformed, unavailable, busy and denied mutations never silently open the list", ctx do
