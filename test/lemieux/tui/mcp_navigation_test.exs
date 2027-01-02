@@ -99,7 +99,7 @@ defmodule Lemieux.TUI.MCPNavigationTest do
   test "inspection follows the configured submit key and ignores an earlier opening of the same server",
        %{opts: opts, session: session} do
     state =
-      tui(opts ++ [keys: %{"enter" => "newline", "f2" => "submit"}])
+      tui(opts ++ [keys: %{"enter" => "newline", "f2" => "submit"}, clock: fn -> 0 end])
       |> sized()
       |> type("/mcp")
       |> press("f2")

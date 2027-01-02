@@ -1186,6 +1186,9 @@ terminal UI names the file. Your own files are read only where `lmx` has a
 state directory, so `--config none` without `LMX_HOME` reads none of them.
 `/init` asks the agent to draft an `AGENTS.md`, and `/memory TEXT` appends a
 line to your memory file (`/memory --project TEXT` to the repository's).
+Use `/memory` to compare the paths before writing. With personal files
+disabled, `/memory TEXT` explains why it cannot save the line. It leaves
+the repository file alone.
 
 **`@path` imports.** A `CLAUDE.md` or `CLAUDE.local.md` can import other files
 with `@path`, as Claude Code reads them: up to five levels deep, relative to

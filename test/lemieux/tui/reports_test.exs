@@ -33,7 +33,7 @@ defmodule Lemieux.TUI.ReportsTest do
   end
 
   test "removing every allowed choice while a report is in flight closes the loading view" do
-    waiting = command(tui(), "/doctor")
+    waiting = command(tui(clock: fn -> 0 end), "/doctor")
     assert_receive {:inspector_result, token, _}
     panel = {:panel, [{"Items", [%{label: "Hidden", requires: :doctor}]}]}
     restricted = put_in(waiting.tool_choices.command_policy, fn _ -> {:deny, "Offline"} end)
@@ -45,7 +45,7 @@ defmodule Lemieux.TUI.ReportsTest do
 
   test "doctor opens searchable facts with an exact copy of the original text and no chat rows" do
     session = fake_session(snapshot("01SESSION"))
-    waiting = command(tui(session: session), "/doctor")
+    waiting = command(tui(session: session, clock: fn -> 0 end), "/doctor")
     assert waiting.modal.kind == :inspector
     assert screen(waiting) =~ "Reading"
     assert {:noreply, ^waiting} = TUI.handle_event(%Paste{content: "x"}, waiting)
@@ -86,6 +86,87 @@ defmodule Lemieux.TUI.ReportsTest do
     assert denied.modal == nil
     assert screen(denied) =~ "Unavailable here"
     refute_receive {:inspector_result, _, _}, 20
+  end
+
+  test "memory shows both destinations, fills only, then writes at the repository root", %{
+    tmp_dir: root
+  } do
+    File.mkdir!(Path.join(root, ".git"))
+    cwd = Path.join(root, "lib")
+    File.mkdir!(cwd)
+    path = Path.join(root, "MEMORY.md")
+    state = tui(cwd: cwd) |> command("/memory") |> report_reply()
+    assert [%{label: "Personal"}, %{label: "Project"} = project] = state.modal.rows
+    assert screen(state) =~ "Personal"
+    assert project.copy == path
+    assert state.conversation.pending_context == []
+    assert state.lines == []
+
+    inspected = state |> press("down") |> press("right")
+    assert screen(inspected) =~ "MEMORY.md"
+    assert screen(inspected) =~ "shared"
+    chosen = press(inspected, "enter")
+    assert typed(chosen) == "/memory --project "
+    assert screen(chosen) =~ "Project instruction"
+    refute File.exists?(path)
+    done = chosen |> type("Run the tests first") |> press("enter")
+    assert File.read!(path) =~ "Run the tests first"
+    assert [{:command, %{value: ^path}}] = done.lines
+    assert [note] = done.conversation.pending_context
+    assert note =~ "Run the tests first"
+    refute File.exists?(Path.join(cwd, "MEMORY.md"))
+  end
+
+  test "memory follows the selected scope and omits disallowed destinations", %{tmp_dir: cwd} do
+    first = tui(cwd: cwd) |> command("/memory --project") |> report_reply()
+    assert hd(first.modal.rows).label == "Project"
+    assert press(first, "esc").modal == nil
+    refute File.exists?(Path.join(cwd, "MEMORY.md"))
+
+    state =
+      tui(
+        cwd: cwd,
+        command_policy: fn
+          {:memory, :project, _} -> {:deny, "No project memory"}
+          _ -> :allow
+        end
+      )
+
+    loaded = state |> command("/memory") |> report_reply()
+    assert [%{label: "Personal"}] = loaded.modal.rows
+    filled = press(loaded, "enter")
+    assert typed(filled) == "/memory "
+    assert screen(filled) =~ "Personal instruction"
+    refute screen(filled) =~ "--project"
+    refute File.exists?(Path.join(cwd, "MEMORY.md"))
+  end
+
+  test "disabled personal discovery cannot fall back to the home or project file", %{tmp_dir: cwd} do
+    state = TUI.new(test_mode: {80, 24}, cwd: cwd, personal_dir: :disabled)
+    assert state.references.personal_dir == :disabled
+    loaded = state |> command("/memory") |> report_reply()
+    assert [personal, project] = loaded.modal.rows
+    assert personal.label == "Personal"
+    refute Map.has_key?(personal, :fill)
+    refute Map.has_key?(personal, :copy)
+    assert screen(loaded) =~ "unavailable"
+    assert project.fill == "/memory --project "
+    blocked = loaded |> press("esc") |> command("/memory Prefer small steps")
+    assert screen(blocked) =~ "Personal instructions are unavailable"
+    assert blocked.conversation.pending_context == []
+    refute File.exists?(Path.join(cwd, "MEMORY.md"))
+  end
+
+  test "a host's personal instruction path is used for both preview and append", %{tmp_dir: dir} do
+    path = Path.join(dir, "MEMORY.md")
+    state = TUI.new(test_mode: {80, 24}, personal_dir: dir)
+    assert state.references.personal_dir == dir
+    loaded = state |> command("/memory") |> report_reply()
+    assert hd(loaded.modal.rows).copy == path
+    refute File.exists?(path)
+    done = loaded |> press("esc") |> command("/memory Use numbered steps")
+    assert File.read!(path) =~ "Use numbered steps"
+    assert [{:command, %{value: ^path}}] = done.lines
   end
 
   test "the configured verify default is honored until a session override is set", ctx do

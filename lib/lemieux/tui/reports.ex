@@ -51,7 +51,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # An operation may be hidden without hiding the underlying fact.
     # Apply the live host policy on the UI process, after the read finishes.
     defp visible(%{requires: action} = row, policy) do
-      if Conversation.command_decision(policy, action) == :allow, do: [row], else: []
+      if Conversation.command_decision(policy, action) == :allow,
+        do: visible(Map.delete(row, :requires), policy),
+        else: []
     end
 
     defp visible(%{fill_action: action} = row, policy) do

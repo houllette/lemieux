@@ -227,6 +227,50 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp current(_, _), do: nil
 
+    @doc "Keep a short cue next to an empty argument prepared by a picker."
+    @spec field(definitions :: [map()], value :: String.t()) :: map() | nil
+    def field(definitions, value) do
+      with ["/" <> name, argument] <- String.split(value, " ", parts: 2),
+           item when is_map(item) <- Enum.find(definitions, &(name in [&1.name | &1.aliases])) do
+        field_guide(item, argument)
+      else
+        _ -> nil
+      end
+    end
+
+    defp field_guide(%{module: Command.Memory} = item, ""),
+      do: cue(item, "TEXT", "Prefer short updates", "Personal instruction · across projects")
+
+    defp field_guide(%{module: Command.Memory} = item, scope)
+         when scope in ["--project ", "project "],
+         do:
+           cue(
+             item,
+             "--project TEXT",
+             item.guide[:example],
+             "Project instruction · shared if committed"
+           )
+
+    defp field_guide(%{module: Command.Review} = item, "commit "),
+      do:
+        cue(item, "commit REF", "commit HEAD", "Send one commit’s diff to the model for review.")
+
+    defp field_guide(%{module: Command.Review} = item, "range "),
+      do:
+        cue(
+          item,
+          "range BASE..HEAD",
+          "range main..HEAD",
+          "Send the diff between two revisions to the model."
+        )
+
+    defp field_guide(%{guide: %{intent: :input}} = item, ""), do: item
+    defp field_guide(%{module: Command.Export} = item, ""), do: item
+    defp field_guide(_, _), do: nil
+
+    defp cue(item, syntax, example, note),
+      do: %{item | guide: %{syntax: syntax, example: example, note: note}}
+
     @doc "Build the exact syntax, including the slash, for a command or skill."
     @spec syntax(item :: map()) :: String.t()
     def syntax(item), do: String.trim_trailing("/#{item.name} #{item.guide[:syntax]}")

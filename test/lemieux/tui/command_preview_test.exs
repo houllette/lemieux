@@ -14,6 +14,7 @@ defmodule Lemieux.TUI.CommandPreviewTest do
 
     state =
       tui(
+        clock: fn -> 0 end,
         session: session,
         id: Session.id(session),
         cwd: tmp,
@@ -104,6 +105,16 @@ defmodule Lemieux.TUI.CommandPreviewTest do
     assert File.exists?(path)
   end
 
+  test "choosing an export destination explains the empty field before any write", %{
+    state: state,
+    exports: dir
+  } do
+    filled = state |> command("/export") |> press("down") |> press("enter")
+    assert typed(filled) == "/export "
+    assert screen(filled) =~ "/export notes/session.md"
+    refute File.exists?(dir)
+  end
+
   test "a selected target is checked again at the time of use", %{state: state, exports: dir} do
     preview = command(state, "/export") |> press("right")
 
@@ -188,6 +199,8 @@ defmodule Lemieux.TUI.CommandPreviewTest do
     assert screen(shown) =~ "model"
     filled = shown |> press("down") |> press("enter")
     assert typed(filled) == "/review commit "
+    assert screen(filled) =~ "/review commit HEAD"
+    assert screen(filled) =~ "model"
     assert filled.lines == []
     assert filled.modal == nil
     assert Scripted.requests(provider) == []

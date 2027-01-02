@@ -110,7 +110,7 @@ defmodule Lemieux.TUI.PromptPickerTest do
   end
 
   test "Escape during loading discards old replies, including ones for another session", ctx do
-    {loading, _} = open(ctx.state)
+    {loading, _} = open(%{ctx.state | clock: fn -> 0 end})
     token = loading.modal.token
     state = press(loading, "esc")
     assert is_nil(state.modal)

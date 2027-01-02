@@ -514,7 +514,7 @@ The available commands depend on the current model, workspace and host.
 | `/copy [source]` | Copy the latest agent response; the TUI includes rendered diagrams, `source` keeps the original fences |
 | `/export [PATH]` | Review a Markdown destination (normally under `~/.lmx/exports`). An explicit path writes directly |
 | `/init` | Ask the agent to draft an `AGENTS.md` for this repository |
-| `/memory [--project] [TEXT]` | Show the instruction file path or append a line to it |
+| `/memory [--project] [TEXT]` | Compare instruction file paths. Supplying text appends a line to the selected file |
 | `/agent-memory` | Inspect [cited decisions](agent-memory.md), recall settings and project history when enabled |
 | `/permissions [MODE]` | Show or switch the permission mode, and list, add or forget remembered rules |
 | `/approve [CALL_ID \| all]` | Run a tool call waiting for approval; bare, the oldest one |

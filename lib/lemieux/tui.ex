@@ -248,6 +248,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     header's working directory. It defaults to the local home at setup, then
     stays cached so rendering never makes a synchronous VM lookup for it.
 
+    `:personal_dir` supplies the directory containing the personal `MEMORY.md`
+    read at startup. It defaults to `~/.lmx`. Pass `:disabled` when personal
+    files are excluded from workspace discovery, so `/memory` cannot write
+    instructions that the host would ignore.
+
     On the local terminal the screen also adapts to the terminal it is on.
     With no theme chosen it asks the terminal whether its background is
     light, before taking it over, and starts in the light palette if so
@@ -490,6 +495,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             references: %{
               cwd: Path.t() | nil,
               home: Path.t() | nil,
+              personal_dir: Path.t() | nil | :disabled,
               mcp_config: Path.t() | nil,
               environment: Environment.t() | nil,
               directory: String.t() | nil,
@@ -626,6 +632,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               references: %{
                 cwd: nil,
                 home: nil,
+                personal_dir: nil,
                 mcp_config: nil,
                 environment: nil,
                 directory: nil,

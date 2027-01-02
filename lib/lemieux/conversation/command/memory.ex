@@ -28,7 +28,7 @@ defmodule Lemieux.Conversation.Command.Memory do
         group: "Memory",
         intent: :inspect,
         note: "See where instructions live. New entries inform this session and future sessions.",
-        syntax: "[--project] TEXT",
+        syntax: "[--project] [TEXT]",
         example: "--project Run the focused tests first"
       },
       name: "memory",
@@ -50,6 +50,10 @@ defmodule Lemieux.Conversation.Command.Memory do
   end
 
   @impl Lemieux.Conversation.Command
+  def perform(acc, %{personal_dir: :disabled} = host, {:memory, :personal, _}) do
+    Dispatch.say(acc, host, unavailable())
+  end
+
   def perform(acc, host, {:memory, scope, ""}) do
     Dispatch.say(
       acc,
@@ -68,11 +72,20 @@ defmodule Lemieux.Conversation.Command.Memory do
     end
   end
 
-  defp path(host, :personal) do
+  defp unavailable,
+    do:
+      "Personal instructions are unavailable. This session skips personal files. " <>
+        "Use /memory --project TEXT only for instructions that belong in this repository."
+
+  @doc "Resolve the same destination for a host preview and an explicit append."
+  @spec path(host :: Dispatch.t(), scope :: Memory.scope()) :: Path.t() | nil
+  def path(%{personal_dir: :disabled}, :personal), do: nil
+
+  def path(host, :personal) do
     opts = if host.personal_dir, do: [personal_dir: host.personal_dir], else: []
     Memory.path(:personal, opts)
   end
 
-  defp path(host, :project),
+  def path(host, :project),
     do: Memory.path(:project, root: host |> Dispatch.cwd() |> Init.project_root())
 end

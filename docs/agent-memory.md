@@ -612,8 +612,12 @@ the bounded edits you enabled, `ask` can request approval for writes, and
 
 ## Existing memory files and embedding hosts
 
-The TUI's `/memory TEXT` and `/memory --project TEXT` save lines you want
-included as instructions at session startup. Agent-selected memory has its
+Type `/memory` in the terminal UI to compare the personal and project
+instruction files. Choosing a destination fills an editable command. Send
+`/memory TEXT` or `/memory --project TEXT` to append a dated line. The
+current session gets a note on the next turn and later sessions read the
+file at startup. With personal discovery disabled, only the explicit
+project form can write. Agent-selected memory has its
 own storage and lifetime controls. Enable both when you want both behaviors.
 
 An Elixir host can mount `Lemieux.Extensions.AgentMemory` with

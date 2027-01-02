@@ -151,6 +151,17 @@ defmodule Lemieux.CLI.TUIOpeningTest do
     assert reason =~ "startup_animation"
   end
 
+  test "memory follows personal workspace discovery even under an isolated config", %{
+    tmp_dir: dir
+  } do
+    options = configured(dir, %{})
+    assert opening(options, personal_dir: dir)[:personal_dir] == dir
+    assert opening(options, personal?: false, personal_dir: dir)[:personal_dir] == :disabled
+    isolated = put_in(options.host.state_dir, nil)
+    assert opening(isolated)[:personal_dir] == :disabled
+    assert opening(isolated, personal?: true, personal_dir: dir)[:personal_dir] == dir
+  end
+
   # What `lmx` passes beside the harness is in the same list, so the screen
   # has them before any session.
   test "the host's fields and the runtime are in the list beside it", %{tmp_dir: dir} do

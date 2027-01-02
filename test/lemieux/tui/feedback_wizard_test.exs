@@ -36,6 +36,7 @@ defmodule Lemieux.TUI.FeedbackWizardTest do
 
     state =
       tui(
+        clock: fn -> 0 end,
         id: "example",
         session: session,
         feedback_opts: [

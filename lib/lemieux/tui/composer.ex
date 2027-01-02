@@ -797,11 +797,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       matches = completions(state)
       tabs = model_picker_tabs(state)
 
-      if matches == [] and tabs == [] and Regex.match?(~r/^\/\S+ $/, value) do
-        case Enum.find(
-               command_definitions(state),
-               &("/#{&1.name} " == value and &1.guide.intent == :input)
-             ) do
+      if matches == [] and tabs == [] and Regex.match?(~r/^\/\S+ (?:\S+ )?$/, value) do
+        case CommandCatalog.field(command_definitions(state), value) do
           nil -> []
           item -> CommandPalette.field(state, item, panes)
         end

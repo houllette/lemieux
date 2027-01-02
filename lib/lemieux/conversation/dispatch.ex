@@ -179,6 +179,8 @@ defmodule Lemieux.Conversation.Dispatch do
     * `:export_dir` — where a bare `/export` writes. `nil` is `~/.lmx/exports`.
     * `:personal_dir` — the directory whose `MEMORY.md` `/memory` appends to.
       `nil` is `~/.lmx`, where workspace discovery reads it from.
+      Set `:disabled` to decline personal appends when the host has opted
+      out of personal workspace discovery.
   """
   @type t :: %__MODULE__{
           session: pid() | nil,
@@ -203,7 +205,7 @@ defmodule Lemieux.Conversation.Dispatch do
           permissions: term() | nil,
           checkpoints: Path.t() | nil,
           export_dir: Path.t() | nil,
-          personal_dir: Path.t() | nil
+          personal_dir: Path.t() | nil | :disabled
         }
 
   @enforce_keys [:say, :write, :fold, :run, :react]

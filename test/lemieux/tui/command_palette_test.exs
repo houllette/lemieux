@@ -139,6 +139,16 @@ defmodule Lemieux.TUI.CommandPaletteTest do
     assert screen(command(tui(), "/shell")) =~ "git status"
   end
 
+  test "an empty field wraps its explanation and example within a narrow frame" do
+    field = tui() |> type("/memory --project ") |> resize(48, 16)
+    text = paint(field)
+    assert text =~ "Project instruction"
+    assert text =~ "Try  /memory --project"
+    assert text =~ "first"
+    assert typed(field) == "/memory --project "
+    assert press(field, "esc").lines == []
+  end
+
   test "a menu clipped by resize cannot run an invisible completion or change the selected model" do
     session = fake_session(snapshot("01SESSION"))
 

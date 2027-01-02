@@ -18,6 +18,9 @@ API.
   and inspect longer reports in searchable panels. `/review`, `/reflect`
   and `/export` now preview the target or destination. Empty reviews and
   incomplete plan edit or export commands no longer start a model turn.
+- Compare instruction destinations with `/memory`. A host that skips
+  personal files, including `--config none` without `LMX_HOME`, now declines
+  personal appends. Use `/memory --project TEXT` for repository instructions.
 - Review files before `/undo`, `/redo` and `/rewind`. Confirm batch tool
   decisions against the displayed calls. Keep queued prompts and the
   current draft intact while navigating panels.
@@ -25,7 +28,6 @@ API.
   in an editable wizard. Typed MCP commands now perform the requested
   action. Adding a server without personal settings defaults to this
   session and requires an explicit choice to write repository config.
-
 - Keep the latest edits when moving through questions, MCP setup and team
   setup. Review restores the chosen answer and flags invalid fields. A
   held Enter or a hidden confirmation can no longer submit a form.

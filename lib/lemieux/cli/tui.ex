@@ -851,6 +851,8 @@ defmodule Lemieux.CLI.TUI do
       permissions: Keyword.get(opts, :permissions),
       request_cap: request_cap(options),
       config_path: Config.path(options.config),
+      personal_dir:
+        if(Runtime.personal_workspace?(options, opts), do: opts[:personal_dir], else: :disabled),
       before_prompt: &ConfigReload.before_prompt/1,
       history_file: options.host.state_dir && Path.join(options.host.state_dir, "history.jsonl"),
       notifications: Config.get(options.config, "notifications", true),

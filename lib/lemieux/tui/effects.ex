@@ -26,6 +26,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
+    alias Lemieux.TUI.MemoryPanel
     alias Lemieux.TUI.PermissionPanel
     alias Lemieux.TUI.PriorityPicker
     alias Lemieux.TUI.PromptDispatch
@@ -184,6 +185,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:bug_report, _, _} = effect), do: workflow(state, effect)
     defp perform(state, {:bug_submit, _} = effect), do: workflow(state, effect)
 
+    defp perform(state, {:memory, scope, ""}), do: MemoryPanel.open(state, host(state), scope)
     defp perform(state, :permissions_status), do: PermissionPanel.open(state, host(state))
     defp perform(state, :extension_status), do: ExtensionPanel.open(state)
     defp perform(state, :verify_status), do: VerifyReport.open(state)
@@ -390,6 +392,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # run under the sandbox and credential policy its tools do.
         environment: state.references.environment,
         cwd: state.references.cwd,
+        personal_dir: state.references.personal_dir,
         permissions: Map.get(state.tool_choices, :permissions),
         checkpoints: Map.get(state.tool_choices, :checkpoints),
         export_dir: export_dir(state.feedback_opts)

@@ -10,7 +10,17 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     alias ExRatatui.Widgets.List, as: Menu
     alias Lemieux.Conversation.Command
     alias Lemieux.TUI
-    alias Lemieux.TUI.{CommandCatalog, CompletionMenu, Responsive, Takeover, Width, WizardStyle}
+
+    alias Lemieux.TUI.{
+      CommandCatalog,
+      CompletionMenu,
+      Responsive,
+      Screen,
+      Takeover,
+      Width,
+      WizardStyle
+    }
+
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.Input
 
@@ -314,24 +324,26 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     @spec field(state :: TUI.t(), item :: map(), panes :: map()) :: list()
     def field(state, item, %{transcript: pane, input: input}) do
       look = WizardStyle.for_state(state)
-      height = min(5, pane.height)
+      width = max(pane.width - 2, 1)
+      note = Wrap.wrap([{Screen.printable(item.guide.note), look.text}], width)
+
+      example =
+        case CommandCatalog.example(item) do
+          nil -> []
+          text -> Wrap.field({"Try  ", look.answer}, {Screen.printable(text), look.answer}, width)
+        end
+
+      rows = note ++ example
+      height = min(min(length(rows) + 2, 8), pane.height)
       y = if pane.y >= input.y + input.height, do: pane.y, else: pane.y + pane.height - height
       area = %{pane | height: height, y: y}
-      example = CommandCatalog.example(item)
-
-      rows = [
-        Line.new([Span.new(Responsive.fit(item.guide.note, area.width - 2), style: look.text)])
-      ]
-
-      extra =
-        if example, do: [Line.new([Span.new("Try  " <> example, style: look.answer)])], else: []
 
       if height >= 3,
         do: [
           {%Clear{}, area},
           {%Paragraph{
              block: WizardStyle.block(" #{CommandCatalog.syntax(item)} ", look),
-             text: rows ++ extra
+             text: rows
            }, area}
         ],
         else: []

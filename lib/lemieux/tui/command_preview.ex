@@ -65,7 +65,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            summary: "New Markdown file",
            detail: [
              {:focus, "Save this conversation as Markdown"},
-             {:raw, path},
+             {:field, "File", path},
              {:hint,
               "Creates a new file. Existing files stay untouched. Check for private details before sharing."}
            ],

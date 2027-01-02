@@ -384,6 +384,12 @@ A row click moves the selection and the action button accepts it.
 `/help TOPIC` opens the same session's guide. Use the Keys section
 to check the active bindings.
 
+`/memory` compares [instruction files](agent-memory.md#existing-memory-files-and-embedding-hosts).
+Choose a destination to fill the composer, then type a line to append.
+Hosts that supply a custom workspace directory for personal instructions
+should pass the same `:personal_dir` to the TUI. Set it to `:disabled` when
+skipping personal files.
+
 `/tools` opens a content-sized tray above the composer. Active tools are green,
 inactive tools muted, and host-unavailable tools marked separately. Type to
 filter, select with Up/Down, and use Space/Enter or the clickable toggle. The

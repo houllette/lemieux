@@ -18,7 +18,7 @@ defmodule Lemieux.TUI.QueuedPromptTest do
     text = String.duplicate("界", 1_200)
 
     state =
-      tui(session: session, priority_tiers: tiers)
+      tui(session: session, priority_tiers: tiers, clock: fn -> 0 end)
       |> sized()
       |> type("az")
       |> press("left")
