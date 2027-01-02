@@ -120,7 +120,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {marker, style} = WizardStyle.selection(m.index == index, look)
           style = if index == m.index, do: style, else: Map.get(look, item[:role], style)
           width = area.width - 4
-          label = Responsive.fit(item.label, width)
+          label = label(item, width)
           gap = String.duplicate(" ", max(min(div(width, 2), 15) - Width.of(label), 1))
           summary = Responsive.fit(subtitle(item, width), width - Width.of(label <> gap))
 
@@ -135,6 +135,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       rows ++ scrollbar(area, first, length(m.rows), look)
     end
+
+    # Keep the distinguishing suffix of long server-qualified commands.
+    defp label(%{tail?: true, label: text}, width) do
+      if Width.of(text) > width,
+        do:
+          "…" <>
+            (text |> String.reverse() |> Width.split(width - 1) |> elem(0) |> String.reverse()),
+        else: text
+    end
+
+    defp label(item, width), do: Responsive.fit(item.label, width)
 
     defp subtitle(%{detail: {:command, command}}, width) when width < 40,
       do: command.guide.group

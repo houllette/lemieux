@@ -141,6 +141,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp act(:page_down, state, _), do: move(state, 1, :page)
     defp act(:enter, state, _), do: apply_action(state, geometry(state).action)
 
+    defp act(:edit, state, %Key{code: code, modifiers: []}) when code in ["home", "end"] do
+      view = geometry(state)
+      last = if view.scrolling?, do: view.last, else: length(state.modal.rows) - 1
+      index = if code == "home", do: 0, else: max(0, last)
+      if view.scrolling?, do: put_in(state.modal.offset, index), else: select(state, index)
+    end
+
     defp act(:edit, state, %Key{code: text, modifiers: mods}) when mods in [[], ["shift"]] do
       if String.length(text) == 1, do: filter(state, state.modal.query <> text), else: state
     end
@@ -176,12 +183,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp apply_action(state, :more), do: move(state, 1, :page)
     defp apply_action(state, {:run, {effect, _label}}), do: CommandPreview.confirm(state, effect)
 
-    defp apply_action(state, {:fill, text}) do
+    defp apply_action(
+           %{session: session, id: id, modal: %{origin: {session, id}}} = state,
+           {:fill, text}
+         ) do
       if Composer.typed_value(state) == "" do
         :ok = Editor.replace(state.input, text)
-        state |> Modal.close() |> Composer.edited()
+        state |> Modal.close() |> Composer.edited() |> Composer.reveal_cursor()
       else
-        Flash.show(state, "Close help and finish the current draft first.")
+        Flash.show(state, "Close this panel and finish the current draft first.")
       end
     end
 

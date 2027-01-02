@@ -2,18 +2,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.ResumePicker do
     @moduledoc "Searches the host's session index and sends the selected durable ID to resume."
 
+    alias ExRatatui.Event.Mouse
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.CLI.SessionIndex
     alias Lemieux.Conversation
     alias Lemieux.TUI
     alias Lemieux.TUI.Effects
-    alias Lemieux.TUI.Keys
+    alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Takeover
-    alias Lemieux.TUI.Wizard.View
-    alias Lemieux.TUI.WizardStyle
+    alias Lemieux.TUI.Wizard.{Input, Picker, View}
 
     @shown 9
 
@@ -39,9 +39,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
         list ->
           app = self()
           ref = make_ref()
-          Task.start(fn -> send(app, {:resume_picker_index, ref, list.()}) end)
+
+          Lifecycle.start_work(state, fn ->
+            send(app, {:resume_picker_index, ref, index(list)})
+          end)
+
           put_in(state.modal.pending, ref)
       end
+    end
+
+    defp index(list) do
+      list.()
+    rescue
+      _ -> {:error, "could not read the session index"}
+    catch
+      :exit, _ -> {:error, "session index unavailable"}
     end
 
     @doc false
@@ -75,26 +87,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: {:noreply, TUI.t()}
-    def key(%ExRatatui.Event.Key{code: tab}, state) when tab in ["tab", "back_tab"],
-      do: {:noreply, switch_scope(state)}
+    def key(event, state), do: {:noreply, act(state, Input.action(event, state), event)}
 
-    def key(%ExRatatui.Event.Key{code: code, modifiers: modifiers} = event, state) do
-      action = Keys.action(state.status.keys, event)
+    defp act(state, action, _) when action in [:interrupt, :cancel], do: Modal.close(state)
+    defp act(state, action, _) when action in [:tab, :back_tab], do: switch_scope(state)
+    defp act(state, :enter, _), do: choose(state)
+    defp act(state, :up, _), do: move(state, -1)
+    defp act(state, :down, _), do: move(state, 1)
+    defp act(state, :page_up, _), do: move(state, -geometry(state).page)
+    defp act(state, :page_down, _), do: move(state, geometry(state).page)
+    defp act(state, {:select, index}, _), do: put_in(state.modal.index, index)
 
-      state =
-        case {code, action} do
-          {_, action} when action in [:dismiss, :interrupt] -> Modal.close(state)
-          {_, :submit} -> choose(state)
-          {_, :previous} -> move(state, -1)
-          {_, :next} -> move(state, 1)
-          {"page_up", _action} -> move(state, -page(state))
-          {"page_down", _action} -> move(state, page(state))
-          {"backspace", _action} -> filter(state, String.slice(state.modal.query, 0..-2//1))
-          {character, _action} -> typed(state, character, modifiers)
-        end
+    defp act(state, :edit, %{code: "backspace"}),
+      do: filter(state, String.slice(state.modal.query, 0..-2//1))
 
-      {:noreply, state}
-    end
+    defp act(state, :edit, event), do: typed(state, event.code, event.modifiers)
+    defp act(state, _, _), do: state
+
+    @doc false
+    @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def mouse(%Mouse{kind: "scroll_up"}, state), do: {:noreply, move(state, -3)}
+    def mouse(%Mouse{kind: "scroll_down"}, state), do: {:noreply, move(state, 3)}
+
+    def mouse(%Mouse{kind: "down", button: "left"} = event, state),
+      do: {:noreply, act(state, View.hit(geometry(state).items, event), nil)}
+
+    def mouse(_, state), do: {:noreply, state}
 
     @doc false
     @spec paste(ExRatatui.Event.Paste.t(), TUI.t()) :: {:noreply, TUI.t()}
@@ -104,55 +122,76 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec render(TUI.t(), map()) :: list()
-    def render(%TUI{modal: picker} = state, panes) do
-      area = Takeover.area(panes, @shown + 5)
+    def render(state, panes), do: Picker.render(view(state, panes), "Resume session")
 
-      body = Takeover.inner(area)
+    defp geometry(state), do: view(state, Screen.panes(state))
 
-      shown = max(body.height - 3, 0)
-      rows = View.visible(picker.matches, picker.index, shown)
-      look = WizardStyle.for_state(state)
+    defp view(%{modal: picker} = state, panes) do
+      count = length(picker.matches)
+      view = Picker.layout(state, panes, min(max(count, 1), @shown), 3, "Resume")
+      selected = if picker.index, do: Enum.at(picker.matches, picker.index)
+      search = item(view, 1, "Search  #{picker.query}▏", view.look.text)
+      choices = choices(picker, view)
+      detail = detail(picker, selected, view)
+      items = tabs(picker, view) ++ [search] ++ choices ++ [detail]
 
-      choices =
-        for {row, index} <- rows do
-          {cursor, style} = WizardStyle.selection(index == picker.index, look)
-          {cursor <> if(picker.scope == :here, do: row.here, else: row.all), style}
+      hint =
+        if selected,
+          do: "#{picker.index + 1}/#{count} · Esc close · Tab scope",
+          else: "Tab scope · Esc close"
+
+      Picker.finish(view, items, hint, not is_nil(selected))
+    end
+
+    defp choices(%{matches: []} = picker, view),
+      do: [item(view, 2, empty(picker), view.look.hint)]
+
+    defp choices(picker, view) do
+      Picker.choices(view, picker.matches, picker.index, 2, fn row ->
+        %{label: if(picker.scope == :here, do: row.here, else: row.all)}
+      end)
+    end
+
+    defp tabs(picker, view) do
+      width = div(view.inner.width, 2)
+
+      for {label, scope, index} <- [{"This folder", :here, 0}, {"All sessions", :all, 1}] do
+        active? = scope == picker.scope
+
+        style =
+          if active?,
+            do: %{view.look.focus | modifiers: [:bold, :underlined]},
+            else: view.look.hint
+
+        tab = %Paragraph{text: Responsive.fit(label, width), style: style}
+        rect = Takeover.rows(view.inner, 0, 1)
+        {if(not active?, do: :tab), tab, %{rect | x: rect.x + width * index, width: width}}
+      end
+    end
+
+    defp detail(picker, selected, view) do
+      {text, look} =
+        cond do
+          is_nil(picker.index) ->
+            {"Selection no longer available · ↑↓ choose again", view.look.warning}
+
+          picker.error ->
+            {"Session index unavailable · #{picker.error}", view.look.error}
+
+          selected ->
+            {"ID  #{selected.id}", view.look.activity}
+
+          true ->
+            {"", view.look.hint}
         end
 
-      tabs =
-        if picker.scope == :here,
-          do: "[This folder]   All sessions",
-          else: "This folder   [All sessions]"
-
-      choices = if choices == [], do: [{empty(picker), look.hint}], else: choices
-      footer_style = if picker.error, do: look.error, else: look.hint
-
-      lines =
-        [{tabs, look.prompt}, {"Search: #{picker.query}▏", look.text} | choices] ++
-          [{footer(picker), footer_style}]
-
-      items =
-        for {{line, style}, i} <- Enum.with_index(lines),
-            do:
-              {nil, %Paragraph{text: Responsive.fit(line, body.width), style: style},
-               Takeover.rows(body, i, 1)}
-
-      View.render(area, " Resume session ", look, items)
+      item(view, view.inner.height - 2, text, look)
     end
 
-    defp page(state) do
-      body = Screen.panes(state) |> Takeover.area(@shown + 5) |> Takeover.inner()
-      max(body.height - 3, 1)
+    defp item(view, row, text, style) do
+      text = Responsive.fit(Screen.printable(text), view.inner.width)
+      {nil, %Paragraph{text: text, style: style}, Takeover.rows(view.inner, row, 1)}
     end
-
-    defp footer(%{pending: ref}) when is_reference(ref), do: "Loading session index… · Esc close"
-    defp footer(%{error: error}) when is_binary(error), do: "Session index unavailable · #{error}"
-    defp footer(%{index: nil}), do: "Selection no longer available · ↑↓ choose again · Esc close"
-    defp footer(%{matches: []}), do: "Tab switch scope · Esc close"
-
-    defp footer(picker),
-      do:
-        "#{picker.index + 1}/#{length(picker.matches)} · Tab scope · ↑↓ move · Enter resume · Esc close"
 
     defp empty(%{pending: ref}) when is_reference(ref), do: "Searching saved sessions…"
     defp empty(%{query: query}) when query != "", do: "No matching sessions"
@@ -175,7 +214,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp row(session, cwd, now) do
       name = SessionIndex.shorthand(session)
-      directory = session.cwd || "directory unknown"
+      directory = Screen.printable(session.cwd || "directory unknown")
 
       details = [
         ago(SessionIndex.activity(session), now),
@@ -188,8 +227,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{
         id: session.id,
         local?: SessionIndex.same_folder?(session.cwd, cwd),
-        here: Enum.join([name | details], " · "),
-        all: Enum.join([name, directory | details], " · "),
+        here: Screen.printable(Enum.join([name | details], " · ")),
+        all: Screen.printable(Enum.join([name, directory | details], " · ")),
         search: String.downcase(Enum.join([session.id, name, directory | details], " "))
       }
     end
@@ -244,9 +283,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp choose(%{modal: %{index: nil}} = state), do: state
 
     defp choose(state) do
-      case Enum.at(state.modal.matches, state.modal.index) do
-        nil -> state
-        row -> Effects.run(Modal.close(state), [{:resume, row.id}]) |> elem(1)
+      with true <- geometry(state).visible?,
+           %{} = row <- Enum.at(state.modal.matches, state.modal.index) do
+        Effects.run(Modal.close(state), [{:resume, row.id}]) |> elem(1)
+      else
+        _ -> state
       end
     end
   end

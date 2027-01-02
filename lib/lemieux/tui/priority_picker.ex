@@ -2,82 +2,113 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.PriorityPicker do
     @moduledoc "Presents the active connection's advertised service tiers."
 
-    alias ExRatatui.Widgets.Paragraph
+    alias ExRatatui.Event.{Key, Mouse, Paste}
+    alias Lemieux.Conversation
     alias Lemieux.Provider.Priority
     alias Lemieux.TUI
-    alias Lemieux.TUI.Effects
-    alias Lemieux.TUI.Keys
-    alias Lemieux.TUI.Modal
-    alias Lemieux.TUI.Takeover
-    alias Lemieux.TUI.Wizard.View
-    alias Lemieux.TUI.WizardStyle
+    alias Lemieux.TUI.{Choices, CommandResult, Effects, Modal, Screen}
+    alias Lemieux.TUI.Wizard.{Input, Picker, View}
 
     @doc false
-    @spec open(TUI.t()) :: TUI.t()
+    @spec open(state :: TUI.t()) :: TUI.t()
     def open(%{conversation: conversation} = state) do
       active = conversation.priority || Priority.requested(fast_mode: conversation.fast_mode)
-      choices = state.catalog.priority_tiers
-      index = Enum.find_index(choices, &(elem(&1, 0) == active)) || 0
-      %{state | modal: %{kind: :priority_picker, choices: choices, index: index}}
-    end
+      policy = Choices.command_policy(state)
 
-    @doc false
-    @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: {:noreply, TUI.t()}
-    def key(event, state) do
-      case Keys.action(state.status.keys, event) do
-        action when action in [:dismiss, :interrupt] ->
-          {:noreply, Modal.close(state)}
+      choices =
+        Enum.filter(state.catalog.priority_tiers, fn {tier, _} ->
+          Conversation.command_decision(policy, {:set_priority, tier}) == :allow
+        end)
 
-        :previous ->
-          {:noreply, step(state, -1)}
+      if choices == [] do
+        CommandResult.put(state, "Priority", "This host offers no selectable tiers")
+      else
+        index = Enum.find_index(choices, &(elem(&1, 0) == active)) || 0
 
-        :next ->
-          {:noreply, step(state, 1)}
-
-        :submit ->
-          {tier, _description} = Enum.at(state.modal.choices, state.modal.index)
-          Effects.run(Modal.close(state), [{:set_priority, tier}])
-
-        _other ->
-          {:noreply, state}
+        %{
+          state
+          | modal: %{
+              kind: :priority_picker,
+              choices: choices,
+              index: index,
+              active: active,
+              session: state.session
+            }
+        }
       end
     end
 
-    defp step(state, by) do
-      index = Integer.mod(state.modal.index + by, length(state.modal.choices))
-      put_in(state.modal.index, index)
+    @doc false
+    @spec key(event :: Key.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def key(event, state), do: act(state, Input.action(event, state))
+
+    defp act(state, action) when action in [:cancel, :interrupt],
+      do: {:noreply, Modal.close(state)}
+
+    defp act(state, :up), do: step(state, -1)
+    defp act(state, :down), do: step(state, 1)
+    defp act(state, :page_up), do: act(state, {:select, 0})
+    defp act(state, :page_down), do: act(state, {:select, length(state.modal.choices) - 1})
+    defp act(state, {:select, index}), do: {:noreply, put_in(state.modal.index, index)}
+
+    defp act(%{modal: m} = state, :enter) do
+      {tier, _description} = choice = Enum.at(m.choices, m.index)
+
+      cond do
+        not view(state, Screen.panes(state)).visible? ->
+          {:noreply, state}
+
+        m.session != state.session or choice not in state.catalog.priority_tiers ->
+          {:noreply,
+           CommandResult.put(
+             Modal.close(state),
+             "Priority",
+             "Connection changed · reopen /priority",
+             tone: :warning
+           )}
+
+        true ->
+          Effects.run(Modal.close(state), [{:set_priority, tier}])
+      end
     end
 
+    defp act(state, _), do: {:noreply, state}
+
+    defp step(state, by),
+      do: act(state, {:select, Integer.mod(state.modal.index + by, length(state.modal.choices))})
+
     @doc false
-    @spec paste(ExRatatui.Event.Paste.t(), TUI.t()) :: {:noreply, TUI.t()}
+    @spec paste(event :: Paste.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
     def paste(_event, state), do: {:noreply, state}
 
     @doc false
-    @spec render(TUI.t(), map()) :: list()
-    def render(state, panes) do
-      area = Takeover.area(panes, length(state.modal.choices) + 3)
+    @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def mouse(%Mouse{kind: "scroll_up"}, state), do: act(state, :up)
+    def mouse(%Mouse{kind: "scroll_down"}, state), do: act(state, :down)
 
-      body = Takeover.inner(area)
+    def mouse(%Mouse{kind: "down", button: "left"} = event, state),
+      do: act(state, View.hit(view(state, Screen.panes(state)).items, event))
 
-      look = WizardStyle.for_state(state)
+    def mouse(_, state), do: {:noreply, state}
 
-      rows =
-        state.modal.choices
-        |> View.visible(state.modal.index, max(body.height - 1, 0))
-        |> Enum.with_index()
-        |> Enum.map(fn {{{tier, description}, index}, row} ->
-          item = %{label: String.capitalize(tier), description: description}
-          widget = WizardStyle.choice(item, index == state.modal.index, body.width, look)
-          {nil, widget, Takeover.rows(body, row, 1)}
+    @doc false
+    @spec render(state :: TUI.t(), panes :: map()) :: list()
+    def render(state, panes), do: Picker.render(view(state, panes), "Priority")
+
+    defp view(%{modal: m} = state, panes) do
+      view = Picker.layout(state, panes, length(m.choices), 0, "Apply")
+
+      choices =
+        Picker.choices(view, m.choices, m.index, 0, fn {tier, description} ->
+          label = String.capitalize(tier) <> if(tier == m.active, do: " (current)", else: "")
+          %{label: label, description: description}
         end)
 
-      footer = %Paragraph{text: "Enter applies to the next request · Esc close", style: look.hint}
-
-      View.render(
-        area,
-        " Priority ",
-        look,
-        rows ++ [{nil, footer, Takeover.rows(body, body.height - 1, 1)}]
+      Picker.finish(
+        view,
+        choices,
+        "Esc close · next request · faster service may cost more",
+        true
       )
     end
   end
