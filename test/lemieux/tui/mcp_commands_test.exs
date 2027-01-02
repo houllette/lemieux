@@ -89,6 +89,21 @@ defmodule Lemieux.TUI.MCPCommandsTest do
     refute File.exists?(ctx.path)
   end
 
+  test "the review keeps the destination filename readable as the path and width change", ctx do
+    for n <- [1, 5, 9, 11, 16], width <- [48, 80] do
+      path = "/work/" <> String.duplicate("nested/", n) <> "研究  notes/private.json"
+      state = put_in(ctx.state, [Access.key!(:references), :config_path], path)
+      review = state |> scope() |> press("enter")
+      frame = %ExRatatui.Frame{width: width, height: 32}
+      painted = screen_at(review, frame)
+      assert painted =~ "private.json"
+      assert painted =~ "My settings"
+      assert TUI.MCPForm.summary(review.tools.mcp_flow.questionnaire, %{id: "scope"}) =~ path
+    end
+
+    refute File.exists?(ctx.path)
+  end
+
   test "a custom project path is displayed and only used after explicit selection", ctx do
     path = Path.join(ctx.tmp_dir, "custom.json")
     state = put_in(ctx.state, [Access.key!(:references), Access.key!(:mcp_config)], path)

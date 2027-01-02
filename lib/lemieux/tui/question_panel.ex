@@ -391,7 +391,12 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             )
 
           answer = review_answer(flow, question) |> String.replace(~r/[[:cntrl:]]/u, " ")
-          rows = Enum.map(chunks(answer, width - 4), &line("    " <> &1, style))
+
+          rows =
+            {"    ", style}
+            |> Wrap.field({answer, style}, width)
+            |> Enum.map(&line(plain(&1), style))
+
           [title | rows]
         end)
 
