@@ -141,6 +141,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Boot
     alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.CatalogState
+    alias Lemieux.TUI.CheckpointPicker
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Chrome
     alias Lemieux.TUI.Composer
@@ -1234,6 +1235,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp workflow_result(state, {:team_review, session, result}),
       do: TeamReview.answer(state, session, result)
+
+    defp workflow_result(state, {:checkpoint, token, result}),
+      do: state |> CheckpointPicker.answer(token, result) |> Submission.continue_queued()
+
+    defp workflow_result(%{modal: %{kind: :checkpoints}} = state, {:said, _} = result),
+      do: state |> Modal.close() |> Effects.answer(result) |> Submission.continue_queued()
 
     defp workflow_result(%{conversation: %{busy?: true}} = state, {:send_prompt, _, _}),
       do: {:noreply, Effects.answer(state, {:said, "Busy · retry the command when idle"})}

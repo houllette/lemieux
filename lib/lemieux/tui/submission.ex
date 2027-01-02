@@ -257,6 +257,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: true
 
     defp panel_effect?({:review, "report"}), do: true
+    defp panel_effect?({:rewind, _, false}), do: true
+    defp panel_effect?({action, false}) when action in [:undo, :redo], do: true
 
     defp panel_effect?({action, _names})
          when action in [
@@ -273,12 +275,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp panel_effect?(_effect), do: false
 
     # Conversation stays the shared pure parser available to hosts. These
-    # two commands normally become already-rendered `:say` effects; the
+    # commands normally become already-rendered `:say` effects; the
     # TUI keeps their parsed action until dispatch so its host policy can both
     # filter their contents and deny a command typed by hand.
     defp command_effects(%{feedback: %Lemieux.Feedback.Dialogue{}}, _, effects), do: effects
 
-    defp command_effects(%{commands: commands}, typed, effects) do
+    defp command_effects(%{commands: commands, busy?: busy?}, typed, effects) do
       case String.split(String.trim(typed), ~r/\s+/, parts: 2) do
         ["/help" | args] ->
           if Command.find(commands, "help") == Command.Help,
@@ -288,6 +290,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
         ["/context"] ->
           if Command.find(commands, "context") == Command.Context,
             do: replace_said(effects, :context_status),
+            else: effects
+
+        ["/rewind"] when not busy? ->
+          if Command.find(commands, "rewind") == Command.Rewind,
+            do: replace_said(effects, {:rewind, 1, false}),
             else: effects
 
         _ ->
@@ -376,7 +383,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: {:noreply, TeamLaunch.offer(state)}
 
     def continue_queued(%{modal: %{kind: kind}} = state)
-        when kind in [:team_setup, :team_review, :inspector, :approval_review],
+        when kind in [:team_setup, :team_review, :inspector, :approval_review, :checkpoints],
         do: {:noreply, state}
 
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}

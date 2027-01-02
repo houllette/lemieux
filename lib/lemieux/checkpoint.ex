@@ -744,6 +744,12 @@ defmodule Lemieux.Checkpoint do
     |> Enum.find(&undoable?(session, &1))
   end
 
+  @doc false
+  @spec undoable_turns(session :: Path.t()) :: [turn()]
+  def undoable_turns(session) do
+    session |> Store.turns() |> Enum.reverse() |> Enum.filter(&undoable?(session, &1))
+  end
+
   defp undoable?(session, turn) do
     directory = Store.turn_dir(session, turn)
     not File.regular?(Path.join(directory, "undone.json")) and not empty?(session, turn)

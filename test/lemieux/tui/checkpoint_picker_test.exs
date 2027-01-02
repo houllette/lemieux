@@ -1,0 +1,138 @@
+defmodule Lemieux.TUI.CheckpointPickerTest do
+  use ExUnit.Case, async: true
+  import Lemieux.TUI.TestSupport
+
+  alias ExRatatui.Event.{Mouse, Resize}
+  alias ExRatatui.Frame
+  alias Lemieux.{Checkpoint, TUI}
+  alias LemieuxTest.Paths
+
+  @moduletag :tmp_dir
+  setup {LemieuxTest.CheckpointFixtures, :workspace}
+
+  defp edit(%{store: store, ctx: ctx}, name, text) do
+    {:ok, _} = Checkpoint.begin_turn(store, ctx.session_id)
+    :ok = Checkpoint.capture(store, ctx, name, tool: "write")
+    Paths.write(ctx.cwd, name, text)
+    :ok = Checkpoint.record_after(store, ctx, name)
+  end
+
+  defp start(%{store: store, work: work}, line, opts \\ []) do
+    state = tui([id: "s1", cwd: work] ++ opts)
+    state = put_in(state.tool_choices[:checkpoints], store)
+    command(state, line)
+  end
+
+  defp result(%{history: %{dispatch: %{waiting: {:workflow, task}}}} = state) do
+    ref = task.ref
+    assert_receive {^ref, value}
+    assert {:noreply, next} = TUI.handle_info({ref, value}, state)
+    next
+  end
+
+  defp resize(state, width, height) do
+    assert {:noreply, sized} = TUI.handle_event(%Resize{width: width, height: height}, state)
+    sized
+  end
+
+  defp click(state, label) do
+    cells =
+      painted_cells(state, %Frame{width: state.terminal.width, height: state.terminal.height})
+
+    cell = label_cell(cells, label)
+    event = %Mouse{kind: "down", button: "left", x: cell.col, y: cell.row}
+    assert {:noreply, next} = TUI.handle_event(event, state)
+    next
+  end
+
+  test "rewind selects real turns, reviews each changed path and only y commits", ctx do
+    edit(ctx, "lib/one.ex", "one")
+    edit(ctx, "two.txt", "two")
+    first = start(ctx, "/rewind") |> result()
+    assert first.modal.count == 1
+    assert screen(first) =~ "Turn 2"
+    selected = first |> press("right") |> press("right")
+    assert selected.modal.count == 2
+    assert screen(selected) =~ "Turn 1"
+    assert selected.lines == []
+    planned = selected |> press("enter") |> result()
+    assert screen(planned) =~ "two.txt"
+    assert screen(planned) =~ "lib/one.ex"
+    assert screen(planned) =~ "Remove"
+    assert press(planned, "left").modal.count == 2
+    assert press(planned, "enter") == planned
+    assert press(planned, "esc").lines == []
+    assert File.read!(Path.join(ctx.work, "two.txt")) == "two"
+    too_small = resize(planned, 16, 6)
+    assert press(too_small, "y") == too_small
+
+    restored = planned |> press("y") |> result()
+    assert restored.modal == nil
+    refute File.exists?(Path.join(ctx.work, "lib/one.ex"))
+    refute File.exists?(Path.join(ctx.work, "two.txt"))
+    assert restored.conversation.pending_context != []
+    assert screen(restored) =~ "undid turn"
+  end
+
+  test "an undo and redo review later edits, cancel safely and refuse a stale file set", ctx do
+    edit(ctx, "note", "mine")
+    preview = start(ctx, "/undo") |> result()
+    assert screen(preview) =~ "note"
+    assert press(preview, "esc").modal == nil
+    undone = preview |> press("y") |> result()
+    refute File.exists?(Path.join(ctx.work, "note"))
+
+    redo = command(undone, "/redo") |> result()
+    assert screen(redo) =~ "Restore"
+    Paths.write(ctx.work, "note", "later")
+    stopped = redo |> press("y") |> result()
+    assert screen(stopped) =~ "changed"
+    assert File.read!(Path.join(ctx.work, "note")) == "later"
+    conflict = command(stopped, "/redo") |> result()
+    assert screen(conflict) =~ "Conflict"
+    assert screen(conflict) =~ "changed since the undo"
+  end
+
+  test "a narrow selector and click targets survive resize and remapped submit", ctx do
+    edit(ctx, "one", "one")
+    edit(ctx, "two", "two")
+    picker = start(ctx, "/rewind 9", keys: %{"f2" => "submit", "enter" => "newline"})
+    assert typed(picker) =~ "/rewind 9"
+    picker = picker |> press("backspace") |> press("f2") |> result()
+    assert picker.modal.count == 2
+    assert screen(picker) =~ "f2"
+    small = picker |> resize(30, 12) |> click("−")
+    assert small.modal.count == 1
+    assert press(small, "enter") == small
+    planned = small |> press("f2") |> result()
+    assert screen(planned) =~ "two"
+    assert press(planned, "esc").modal == nil
+    assert File.exists?(Path.join(ctx.work, "two"))
+  end
+
+  test "no force option is offered and host policy sees the chosen count", ctx do
+    edit(ctx, "one", "one")
+    edit(ctx, "two", "two")
+
+    policy = fn
+      {:rewind, 2, false} -> {:deny, "Only one turn allowed"}
+      _ -> :allow
+    end
+
+    picker = start(ctx, "/rewind", command_policy: policy) |> result()
+    denied = picker |> press("right") |> press("enter")
+    assert screen(denied) =~ "Only one turn allowed"
+    refute screen(denied) =~ "--force"
+    assert File.exists?(Path.join(ctx.work, "two"))
+    assert File.exists?(Path.join(ctx.work, "one"))
+  end
+
+  test "cancelling the worker cannot reopen the picker, and empty histories are explained", ctx do
+    waiting = start(ctx, "/undo")
+    closed = waiting |> press("esc") |> result()
+    assert closed.lines == []
+    assert closed.modal == nil
+    assert screen(start(ctx, "/undo") |> result()) =~ "nothing to undo"
+    assert screen(start(ctx, "/redo") |> result()) =~ "nothing to redo"
+  end
+end

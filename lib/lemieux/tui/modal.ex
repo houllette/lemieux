@@ -53,6 +53,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                :browser,
                :plan,
                :approval_review,
+               :checkpoints,
                :inspector
              ],
         do: module(kind).mouse(event, state)
@@ -105,10 +106,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp resumes_queue?(state) do
       not is_nil(state.resume.team_request) or
         (state.history.queued != [] and
-           match?(%{kind: kind} when kind in [:inspector, :approval_review], state.modal))
+           match?(
+             %{kind: kind} when kind in [:inspector, :approval_review, :checkpoints],
+             state.modal
+           ))
     end
 
     defp module(:inspector), do: Lemieux.TUI.Inspector
+    defp module(:checkpoints), do: Lemieux.TUI.CheckpointPicker
     defp module(:approval_review), do: Lemieux.TUI.ApprovalReview
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager

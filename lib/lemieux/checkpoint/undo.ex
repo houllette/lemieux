@@ -44,6 +44,63 @@ defmodule Lemieux.Checkpoint.Undo do
           record: String.t() | nil
         }
 
+  # Calculate a read-only report from exactly the same captured entries and
+  # conflict decisions as an undo. A path restored by a newer turn will have
+  # a different pre-image when the older turn runs. Comparing it now would
+  # falsely report a later edit. Mark the dependency and decide at write time.
+  @doc false
+  @spec preview(
+          session :: Path.t(),
+          turn :: pos_integer(),
+          action :: :undo | :redo,
+          environment :: Environment.t(),
+          later :: MapSet.t(key())
+        ) ::
+          {:ok, map(), MapSet.t(key())} | {:error, term()}
+  def preview(session, turn, :undo, environment, later) do
+    directory = Store.turn_dir(session, turn)
+    undo = settings(session, environment: environment)
+
+    with :ok <- ready(directory, []) do
+      {all, report} = entries(directory, empty_report(turn, :undo), undo.git)
+      {deferred, candidates} = Enum.split_with(all, &MapSet.member?(later, &1.key))
+      {changes, report, _} = plan(candidates, undo, report)
+
+      report =
+        changes
+        |> Enum.reduce(report, &planned/2)
+        |> not_undone(directory, nil)
+        |> Map.put(:commands?, commands?(directory))
+        |> finish()
+        |> Map.put(:recheck, Enum.map(deferred, & &1.path))
+        |> Map.put(:record, fingerprint(all))
+
+      {:ok, report, MapSet.union(later, MapSet.new(changes, & &1.key))}
+    end
+  end
+
+  def preview(session, turn, :redo, environment, later) do
+    path = Path.join(Store.turn_dir(session, turn), "undone.json")
+    undo = settings(session, environment: environment)
+
+    with {:ok, %{"replaced" => replaced} = record} <- Store.json(path) do
+      {report, _, _} = redo_entries(replaced, undo, empty_report(turn, :redo), &planned/2)
+      {:ok, Map.merge(report, %{recheck: [], record: fingerprint(record)}), later}
+    end
+  end
+
+  defp planned(entry, report),
+    do: done(report, if(absent?(entry.pre), do: :deleted, else: :restored), entry)
+
+  defp fingerprint(record), do: record |> :erlang.term_to_binary() |> Store.digest()
+
+  defp ready(directory, opts) do
+    case Window.await(directory, Keyword.get(opts, :await_ms, @await_ms)) do
+      :ok -> :ok
+      :timeout -> {:error, :still_recording}
+    end
+  end
+
   ## Undoing a turn
 
   @doc """
@@ -61,10 +118,7 @@ defmodule Lemieux.Checkpoint.Undo do
   def turn(session, turn, opts) do
     directory = Store.turn_dir(session, turn)
 
-    case Window.await(directory, Keyword.get(opts, :await_ms, @await_ms)) do
-      :ok -> undo(session, directory, turn, opts)
-      :timeout -> {:error, :still_recording}
-    end
+    with :ok <- ready(directory, opts), do: undo(session, directory, turn, opts)
   end
 
   defp undo(session, directory, turn, opts) do
@@ -74,8 +128,23 @@ defmodule Lemieux.Checkpoint.Undo do
     {entries, report} =
       directory |> entries(empty_report(turn, :undo), undo.git) |> narrowed(only)
 
-    {plan, report, left} = plan(entries, undo, report)
+    with :ok <- verify_record(entries, opts) do
+      {plan, report, left} = plan(entries, undo, report)
+      restore(plan, report, left, directory, undo, only)
+    end
+  end
 
+  defp verify_record(record, opts) do
+    case Keyword.fetch(opts, :reviewed_record) do
+      :error ->
+        :ok
+
+      {:ok, expected} ->
+        if fingerprint(record) == expected, do: :ok, else: {:error, :stale_preview}
+    end
+  end
+
+  defp restore(plan, report, left, directory, undo, only) do
     # What each path holds now, saved before it is overwritten, so the undo
     # itself can be undone (`redo/3`).
     replaced = Enum.map(plan, &replacing(&1, undo))
@@ -91,7 +160,7 @@ defmodule Lemieux.Checkpoint.Undo do
       |> finish()
 
     with :ok <- put_undone(directory, report, replaced, only),
-         :ok <- put_left_alone(session, :undo, turn, left, nil) do
+         :ok <- put_left_alone(undo.session, :undo, report.turn, left, nil) do
       {:ok, report}
     end
   end
@@ -150,7 +219,8 @@ defmodule Lemieux.Checkpoint.Undo do
     undone = Path.join(directory, "undone.json")
     undo = settings(session, opts)
 
-    with {:ok, %{"replaced" => replaced} = record} <- Store.json(undone) do
+    with {:ok, %{"replaced" => replaced} = record} <- Store.json(undone),
+         :ok <- verify_record(record, opts) do
       {report, left, overwritten} = redo_entries(replaced, undo, empty_report(turn, :redo))
       record = Map.merge(record, %{"redo" => report_json(report), "overwritten" => overwritten})
 
@@ -987,15 +1057,19 @@ defmodule Lemieux.Checkpoint.Undo do
   end
 
   defp redo_entries(entries, undo, report) do
+    redo_entries(entries, undo, report, &put_back(&1.pre, &1, undo, &2))
+  end
+
+  defp redo_entries(entries, undo, report, apply_entry) do
     {report, left, overwritten} =
       entries
       |> Enum.sort_by(& &1["path"])
-      |> Enum.reduce({report, [], []}, &redo_path(&1, undo, &2))
+      |> Enum.reduce({report, [], []}, &redo_path(&1, undo, &2, apply_entry))
 
     {finish(report), Enum.reverse(left), Enum.reverse(overwritten)}
   end
 
-  defp redo_path(entry, undo, {report, left, overwritten}) do
+  defp redo_path(entry, undo, {report, left, overwritten}, apply_entry) do
     %{"cwd" => cwd, "path" => path, "before" => wanted} = entry
     current = Files.observe(undo.session, undo.environment, cwd, path, [], false)
     back = %{pre: {:file, wanted}, cwd: cwd, path: path, uncertain: nil}
@@ -1009,13 +1083,13 @@ defmodule Lemieux.Checkpoint.Undo do
         {problem(report, :unrestorable, path, unrestorable), left, overwritten}
 
       Files.same?(current, entry["after"]) ->
-        {put_back(back.pre, back, undo, report), left, overwritten}
+        {apply_entry.(back, report), left, overwritten}
 
       # Over a change made since the undo, which nothing else saved.
       undo.force? ->
         saved = Files.observe(undo.session, undo.environment, cwd, path, [], true)
         record = %{"cwd" => cwd, "path" => path, "state" => saved}
-        {put_back(back.pre, back, undo, report), left, [record | overwritten]}
+        {apply_entry.(back, report), left, [record | overwritten]}
 
       true ->
         conflict = problem(report, :conflicts, path, "changed since the undo")

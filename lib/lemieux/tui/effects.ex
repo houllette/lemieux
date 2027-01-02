@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Appearance
     alias Lemieux.TUI.Art
     alias Lemieux.TUI.BrowserPanel
+    alias Lemieux.TUI.CheckpointPicker
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.CommandHelp
@@ -137,6 +138,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
     defp perform(state, :diff), do: DiffPanel.open(state)
+    defp perform(state, {:undo, false}), do: CheckpointPicker.open(state, :undo)
+    defp perform(state, {:redo, false}), do: CheckpointPicker.open(state, :redo)
+    defp perform(state, {:rewind, n, false}), do: CheckpointPicker.open(state, {:rewind, n})
+
+    # An explicitly typed force operation keeps its existing scope, including
+    # finishing files the previous operation left alone. Serialize it with
+    # new turns just like a reviewed restore.
+    defp perform(state, {verb, true} = effect) when verb in [:undo, :redo],
+      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+
+    defp perform(state, {:rewind, _, true} = effect),
+      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+
     defp perform(state, :mcp_status), do: MCPInteraction.open(state)
 
     defp perform(state, {verb, _} = effect) when verb in [:mcp_add, :mcp_remove, :mcp_reconnect],
