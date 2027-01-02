@@ -14,6 +14,7 @@ API.
   theme and accent changes before applying them. Existing names and
   aliases still work. [Host commands](docs/terminal-ui.md#adding-a-slash-command)
   can supply a guide. Resolved specs add `module` and `guide` fields.
+  Hosts comparing whole specs should match on the fields they use.
 - Read [command results](docs/cli.md#slash-commands) with labeled values
   and inspect longer reports in searchable panels. `/review`, `/reflect`
   and `/export` now preview the target or destination. Empty reviews and
