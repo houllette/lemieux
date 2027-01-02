@@ -34,6 +34,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           with :allow <- Conversation.command_decision(policy, :tools_status),
                do: Conversation.command_decision(policy, :browser_settings)
 
+        {verb, _} = action when verb in [:mcp_add, :mcp_remove, :mcp_reconnect] ->
+          with :allow <- Conversation.command_decision(policy, :mcp_status),
+               do: Conversation.command_decision(policy, action)
+
         {:set_fast_mode, _mode} when state.catalog.fast_modes == [] ->
           {:deny, "fast mode is not supported by this model and provider"}
 

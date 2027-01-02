@@ -45,7 +45,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "The visible modal has the same priority for mouse, keyboard and paste."
     @spec mouse(event :: ExRatatui.Event.Mouse.t(), state :: TUI.t()) :: reply()
     def mouse(event, %TUI{modal: %{kind: kind}} = state)
-        when kind in [:tasks, :team_setup, :team_review, :tools, :browser, :plan],
+        when kind in [
+               :tasks,
+               :team_setup,
+               :team_review,
+               :tools,
+               :browser,
+               :plan,
+               :approval_review
+             ],
         do: module(kind).mouse(event, state)
 
     def mouse(_, state), do: {:noreply, state}
@@ -93,6 +101,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Notices.resume(%{state | modal: nil})
     end
 
+    defp module(:approval_review), do: Lemieux.TUI.ApprovalReview
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager
     defp module(:tasks), do: Lemieux.TUI.TaskPanel

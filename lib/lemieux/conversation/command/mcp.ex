@@ -66,27 +66,25 @@ defmodule Lemieux.Conversation.Command.MCP do
     Dispatch.run(acc, host, fn -> {:mcp_listing, Session.mcp_status(session, :infinity)} end)
   end
 
-  def perform(acc, host, {:mcp_add, path}) do
+  def perform(acc, host, effect) do
     session = host.session
-
-    change(acc, host, "add", fn ->
-      with {:ok, servers} <- MCPConfig.read(path) do
-        Session.add_mcp_servers(session, servers, interactive_auth: true)
-      end
-    end)
+    change(acc, host, description(effect), fn -> apply_change(session, effect) end)
   end
 
-  def perform(acc, host, {:mcp_remove, name}) do
-    session = host.session
+  defp description({:mcp_add, _path}), do: "add"
+  defp description({:mcp_remove, name}), do: "remove #{name}"
+  defp description({:mcp_reconnect, target}), do: "reconnect #{target}"
 
-    change(acc, host, "remove #{name}", fn -> Session.remove_mcp_server(session, name) end)
+  @doc false
+  @spec apply_change(session :: pid(), effect :: Conversation.effect()) :: :ok | {:error, term()}
+  def apply_change(session, {:mcp_add, path}) do
+    with {:ok, servers} <- MCPConfig.read(path) do
+      Session.add_mcp_servers(session, servers, interactive_auth: true)
+    end
   end
 
-  def perform(acc, host, {:mcp_reconnect, target}) do
-    session = host.session
-
-    change(acc, host, "reconnect #{target}", fn -> Session.reconnect_mcp(session, target) end)
-  end
+  def apply_change(session, {:mcp_remove, name}), do: Session.remove_mcp_server(session, name)
+  def apply_change(session, {:mcp_reconnect, target}), do: Session.reconnect_mcp(session, target)
 
   defp change(acc, host, action, change) do
     session = host.session

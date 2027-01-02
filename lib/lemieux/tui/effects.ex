@@ -112,11 +112,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp apply_command_decision(state, action, {:deny, message})
-         when action in [:tools_status, :browser_settings],
+         when action in [:tools_status, :mcp_status, :browser_settings],
          do: {:cont, {:noreply, Flash.show(state, message)}}
 
     defp apply_command_decision(state, {action, _names}, {:deny, message})
-         when action in [:enable_tools, :disable_tools],
+         when action in [:enable_tools, :disable_tools, :mcp_add, :mcp_remove, :mcp_reconnect],
          do: {:cont, {:noreply, Flash.show(state, message)}}
 
     defp apply_command_decision(state, _effect, {:deny, message}),
@@ -151,6 +151,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
     defp perform(state, :diff), do: DiffPanel.open(state)
+    defp perform(state, :mcp_status), do: MCPInteraction.open(state)
+
+    defp perform(state, {verb, _} = effect) when verb in [:mcp_add, :mcp_remove, :mcp_reconnect],
+      do: MCPInteraction.command(state, effect)
+
     defp perform(state, :tools_status), do: ToolsPanel.open(state)
     defp perform(state, :browser_settings), do: BrowserPanel.open(state)
 

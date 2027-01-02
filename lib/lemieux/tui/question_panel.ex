@@ -66,10 +66,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     defp visible_review?(flow, panes) do
       body = selection_views(flow, panes).body
 
-      index =
-        if flow.review_index == length(flow.questions),
-          do: length(body.rows) - 1,
-          else: 2 + 2 * flow.review_index
+      index = selected_line(body.rows)
 
       index >= body.scroll and index < body.scroll + body.area.height
     end
@@ -385,18 +382,17 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         |> Enum.flat_map(fn {question, index} ->
           selected? = flow.review_index == index
           question_text = trim("#{index + 1}. #{question.text}", width - 2)
-          answer = trim(review_answer(flow, question), width - 5)
+          style = if Map.has_key?(flow.answers, question.id), do: look.answer, else: look.hint
 
-          [
+          title =
             line(
               "#{if(selected?, do: "›", else: " ")} #{question_text}",
               selected_style(selected?, look)
-            ),
-            line(
-              "    #{answer}",
-              if(Map.has_key?(flow.answers, question.id), do: look.answer, else: look.hint)
             )
-          ]
+
+          answer = review_answer(flow, question) |> String.replace(~r/[[:cntrl:]]/u, " ")
+          rows = Enum.map(chunks(answer, width - 4), &line("    " <> &1, style))
+          [title | rows]
         end)
 
       submit =
@@ -534,11 +530,12 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       end)
     end
 
+    defp selected_line(lines) do
+      Enum.find_index(lines, fn row -> String.starts_with?(hd(row.spans).content, "›") end) || 0
+    end
+
     defp body_scroll(flow, lines, height) do
-      selected =
-        Enum.find_index(lines, fn row ->
-          String.starts_with?(hd(row.spans).content, "›")
-        end) || 0
+      selected = selected_line(lines)
 
       max_scroll = max(length(lines) - height, 0)
       min(max(max(selected - div(height, 2), 0) + Map.get(flow, :body_scroll, 0), 0), max_scroll)
@@ -615,7 +612,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     defp title(_flow), do: " ask_user · review before sending "
     defp review_heading(%{kind: :mcp}), do: "Review server configuration"
     defp review_heading(_flow), do: "Review your answers"
-    defp submit_label(%{kind: :mcp}), do: "Save server"
+
+    defp submit_label(%{kind: :mcp} = flow),
+      do: if(MCPForm.scope(flow) == "session", do: "Connect once", else: "Save server")
+
     defp submit_label(_flow), do: "Submit answers"
 
     defp review_answer(flow, question) do

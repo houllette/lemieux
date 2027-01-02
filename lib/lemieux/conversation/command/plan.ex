@@ -72,6 +72,11 @@ defmodule Lemieux.Conversation.Command.Plan do
     end
   end
 
+  # A missing operand is a request for syntax. Falling through to topic
+  # discovery would start a model turn and switch the tool policy.
+  defp action(_host, "edit"), do: {:said, "Use /plan edit TEXT to describe a revision."}
+  defp action(_host, "export"), do: {:said, "Use /plan export PATH to save the current draft."}
+
   defp action(%{session: session} = host, "export " <> path) do
     path = String.trim(path)
 

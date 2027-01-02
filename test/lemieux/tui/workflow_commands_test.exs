@@ -208,6 +208,56 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     assert Enum.any?(execute.tools, &(Tool.name(&1) == "write"))
   end
 
+  test "a missing edit or export argument is never a new plan topic", ctx do
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+    before = Workflow.read(session)
+
+    for {verb, usage} <- [{"edit", "/plan edit TEXT"}, {"export", "/plan export PATH"}] do
+      enter(app, "/plan #{verb}")
+
+      :ok =
+        Sync.state(
+          app,
+          &(screen(&1.user_state) =~ usage or &1.user_state.session_view.requests > 0)
+        )
+
+      assert Scripted.requests(provider) == []
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ usage
+    end
+  end
+
+  test "an empty review leaves the workflow and provider alone and explains the available targets",
+       ctx do
+    GitFixture.git(ctx.tmp_dir, ["init", "-q"])
+    GitFixture.git(ctx.tmp_dir, ["commit", "--allow-empty", "-qm", "seed"])
+    File.write!(Path.join(ctx.tmp_dir, "new.txt"), "untracked")
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+    before = Workflow.read(session)
+
+    for {target, message} <- [
+          {"working", "No working changes"},
+          {"staged", "No staged changes"},
+          {"range HEAD..HEAD", "No changes in range"},
+          {"range bad", "/review range BASE..HEAD"},
+          {"commit absent", "Unknown commit"},
+          {"oops", "/review working"},
+          {"report", "No review report"}
+        ] do
+      enter(app, "/review #{target}")
+
+      :ok =
+        Sync.state(
+          app,
+          &(screen(&1.user_state) =~ message or &1.user_state.session_view.requests > 0)
+        )
+
+      assert Scripted.requests(provider) == []
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ message
+    end
+  end
+
   test "review uses the same deferred prompt path with literal diff content", ctx do
     GitFixture.git(ctx.tmp_dir, ["init", "-q"])
     path = Path.join(ctx.tmp_dir, "file")

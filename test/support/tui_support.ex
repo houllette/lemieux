@@ -456,6 +456,7 @@ defmodule Lemieux.TUI.TestSupport do
         :title,
         :cwd,
         :mcp_config,
+        :config_path,
         :environment,
         :providers,
         :models,

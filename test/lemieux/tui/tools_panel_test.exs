@@ -47,10 +47,54 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
       for {_widget, rect} <- ToolsPanel.render(state, panes) do
         assert rect.y >= panes.transcript.y
-        assert rect.y + rect.height <= panes.input.y
+        bottom = if height >= 24, do: panes.input.y, else: panes.input.y + panes.input.height
+        assert rect.y + rect.height <= bottom
         assert rect.x + rect.width <= width
       end
     end
+  end
+
+  test "the focused tool survives a resize and a hidden target can never be toggled", ctx do
+    tools = ctx.state |> command("/tools") |> loaded() |> type("read")
+
+    for {width, height} <- [{80, 16}, {48, 16}, {32, 12}] do
+      assert {:noreply, sized} =
+               TUI.handle_event(%ExRatatui.Event.Resize{width: width, height: height}, tools)
+
+      cells = painted_cells(sized, %ExRatatui.Frame{width: width, height: height})
+      text = Enum.map_join(cells, & &1.symbol)
+      assert text =~ "› read · ✓ Active"
+      assert text =~ "Deactivate"
+    end
+
+    for {width, height} <- [{12, 16}, {48, 5}] do
+      assert {:noreply, tiny} =
+               TUI.handle_event(%ExRatatui.Event.Resize{width: width, height: height}, tools)
+
+      refute screen_at(tiny, %ExRatatui.Frame{width: width, height: height}) =~ "Deactivate"
+      assert press(tiny, "enter").modal.token == nil
+      assert press(tiny, " ").modal.token == nil
+    end
+
+    assert Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+  end
+
+  test "page keys use the actual list height and a long name is never selected invisibly" do
+    statuses = for n <- 10..70, do: %{name: "host__tool_#{n}", source: :local, enabled?: true}
+    session = fake_session(snapshot("01TOOLS"), tool_statuses: statuses)
+    state = tui(session: session) |> command("/tools") |> loaded()
+    {:noreply, sized} = TUI.handle_event(%ExRatatui.Event.Resize{width: 48, height: 16}, state)
+
+    count =
+      length(
+        Regex.scan(~r/host__tool_\d+/, screen_at(sized, %ExRatatui.Frame{width: 48, height: 16}))
+      )
+
+    assert count > 0
+    assert press(sized, "page_down").modal.selected == "host__tool_#{10 + count}"
+    {:noreply, narrow} = TUI.handle_event(%ExRatatui.Event.Resize{width: 15, height: 24}, state)
+    assert press(narrow, "enter").modal.token == nil
+    refute_received {:set_tool_access, _, _}
   end
 
   test "paste filters tools, refreshing holds the selection and control-C closes the tray", ctx do

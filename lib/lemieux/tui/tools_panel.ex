@@ -16,7 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.{Line, Span}
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.{Conversation, Session, TUI}
-    alias Lemieux.TUI.{Choices, Modal, RichText, Screen, Takeover, WizardStyle}
+    alias Lemieux.TUI.{Choices, Modal, RichText, Screen, Takeover, Width, Wizard, WizardStyle}
 
     @doc false
     @spec open(state :: TUI.t()) :: TUI.t()
@@ -133,19 +133,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def key(%Key{code: "c", modifiers: ["ctrl"]}, state), do: {:noreply, Modal.close(state)}
     def key(%Key{code: "r", modifiers: ["ctrl"]}, state), do: {:noreply, refresh(state)}
 
-    def key(%Key{code: " ", kind: "repeat"}, state), do: {:noreply, state}
+    def key(%Key{code: code, kind: "repeat"}, state) when code in [" ", "enter"],
+      do: {:noreply, state}
 
     def key(%Key{code: code, modifiers: []}, state) when code in ["enter", " "],
       do: {:noreply, toggle(state)}
 
     def key(%Key{code: code, modifiers: []}, state)
         when code in ["up", "down", "page_up", "page_down", "home", "end"] do
+      page = geometry(state, Screen.panes(state)).list.height
+
       by =
         %{
           "up" => -1,
           "down" => 1,
-          "page_up" => -10,
-          "page_down" => 10,
+          "page_up" => -page,
+          "page_down" => page,
           "home" => -100_000,
           "end" => 100_000
         }[code]
@@ -188,9 +191,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp toggle(%{modal: %{token: token}} = state) when not is_nil(token), do: state
 
     defp toggle(state) do
-      case selected(state) do
-        nil -> state
-        row -> change(state, [row.name], not row.enabled?)
+      row = selected(state)
+
+      if row && geometry(state, Screen.panes(state)).visible? do
+        change(state, [row.name], not row.enabled?)
+      else
+        state
       end
     end
 
@@ -257,6 +263,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       state =
         cond do
+          not g.visible? ->
+            state
+
           Takeover.inside?(event, g.button) ->
             toggle(state)
 
@@ -277,8 +286,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
       g = geometry(state, panes)
-      theme = Screen.theme(state)
       look = WizardStyle.for_state(state)
+
+      if g.visible? do
+        catalog(state, g, look)
+      else
+        Wizard.View.render(g.area, " Tools ", look, [
+          {nil,
+           %Paragraph{text: "Enlarge to see the selected tool · Esc close", style: look.warning},
+           g.inner}
+        ])
+      end
+    end
+
+    defp catalog(state, g, look) do
+      theme = Screen.theme(state)
 
       rows =
         state.modal.rows
@@ -311,7 +333,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {%Paragraph{text: notice, style: look.activity}, g.notice},
           {%Paragraph{text: label, style: look.primary}, g.button},
           {%Paragraph{
-             text: "↑↓ Select · type to filter · Space toggle · Esc close",
+             text:
+               if(g.help.width >= 52,
+                 do: "↑↓ Select · type to filter · Space toggle · Esc close",
+                 else: "↑↓ Select · Esc close"
+               ),
              style: %Style{fg: theme.text.muted}
            }, g.help}
         ]
@@ -387,8 +413,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp geometry(state, panes) do
-      area = Takeover.tray(panes, min(length(state.modal.rows), 10) + 9)
-
+      rows = min(length(state.modal.rows), 10) + 9
+      area = Wizard.View.tray(panes, rows, min(rows, 11))
       inner = Takeover.tray_inner(area)
 
       list_height = min(max(length(state.modal.rows), 1), max(inner.height - 6, 0))
@@ -397,6 +423,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       %{
         area: area,
+        inner: inner,
+        visible?:
+          list_height > 0 and inner.width >= max(Width.of(state.modal.selected || "") + 2, 20),
         filter: Takeover.rows(inner, 0, 1),
         list: Takeover.rows(inner, 1, list_height),
         start: start,

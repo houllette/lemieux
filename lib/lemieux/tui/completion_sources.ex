@@ -13,6 +13,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     alias Lemieux.Extensions.Workspace.Skill
     alias Lemieux.ModelSpec
     alias Lemieux.Reference
+    alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.ModelChoices
     alias Lemieux.TUI.TeamModelChoices
     alias Lemieux.TUI.Theme
@@ -111,6 +112,10 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp command_completions_for(_state, _value), do: []
 
+    defp command_arguments(module, state, name, typed, _value)
+         when module in [ConversationCommand.Approve, ConversationCommand.Deny],
+         do: ApprovalReview.choices(state.conversation.approvals, name, typed)
+
     defp command_arguments(ConversationCommand.Team, state, name, typed, value) do
       case String.split(typed, ~r/\s+/u, parts: 2) do
         [verb, query] when verb in ["lead", "model"] and not state.conversation.busy? ->
@@ -182,14 +187,15 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         # These bare commands act immediately; their arguments are optional.
         accepts_arguments? =
           Map.fetch!(by_name, command.name).accepts_arguments? and
-            command.name not in ~w(mcp copy tools fast priority usage resume team plan)
+            command.name not in ~w(mcp copy tools fast priority usage resume team plan approve deny)
 
         suffix = if accepts_arguments?, do: " ", else: ""
 
         %{
           label: "/#{command.name} — #{command.description}",
           value: "/#{command.name}#{suffix}",
-          opens_arguments?: accepts_arguments?
+          opens_arguments?: accepts_arguments?,
+          submit?: command.name not in ["approve", "deny"] or command.name == prefix
         }
       end)
     end

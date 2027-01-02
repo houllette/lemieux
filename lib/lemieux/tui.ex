@@ -189,6 +189,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     commands are omitted from help and completion and checked again when the
     parsed action is dispatched. The action is an effect such as
     `{:mcp_add, path}` or `{:attach, target}`, never terminal text.
+    A server added without writing a file uses `{:mcp_add, :session}`.
 
     `:hover_pointer`, off by default for embedders, declares OSC 22 pointer
     support on a local terminal. The CLI selects it automatically for direct
@@ -608,6 +609,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 calls: %{},
                 outputs: %{},
                 approvals: %{},
+                denial_target: nil,
                 permissions: %{},
                 question_flow: nil,
                 mcp_flow: nil,

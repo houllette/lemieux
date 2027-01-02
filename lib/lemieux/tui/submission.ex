@@ -10,6 +10,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Extensions.Workspace.Skill
     alias Lemieux.Session
     alias Lemieux.TUI
+    alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
@@ -18,8 +19,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Lifecycle
-    alias Lemieux.TUI.MCPInteraction
-    alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.SkillLoading
@@ -48,6 +47,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
            {:noreply,
             Flash.show(state, "the session stopped · Enter on an empty line resumes it")}
     end
+
+    defp sending("", %{conversation: %{feedback: %Lemieux.Feedback.Dialogue{}}} = state),
+      do: send_input("", state)
 
     defp sending("", %{history: %{queue_failed?: true}, conversation: %{busy?: false}} = state),
       do: continue_queued(%{state | history: Map.delete(state.history, :queue_failed?)})
@@ -91,32 +93,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp send_input(typed, state, parsed \\ nil)
 
-    defp send_input("/mcp", state, _parsed) do
-      :ok = Editor.replace(state.input, "")
-
-      case Conversation.command_decision(Choices.command_policy(state), :mcp_status) do
-        :allow ->
-          statuses = mcp_statuses(state)
-          flow = MCPInteraction.initial_flow(statuses)
-
-          {:noreply,
-           state
-           |> Choices.put_mcp_names(statuses)
-           |> put_in([Access.key!(:tools), :mcp_flow], flow)}
-
-        {:deny, reason} ->
-          {:noreply, Flash.show(state, reason)}
-      end
-    end
-
-    defp send_input("/mcp " <> _arguments, state, _parsed), do: send_input("/mcp", state)
-
     defp send_input(typed, state, parsed) do
       {conversation, effects} = parsed || conversation_input(state, typed)
       effects = command_effects(typed, effects)
       notes = state.conversation.pending_context -- conversation.pending_context
 
       cond do
+        ApprovalReview.stale?(state, typed) ->
+          :ok = Editor.replace(state.input, "")
+
+          {:noreply,
+           state
+           |> Composer.edited()
+           |> Flash.show("That call is no longer waiting. No decision sent.")}
+
+        ApprovalReview.bulk?(effects, typed) ->
+          {:noreply, state |> record_input(conversation, typed) |> ApprovalReview.open(effects)}
+
         :update in effects and state.history.draft not in [nil, ""] ->
           {:noreply, Flash.show(state, "Save or clear your history draft before /update.")}
 
@@ -154,7 +147,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp record_input(state, conversation, typed) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
-      state = Pastes.clear(state)
+      state = state |> Pastes.clear() |> ApprovalReview.track("")
 
       %{
         state
@@ -167,15 +160,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
           history: state.history |> History.record(typed) |> History.browsing(nil)
       }
     end
-
-    # While startup connections run, asking the session waits for the
-    # slowest server; what the screen was told stands in, and the manager
-    # lists the servers as connecting. Once they have settled the session
-    # answers at once.
-    defp mcp_statuses(%TUI{session_view: %{mcp_ready?: false}} = state),
-      do: MCPStatus.statuses(state)
-
-    defp mcp_statuses(state), do: Session.mcp_status(state.session)
 
     defp conversation_input(state, typed) do
       case invoked_skill(state, typed) do
@@ -231,6 +215,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    defp echo_input(state, "", _effects), do: state
+
     defp echo_input(state, typed, effects) do
       if Enum.any?(effects, &panel_effect?/1),
         do: state,
@@ -256,10 +242,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp panel_effect?(action) when action in [:tools_status, :mcp_prompts, :browser_settings],
-      do: true
+    defp panel_effect?(action)
+         when action in [:tools_status, :mcp_status, :mcp_prompts, :browser_settings],
+         do: true
 
-    defp panel_effect?({action, _names}) when action in [:enable_tools, :disable_tools], do: true
+    defp panel_effect?({action, _names})
+         when action in [:enable_tools, :disable_tools, :mcp_add, :mcp_remove, :mcp_reconnect],
+         do: true
+
     defp panel_effect?(_effect), do: false
 
     # Conversation stays the shared pure parser available to hosts. These

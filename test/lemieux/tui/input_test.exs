@@ -685,6 +685,39 @@ defmodule Lemieux.TUI.InputTest do
       assert Scripted.requests(provider) == []
     end
 
+    test "blank feedback replies take defaults ahead of a failed queue and never echo empty chat",
+         ctx do
+      ledger = Lemieux.Feedback.Store.JSONL.new(Path.join(ctx.tmp, "ledger"))
+
+      state =
+        tui(
+          session: ctx.session,
+          id: Lemieux.Session.id(ctx.session),
+          feedback_opts: [feedback_store: ledger]
+        )
+
+      exchange = state |> command("say hi") |> settle()
+      asking = command(exchange, "/feedback add a test")
+      assert_receive {:feedback_anchors, [_ | _] = anchors}
+      {:noreply, state} = TUI.handle_info({:feedback_anchors, anchors}, asking)
+      state = put_in(state.history[:queue_failed?], true)
+
+      done =
+        Enum.reduce([:anchor, :type, :scope, :durability], state, fn step, state ->
+          assert state.conversation.feedback.step == step
+          press(state, "enter")
+        end)
+
+      assert done.conversation.feedback == nil
+      refute {:you, ""} in done.lines
+      assert_receive {:feedback_result, {:ok, id}}
+      assert {:ok, [record | _]} = Lemieux.Feedback.Store.read(ledger, id)
+      assert record.type == :unknown
+      assert record.scope == :project
+      assert record.durability == :one_off
+      assert length(Scripted.requests(ctx.provider)) == 1
+    end
+
     test "/feedback writes the answers a person gave to the ledger", %{
       session: session,
       tmp: tmp
@@ -931,7 +964,7 @@ defmodule Lemieux.TUI.InputTest do
 
       assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
       assert MCPInteraction.result_notice({:mcp_toggle, "local", true}, :ok, []) =~ "local is on"
-      assert MCPInteraction.result_notice(add, :ok, []) == "Server saved."
+      assert MCPInteraction.result_notice(add, :ok, []) == "Saved local to project."
       assert MCPInteraction.result_notice(reconnect, :ok, []) == "MCP status refreshed."
     end
 
@@ -1229,7 +1262,7 @@ defmodule Lemieux.TUI.InputTest do
                TUI.handle_event(%Paste{content: ~s({"TOKEN":"${MCP_TOKEN}"})}, state)
 
       # The environment, then "This repository" rather than the default
-      # personal settings, then the review.
+      # session-only connection, then the review.
       state = state |> press("enter") |> press("down") |> press("enter") |> press("enter")
       assert_receive {:added_mcp, [%{"name" => "local", "args" => ["-m", "server"]}]}
       assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _}

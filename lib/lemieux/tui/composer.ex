@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.Appearance
+    alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.CompletionMenu
     alias Lemieux.TUI.CompletionSources
@@ -147,6 +148,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # what they hand over must be the key that was pressed, whatever it was
     # bound as.
     defp act(:interrupt, _event, state), do: interrupt(state)
+    defp act(:submit, %{kind: "repeat"}, state), do: {:noreply, state}
     defp act(:submit, _event, state), do: complete_or_submit(state)
     defp act(:previous, event, state), do: navigate_or_history(event, state, -1)
     defp act(:next, event, state), do: navigate_or_history(event, state, 1)
@@ -555,7 +557,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec edited(TUI.t()) :: TUI.t()
     def edited(state) do
       typed = typed_value(state)
-      state = state |> Suggestions.clear() |> Pastes.sync(typed)
+      state = state |> Suggestions.clear() |> Pastes.sync(typed) |> ApprovalReview.track(typed)
       model_tab = if String.starts_with?(typed, "/model "), do: state.model_tab, else: "Automatic"
       # The chosen slash tab holds while the name is still being typed, so
       # narrowing within it works; a completed command, or anything else,

@@ -3,16 +3,48 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Handles the MCP manager and add-server form for a TUI state."
 
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command.MCP
     alias Lemieux.Extensions.Workspace.Discovery
     alias Lemieux.MCP.Config, as: MCPConfig
     alias Lemieux.Session
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Keys
+    alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPForm
     alias Lemieux.TUI.MCPPanel
+    alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Wizard.Input
+
+    @doc "While startup connections are pending, show their last reported progress immediately."
+    @spec open(state :: Lemieux.TUI.t()) :: Lemieux.TUI.t()
+    def open(state) do
+      statuses =
+        if state.session && state.session_view.mcp_ready?,
+          do: Session.mcp_status(state.session),
+          else: MCPStatus.statuses(state)
+
+      state
+      |> Choices.put_mcp_names(statuses)
+      |> put_in([Access.key!(:tools), :mcp_flow], initial_flow(statuses))
+    end
+
+    @doc "Typed commands and manager hotkeys share the same worker and result handling."
+    @spec command(state :: Lemieux.TUI.t(), effect :: Conversation.effect()) :: Lemieux.TUI.t()
+    def command(state, effect) do
+      action =
+        case effect do
+          {:mcp_add, path} -> {:mcp_add, Path.expand(path, state.references.cwd || File.cwd!())}
+          _ -> effect
+        end
+
+      session = state.session
+      work = fn -> MCP.apply_change(session, action) end
+      ctx = %{policy: Choices.command_policy(state)}
+      {:noreply, state} = mcp_change(open(state), action, work, ctx)
+      state
+    end
 
     @doc "Builds the initial MCP manager modal flow state for `statuses`."
     @spec initial_flow(statuses :: list()) :: map()
@@ -66,15 +98,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def key(%ExRatatui.Event.Key{code: "a"}, state, _ctx) do
-      {state, questionnaire} = Input.open(state, MCPForm.new())
+      {state, questionnaire} = Input.open(state, MCPForm.new(destinations(state)))
 
       flow =
         state.tools.mcp_flow
         |> Map.merge(%{
           mode: :add,
           questionnaire: questionnaire,
-          notice: nil,
-          path: mcp_config_path(state)
+          notice: nil
         })
 
       {:noreply, put_in(state.tools.mcp_flow, flow)}
@@ -194,7 +225,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       app = self()
       session = state.session
 
-      Task.start(fn ->
+      Lifecycle.start_work(state, fn ->
         result =
           try do
             session |> Session.inspect_mcp(server.name) |> prepare_inspection()
@@ -301,50 +332,67 @@ if Code.ensure_loaded?(ExRatatui.App) do
        put_in(state.tools.mcp_flow, %{manager | mode: :list, questionnaire: nil, notice: nil})}
     end
 
-    # The reviewed server goes where the person chose — their own settings
-    # by default — with any secret it carried replaced by a `${NAME}`
-    # reference. The withheld values go into this process's environment, so
-    # the server connects now; the result notice names the variables to
-    # export before the next start. See `Lemieux.TUI.MCPForm.withheld/1`.
+    # The scope and the path are part of the reviewed answer. A host with
+    # no personal settings must never implicitly write to the repository.
+    defp destinations(state) do
+      config = Module.concat([Lemieux, CLI, Config])
+      personal = state.references.config_path
+      options = %{"session" => :session, "project" => mcp_config_path(state) |> Path.expand()}
+
+      if is_binary(personal) and personal != "" and Code.ensure_loaded?(config) and
+           function_exported?(config, :put_mcp_server, 2),
+         do: Map.put(options, "personal", Path.expand(personal)),
+         else: options
+    end
+
     defp mcp_save(state, questionnaire, ctx) do
-      {server, secrets} = questionnaire |> MCPForm.server() |> MCPForm.withheld()
-      {path, save} = destination(state, MCPForm.scope(questionnaire))
-      withheld_names = Enum.map(secrets, &elem(&1, 0))
+      scope = MCPForm.scope(questionnaire)
+      reviewed = questionnaire.destinations[scope]
+
+      if reviewed && reviewed == destinations(state)[scope] do
+        connect(state, scope, reviewed, MCPForm.server(questionnaire), ctx)
+      else
+        {:noreply,
+         put_in(state.tools.mcp_flow.notice, "The destination changed. Reopen Add to review it.")}
+      end
+    end
+
+    defp connect(state, "session", :session, server, ctx) do
+      mcp_change(
+        state,
+        {:mcp_add, :session, server["name"]},
+        fn ->
+          Session.add_mcp_servers(state.session, [server], interactive_auth: true)
+        end,
+        ctx
+      )
+    end
+
+    defp connect(state, scope, path, raw, ctx) do
+      {server, secrets} = MCPForm.withheld(raw)
 
       mcp_change(
         state,
         {:mcp_add, path, server["name"]},
-        fn -> save_and_add_mcp(state.session, save, server, secrets) end,
+        fn -> save_and_connect(state.session, scope, path, server, secrets) end,
         ctx,
-        withheld_names
+        Enum.map(secrets, &elem(&1, 0))
       )
     end
 
-    defp save_and_add_mcp(session, save, server, secrets) do
-      with :ok <- save.(server) do
+    defp save_and_connect(session, scope, path, server, secrets) do
+      with :ok <- save(scope, path, server) do
         Enum.each(secrets, fn {name, value} -> System.put_env(name, value) end)
         Session.add_mcp_servers(session, [server], interactive_auth: true)
       end
     end
 
-    # The personal settings file is the host's to write
-    # (`Lemieux.CLI.Config.put_mcp_server/2`, called by name so this screen
-    # does not need the CLI to compile). A host without it, or without a
-    # settings file, saves to the repository as before.
-    defp destination(state, "personal") do
+    defp save("personal", path, server) do
       config = Module.concat([Lemieux, CLI, Config])
-      path = Map.get(state.references, :config_path)
-
-      if is_binary(path) and Code.ensure_loaded?(config) and
-           function_exported?(config, :put_mcp_server, 2),
-         do: {path, fn server -> config.put_mcp_server(path, server) end},
-         else: destination(state, "project")
+      config.put_mcp_server(path, server)
     end
 
-    defp destination(state, "project") do
-      path = state.tools.mcp_flow.path
-      {path, fn server -> MCPConfig.put_server(path, server) end}
-    end
+    defp save("project", path, server), do: MCPConfig.put_server(path, server)
 
     defp mcp_config_path(state) do
       cwd = state.references.cwd || File.cwd!()
@@ -380,13 +428,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
           other -> other
         end
 
-      case Conversation.command_decision(ctx.policy, policy_action) do
+      case change_decision(state, ctx.policy, policy_action) do
         :allow ->
           app = self()
           session = state.session
           token = make_ref()
 
-          Task.start(fn ->
+          Lifecycle.start_work(state, fn ->
             {result, statuses, tool_statuses} =
               try do
                 result = work.()
@@ -415,6 +463,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {:noreply, put_in(state.tools.mcp_flow.notice, reason)}
       end
     end
+
+    defp change_decision(%{conversation: %{busy?: true}}, _, _),
+      do: {:deny, "Wait for the current turn before changing servers."}
+
+    defp change_decision(%{session: nil}, _, _), do: {:deny, "This session is disconnected."}
+
+    defp change_decision(_, policy, action), do: Conversation.command_decision(policy, action)
 
     # A change the manager sent off finished. The menus and the tool statuses
     # are refreshed whether or not the manager is still open; the manager, if
@@ -543,19 +598,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    def result_notice({:mcp_add, path}, :ok, _statuses),
+      do: "Added servers from #{path} for this session."
+
     def result_notice({:mcp_add, path, name}, :ok, statuses) do
+      destination =
+        if path == :session,
+          do: "Added #{name} for this session",
+          else: "Saved #{name} to #{path}"
+
       case Enum.find(statuses, &(&1.name == name)) do
-        %{error: error} when is_binary(error) ->
-          "Saved to #{path}; connection failed: #{error}"
-
-        %{tool_count: 0} ->
-          "Saved to #{path}; no tools are available."
-
-        %{name: name, tool_count: count} ->
-          "Saved #{name} to #{path}; #{count} tools available."
-
-        _other ->
-          "Server saved."
+        %{error: error} when is_binary(error) -> "#{destination} · connection failed: #{error}"
+        %{tool_count: 0} -> "#{destination} · no tools are available."
+        %{tool_count: count} -> "#{destination} · #{count} tools available."
+        _ -> "#{destination}."
       end
     end
 
