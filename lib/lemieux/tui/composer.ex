@@ -307,31 +307,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # Question and MCP panels accept a paste only in free-text fields.
     @doc false
     @spec paste(event :: term(), TUI.t()) :: {:noreply, TUI.t()}
-    # An empty paste is what several terminals send for a clipboard holding
-    # an image rather than text; it is the image, then, that was meant.
-    def paste(%ExRatatui.Event.Paste{content: ""}, state),
-      do: {:noreply, ImageAttachment.request(state)}
-
-    def paste(%ExRatatui.Event.Paste{content: content}, state)
-        when is_binary(content) and not is_nil(state.tools.question_flow) do
-      if state.tools.question_flow.other? or not is_nil(state.tools.question_flow.note_option),
-        do: :ok = ExRatatui.textarea_insert_str(state.input, line_endings(content))
-
-      {:noreply, reveal_cursor(state)}
-    end
+    def paste(%ExRatatui.Event.Paste{content: text}, %{tools: %{question_flow: flow}} = state)
+        when not is_nil(flow), do: TUI.QuestionInteraction.paste(text, state, flow)
 
     def paste(
-          %ExRatatui.Event.Paste{content: content},
-          %{tools: %{mcp_flow: %{mode: :add, questionnaire: %{other?: true}}}} = state
-        )
-        when is_binary(content) do
-      :ok = ExRatatui.textarea_insert_str(state.input, line_endings(content))
-      {:noreply, state}
-    end
+          %ExRatatui.Event.Paste{content: text},
+          %{tools: %{mcp_flow: %{mode: :add, busy?: false, questionnaire: flow}}} = state
+        ),
+        do: TUI.QuestionInteraction.paste(text, state, flow)
 
     def paste(%ExRatatui.Event.Paste{}, %{tools: %{mcp_flow: flow}} = state)
         when not is_nil(flow),
         do: {:noreply, state}
+
+    # Only the composer interprets empty clipboard content as an image.
+    def paste(%ExRatatui.Event.Paste{content: ""}, state),
+      do: {:noreply, ImageAttachment.request(state)}
 
     def paste(%ExRatatui.Event.Paste{content: content}, state)
         when is_binary(content) do

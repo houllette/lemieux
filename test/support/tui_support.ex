@@ -252,6 +252,19 @@ defmodule Lemieux.TUI.TestSupport do
   @spec screen_at(state :: TUI.t(), frame :: Frame.t()) :: String.t()
   def screen_at(state, frame), do: Enum.map_join(painted_cells(state, frame), & &1.symbol)
 
+  @doc "The first painted cell of a label, independent of widget and span boundaries."
+  @spec label_cell(cells :: [CellSession.Cell.t()], label :: String.t()) :: CellSession.Cell.t()
+  def label_cell(cells, label) do
+    cells
+    |> Enum.chunk_by(& &1.row)
+    |> Enum.find_value(fn row ->
+      case String.split(Enum.map_join(row, & &1.symbol), label, parts: 2) do
+        [prefix, _] -> Enum.at(row, String.length(prefix))
+        [_] -> nil
+      end
+    end) || flunk("Missing label #{inspect(label)}")
+  end
+
   @spec app_label() :: String.t()
   def app_label, do: "lemieux (v#{Lemieux.version()})"
 
@@ -326,9 +339,10 @@ defmodule Lemieux.TUI.TestSupport do
   defp title_text(%ExRatatui.Text.Line{spans: spans}), do: Enum.map_join(spans, & &1.content)
   defp title_text(value), do: to_string(value)
 
-  defp rendered_text(text) when is_binary(text), do: text
+  @spec rendered_text(text :: String.t() | [ExRatatui.Text.Line.t()]) :: String.t()
+  def rendered_text(text) when is_binary(text), do: text
 
-  defp rendered_text(lines) when is_list(lines) do
+  def rendered_text(lines) when is_list(lines) do
     Enum.map_join(lines, "\n", fn line -> Enum.map_join(line.spans, & &1.content) end)
   end
 

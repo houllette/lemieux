@@ -28,6 +28,115 @@ defmodule Lemieux.TUI.QuestionFlowTest do
     }
   end
 
+  test "advancing after an edit restores the next answer, including its highlighted choice" do
+    state =
+      tui(session: fake_session(snapshot("01REVISIT"))) |> info({:question, questionnaire()})
+
+    review = state |> press("enter") |> press("down") |> press("enter")
+    region = review |> press("down") |> press("enter") |> press("enter")
+    assert region.tools.question_flow.selected == 1
+    assert screen(region) =~ "› ✓ West"
+    region |> press("enter") |> press("enter")
+    assert_receive {:answered, _, %{"answers" => [_, %{"selected" => ["west"]}]}}
+  end
+
+  test "Tab updates review and the response and never submits an invalidated answer" do
+    payload = %{
+      questionnaire()
+      | questions: [%{question_id: "days", question: "Days?", type: "number"}]
+    }
+
+    state = tui(session: fake_session(snapshot("01EDIT"))) |> info({:question, payload})
+    state = state |> type("2") |> press("enter") |> press("back_tab") |> type("x")
+    invalid = press(state, "tab")
+    assert invalid.tools.question_flow.review?
+    refute Map.has_key?(invalid.tools.question_flow.answers, "days")
+    retry = press(invalid, "enter")
+    refute_received {:answered, _, _}
+    assert typed(retry) == "2x"
+    assert screen(press(retry, "enter")) =~ "Enter a number"
+    review = retry |> press("backspace") |> type("5") |> press("tab")
+    assert screen(review) =~ "    25"
+    press(review, "enter")
+    assert_receive {:answered, _, %{"answers" => [%{"number" => "25"}]}}
+  end
+
+  test "only a fresh press on a visible submission row can send an answer" do
+    state = tui(session: fake_session(snapshot("01VISIBLE"))) |> info({:question, single()})
+    review = press(state, "enter")
+    assert {:noreply, ^review} = TUI.handle_event(%{key("enter") | kind: "repeat"}, review)
+    tiny = put_in(review.terminal, %{review.terminal | width: 28, height: 8})
+    assert screen_at(tiny, %Frame{width: 28, height: 8}) =~ "Enlarge"
+    assert press(tiny, "enter").tools.question_flow.review?
+    refute_received {:answered, _, _}
+    press(review, "enter")
+    assert_receive {:answered, _, "Postgres"}
+  end
+
+  test "a remapped submit key still requires a fresh press and a visible action" do
+    state = tui(session: fake_session(snapshot("01KEYS"))) |> info({:question, questionnaire()})
+
+    state =
+      put_in(state.status.keys, TUI.Keys.from_map!(%{"ctrl-j" => "submit", "enter" => "forward"}))
+
+    state = press(state, "enter")
+    assert state.tools.question_flow.index == 0
+    review = state |> press("j", ["ctrl"]) |> press("j", ["ctrl"])
+    assert review.tools.question_flow.review?
+    assert screen(review) =~ "ctrl-j confirm"
+    assert {:noreply, ^review} = TUI.handle_event(%{key("j", ["ctrl"]) | kind: "repeat"}, review)
+    compact = put_in(review.terminal, %{review.terminal | width: 38, height: 12})
+    scrolled = press(compact, "page_up")
+    refute screen_at(scrolled, %Frame{width: 38, height: 12}) =~ "Submit answers"
+    restored = press(scrolled, "j", ["ctrl"])
+    assert screen_at(restored, %Frame{width: 38, height: 12}) =~ "Submit answers"
+    refute_received {:answered, _, _}
+    press(restored, "j", ["ctrl"])
+    assert_receive {:answered, _, %{"answers" => [_, _]}}
+  end
+
+  test "tabbing out of an option note saves it without skipping a step" do
+    state = tui(session: fake_session(snapshot("01NOTE"))) |> info({:question, questionnaire()})
+    second = state |> press("n") |> type("prefer") |> press("tab")
+    assert second.tools.question_flow.index == 1
+
+    review =
+      second |> press("back_tab") |> press("n") |> type(" this") |> press("tab") |> press("enter")
+
+    assert screen(review) =~ "prefer this"
+    press(review, "enter")
+
+    assert_receive {:answered, _,
+                    %{"answers" => [%{"option_notes" => %{"pg" => "prefer this"}}, _]}}
+  end
+
+  test "closing a question restores the composer's original insertion point" do
+    state = tui(session: fake_session(snapshot("01CURSOR"))) |> type("ac") |> press("left")
+    answer = state |> info({:question, single()}) |> press("esc")
+    assert typed(type(answer, "b")) == "abc"
+  end
+
+  test "questions, focus and supporting text have distinct colours on dark and light pages" do
+    for name <- ["dark", "light"] do
+      state = tui(theme: name) |> info({:question, single()})
+      theme = Screen.theme(state)
+      cells = painted_cells(state)
+      assert label_cell(cells, "Which database?").fg == theme.voices.question
+      assert label_cell(cells, "Postgres").fg == theme.accent
+      assert label_cell(cells, "Existing service").fg == theme.text.muted
+      assert label_cell(cells, "Ctrl+Shift+C").fg == theme.text.muted
+    end
+  end
+
+  test "a green accent keeps the completed and active tabs distinct on returning to an answer" do
+    state = tui() |> command("/color green") |> info({:question, questionnaire()})
+    state = press(state, "enter")
+    cells = painted_cells(state)
+    assert label_cell(cells, "1 ✓").fg == :yellow
+    assert label_cell(cells, "2 ·").fg == :green
+    assert label_cell(painted_cells(press(state, "back_tab")), "1 ✓").fg == :green
+  end
+
   defp answer_cursor(state) do
     {editor, area} =
       Enum.find(TUI.render(state, @frame), fn

@@ -5,7 +5,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.{Paragraph, Textarea}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Screen, Takeover, TaskPanel}
+    alias Lemieux.TUI.{Editor, Screen, Takeover, TaskPanel, WizardStyle}
+    alias Lemieux.TUI.Wizard.View
 
     @doc false
     @spec open(state :: TUI.t(), row :: map()) :: TUI.t()
@@ -34,6 +35,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit(state) do
+      if usable?(geometry(Screen.panes(state))), do: send_message(state), else: state
+    end
+
+    defp send_message(state) do
       form = state.modal.form
       text = form.input |> ExRatatui.textarea_get_value() |> String.trim()
 
@@ -52,12 +57,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
     def mouse(%Mouse{kind: "down", button: "left"} = event, state) do
-      geometry = geometry(Screen.panes(state))
+      g = geometry(Screen.panes(state))
 
-      cond do
-        Takeover.inside?(event, geometry.send) -> {:noreply, submit(state)}
-        Takeover.inside?(event, geometry.back) -> {:noreply, put_in(state.modal.form, nil)}
-        true -> {:noreply, state}
+      case View.hit(widgets(state, g, WizardStyle.for_state(state)), event) do
+        :send ->
+          {:noreply, submit(state)}
+
+        :back ->
+          {:noreply, put_in(state.modal.form, nil)}
+
+        {:editor, rect, x, y} ->
+          :ok = Editor.place_cursor(state.modal.form.input, rect.width, rect.height, x, y)
+          {:noreply, state}
+
+        _ ->
+          {:noreply, state}
       end
     end
 
@@ -67,26 +81,54 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
       g = geometry(panes)
-      form = state.modal.form
-
-      {verb, hint} =
-        if form.team?,
-          do: {"Message", "Delivered to this member's inbox · an idle member may start a turn"},
-          else:
-            {"Steer",
-             "Applied at the next model request · existing permissions and budget still apply"}
-
-      Takeover.frame(g.area, " #{verb} #{form.name} ") ++
-        [
-          {%Paragraph{text: state.modal.notice || hint}, g.label},
-          {%Textarea{state: form.input, wrap_mode: :word_or_glyph}, g.input},
-          {%Paragraph{text: "[Ctrl-Enter Send]"}, g.send},
-          {%Paragraph{text: "[Esc Back]"}, g.back}
-        ]
+      look = WizardStyle.for_state(state)
+      verb = if state.modal.form.team?, do: "Message", else: "Steer"
+      View.render(g.area, " #{verb} #{state.modal.form.name} ", look, widgets(state, g, look))
     end
 
+    defp usable?(g), do: g.send.width >= 17 and g.input.height > 0
+
+    defp widgets(state, g, look) do
+      if usable?(g) do
+        controls(state, g, look)
+      else
+        [{nil, %Paragraph{text: "Enlarge window · Esc back", style: look.warning}, g.label}]
+      end
+    end
+
+    defp controls(state, g, look) do
+      form = state.modal.form
+
+      {hint, style} =
+        cond do
+          state.modal.operation ->
+            {"Sending…", look.activity}
+
+          state.modal.notice ->
+            {state.modal.notice, look.error}
+
+          form.team? ->
+            {"Delivered to this member's inbox · an idle member may start a turn", look.hint}
+
+          true ->
+            {"Applied at the next model request · existing permissions and budget still apply",
+             look.hint}
+        end
+
+      [
+        {nil, %Paragraph{text: hint, style: style}, g.label},
+        {:editor, %Textarea{state: form.input, wrap_mode: :word_or_glyph}, g.input},
+        {:send, %Paragraph{text: "[Ctrl-Enter Send]", style: look.primary}, g.send},
+        {:back, %Paragraph{text: "[Esc Back]", style: look.hint}, g.back}
+      ]
+    end
+
+    @doc false
+    @spec area(panes :: map()) :: Rect.t()
+    def area(panes), do: View.tray(panes, 8, 5)
+
     defp geometry(panes) do
-      area = Takeover.tray(panes, 8)
+      area = area(panes)
       inner = Takeover.tray_inner(area)
       width = inner.width
       label = Takeover.rows(inner, 0, 1)

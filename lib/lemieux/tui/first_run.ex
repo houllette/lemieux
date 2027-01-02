@@ -47,7 +47,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
 
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Block
@@ -58,8 +57,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Screen
+    alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Window
+    alias Lemieux.TUI.WizardStyle
 
     @intro "No model credentials were found. Pick a provider and paste its API key " <>
              "(requests are billed by that provider), or Esc to look around first."
@@ -91,7 +92,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       case {event.code, Keys.action(state.status.keys, event)} do
         {_code, :previous} -> {:noreply, pick(state, -1, providers)}
         {_code, :next} -> {:noreply, pick(state, 1, providers)}
-        {_code, :submit} -> {:noreply, chosen(state, selected(providers, state.modal.index))}
+        {_code, :submit} -> {:noreply, confirm(state)}
         {_code, action} when action in [:dismiss, :interrupt] -> {:noreply, skip(state)}
         _other -> {:noreply, state}
       end
@@ -100,7 +101,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def key(%ExRatatui.Event.Key{code: code, modifiers: modifiers} = event, state) do
       case {code, Keys.action(state.status.keys, event)} do
         {_code, :submit} ->
-          {:noreply, save(state)}
+          {:noreply, confirm(state)}
 
         {_code, :dismiss} ->
           {:noreply, %{state | modal: %{state.modal | stage: :pick, key: "", error: nil}}}
@@ -180,6 +181,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: select(state, Integer.mod(state.modal.index + by, length(providers)))
 
     defp select(state, index), do: %{state | modal: %{state.modal | index: index, error: nil}}
+
+    defp confirm(state) do
+      cond do
+        not usable?(Screen.panes(state)) -> state
+        state.modal.stage == :key -> save(state)
+        true -> chosen(state, selected(providers(state), state.modal.index))
+      end
+    end
+
+    defp usable?(panes) do
+      area = Takeover.area(panes, 6)
+      area.height >= 6 and area.width >= 24
+    end
 
     defp chosen(state, nil), do: put_in(state.modal.error, "↑↓ to choose a provider first")
     defp chosen(state, %{key?: false} = provider), do: switch(state, provider)
@@ -311,26 +325,43 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec render(TUI.t(), map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
-      theme = Screen.theme(state)
-      muted = %Style{fg: theme.text.muted}
+      look = WizardStyle.for_state(state)
+
+      if usable?(panes) do
+        provider_form(state, panes, look)
+      else
+        area = Takeover.area(panes, 4)
+
+        Takeover.frame(area, WizardStyle.block(" Provider ", look)) ++
+          [
+            {%Paragraph{text: "Enlarge window · Esc back", style: look.warning},
+             Takeover.tray_inner(area)}
+          ]
+      end
+    end
+
+    defp provider_form(state, panes, look) do
+      muted = look.hint
       # The border and the padding take two columns on each side.
       width = max(panes.input.width - 4, 10)
 
-      lines =
+      {lines, selected} =
         case state.modal.stage do
-          :pick -> pick_lines(state, theme, muted, width)
-          :key -> key_lines(state, theme, muted, width)
+          :pick -> pick_lines(state, look, muted, width)
+          :key -> key_lines(state, look, muted, width)
         end
 
-      bottom = panes.input.y + panes.input.height
-      height = min(length(lines) + 4, max(bottom - panes.transcript.y, 6))
-      area = %Rect{x: panes.input.x, y: bottom - height, width: panes.input.width, height: height}
+      area = Takeover.area(panes, length(lines) + 4)
+      # The selected provider or masked field stays in reach on a short screen.
+      focus = if state.modal.error, do: length(lines) - 1, else: selected || 0
+      scroll = max(focus - max(area.height - 3, 0), 0)
 
       # Not wrapped by the widget: ratatui trims the leading spaces of
       # wrapped lines, which pulled every row but the selected one out of
       # its column. Prose is wrapped here instead, to the inner width.
       body = %Paragraph{
         text: lines,
+        scroll: {scroll, 0},
         wrap: false
       }
 
@@ -342,13 +373,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         alignment: :right
       }
 
-      Modal.frame(area, body, title, footer, Screen.accent(state))
+      Modal.frame(area, body, title, footer, look.focus.fg)
     end
 
     defp hint(:pick), do: " ↑↓ choose · Enter next · Esc skip "
     defp hint(:key), do: " paste the key · Enter save · Esc back "
 
-    defp pick_lines(state, theme, muted, width) do
+    defp pick_lines(state, look, muted, width) do
       providers = providers(state)
       label_width = providers |> Enum.map(&String.length(&1.label)) |> Enum.max(fn -> 0 end)
 
@@ -356,45 +387,50 @@ if Code.ensure_loaded?(ExRatatui.App) do
         providers
         |> Enum.with_index()
         |> Enum.map(fn {provider, index} ->
-          selected? = index == state.modal.index
-
-          style =
-            if selected?,
-              do: %Style{fg: Screen.accent(state), modifiers: [:bold]},
-              else: %Style{fg: theme.text.plain}
+          {marker, style} = WizardStyle.selection(index == state.modal.index, look)
 
           Line.new([
-            Span.new(if(selected?, do: "› ", else: "  "), style: style),
+            Span.new(marker, style: style),
             Span.new(String.pad_trailing(provider.label, label_width), style: style),
-            Span.new("  #{provider.model}#{key_set(provider)}", style: muted)
+            Span.new("  #{provider.model}", style: muted),
+            Span.new(key_set(provider), style: look.answer)
           ])
         end)
 
-      prose(state.session_view.first_run[:intro] || @intro, width, muted) ++
-        [Line.new([]) | rows] ++
-        below(state.session_view.first_run[:hint], width, muted) ++
-        error_lines(state, theme, width)
+      intro = prose(state.session_view.first_run[:intro] || @intro, width, muted)
+
+      lines =
+        intro ++
+          [Line.new([]) | rows] ++
+          below(state.session_view.first_run[:hint], width, muted) ++
+          error_lines(state, look, width)
+
+      selected = if state.modal.index, do: length(intro) + 1 + state.modal.index
+      {lines, selected}
     end
 
-    defp key_lines(state, theme, muted, width) do
+    defp key_lines(state, look, muted, width) do
       provider = Enum.at(providers(state), state.modal.index)
       masked = String.duplicate("•", min(String.length(state.modal.key), 48))
 
-      [
-        Line.new([
-          Span.new("#{provider.label} API key",
-            style: %Style{fg: theme.text.plain, modifiers: [:bold]}
-          )
-        ])
-      ] ++
-        prose(where(provider, state.session_view.first_run.config_path), width, muted) ++
+      lines =
         [
-          Line.new([]),
           Line.new([
-            Span.new("key: "),
-            Span.new(masked <> "▏", style: %Style{fg: Screen.accent(state)})
+            Span.new("#{provider.label} API key",
+              style: look.prompt
+            )
           ])
-        ] ++ error_lines(state, theme, width)
+        ] ++
+          prose(where(provider, state.session_view.first_run.config_path), width, muted) ++
+          [
+            Line.new([]),
+            Line.new([
+              Span.new("key: "),
+              Span.new(masked <> "▏", style: look.focus)
+            ])
+          ] ++ error_lines(state, look, width)
+
+      {lines, length(lines) - 1}
     end
 
     # Where the key goes, said plainly: `Lemieux.CLI.Config` writes it into
@@ -437,8 +473,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp error_lines(%TUI{modal: %{error: nil}}, _theme, _width), do: []
 
-    defp error_lines(state, theme, width),
-      do: [Line.new([]) | prose(state.modal.error, width, %Style{fg: theme.voices.notice})]
+    defp error_lines(state, look, width),
+      do: [Line.new([]) | prose(state.modal.error, width, look.error)]
 
     defp prose(text, width, style),
       do: text |> Window.wrap(width) |> Enum.map(&Line.new([Span.new(&1, style: style)]))

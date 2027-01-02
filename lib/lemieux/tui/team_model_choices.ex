@@ -9,8 +9,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @type target :: :lead | :model
     @modes [
-      %{value: "auto", search: "auto", label: "auto · use the role profile or the lead model"},
-      %{value: "lead", search: "lead", label: "lead · follow the lead model for every role"}
+      %{
+        value: "auto",
+        search: "auto",
+        description: "use the role profile or the lead model",
+        compact: "role profile or lead"
+      },
+      %{
+        value: "lead",
+        search: "lead",
+        description: "follow the lead model for every role",
+        compact: "same model as lead"
+      }
     ]
 
     @doc "Checks the mounted command and host policy without contacting a session."
@@ -43,7 +53,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp choices(catalog, :lead), do: catalog.team_model_choices
-    defp choices(catalog, :model), do: @modes ++ choices(catalog, :lead)
+
+    defp choices(catalog, :model) do
+      modes = Enum.map(@modes, &Map.put(&1, :label, &1.value <> " · " <> &1.description))
+      modes ++ choices(catalog, :lead)
+    end
 
     @doc "The model supporting an effort override. Auto can select a different route for each role."
     @spec effort_model(choice :: String.t(), lead :: String.t()) :: String.t() | nil

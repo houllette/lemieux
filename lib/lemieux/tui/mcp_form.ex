@@ -6,6 +6,7 @@ defmodule Lemieux.TUI.MCPForm do
   """
 
   alias Lemieux.TUI.QuestionFlow
+  alias Lemieux.TUI.Wizard
 
   @doc "Starts the name and transport tabs."
   @spec new() :: map()
@@ -20,27 +21,43 @@ defmodule Lemieux.TUI.MCPForm do
   def expand_transport(flow) do
     [transport] = get_in(flow.answers, ["transport", "selected"])
 
-    answers =
-      if flow.transport == transport,
-        do: flow.answers,
-        else: Map.take(flow.answers, ["name", "transport"])
-
     questions =
       %{questions: initial_questions() ++ transport_questions(transport) ++ [scope_question()]}
       |> QuestionFlow.new("")
       |> Map.fetch!(:questions)
 
-    %{
-      flow
-      | questions: questions,
-        answers: answers,
-        index: 2,
-        review?: false,
-        other?: true,
-        review_index: length(questions),
-        transport: transport
-    }
+    keep =
+      if flow.transport == transport,
+        do: Enum.map(questions, & &1.id),
+        else: ["name", "transport"]
+
+    %{flow | transport: transport}
+    |> Wizard.replace_steps(questions, keep)
+    |> Wizard.enter(2)
   end
+
+  @doc "Validate a field using the same rules as the standalone MCP command."
+  @spec validate(flow :: map(), text :: String.t()) :: Wizard.validation()
+  def validate(flow, text) do
+    with {:ok, value} <- text_answer(Wizard.current(flow).id, text), do: {:ok, %{"text" => value}}
+  end
+
+  @doc "Show which settings will be saved without copying their values into review rows."
+  @spec summary(flow :: map(), question :: map()) :: String.t()
+  def summary(flow, %{id: id} = question) when id in ["headers", "env"] do
+    case flow.answers[id] do
+      %{"text" => text} ->
+        case Map.keys(JSON.decode!(text)) do
+          [] -> "None"
+          names -> Enum.join(Enum.sort(names), ", ") <> " (values hidden)"
+        end
+
+      _ ->
+        QuestionFlow.summary(flow, question)
+    end
+  end
+
+  def summary(flow, question), do: QuestionFlow.summary(flow, question)
 
   @doc "Checks and normalizes a text tab before QuestionFlow stages it."
   @spec text_answer(question_id :: String.t(), value :: String.t()) ::

@@ -2,44 +2,58 @@ if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.BrowserPanel.View do
     @moduledoc false
     alias ExRatatui.Style
-    alias ExRatatui.Text.{Line, Span}
     alias ExRatatui.Widgets.{Paragraph, TextInput}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{BrowserForm, Responsive, Screen, Takeover}
+    alias Lemieux.TUI.{BrowserForm, Responsive, Takeover, WizardStyle}
 
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: list()
-    def render(%{modal: %{draft: nil}}, panes) do
+    def render(%{modal: %{draft: nil}} = state, panes) do
       area = Takeover.area(panes, 3)
 
-      Takeover.frame(area, " Browser ") ++
-        [{%Paragraph{text: "Checking browser…"}, Takeover.tray_inner(area)}]
+      look = WizardStyle.for_state(state)
+
+      Takeover.frame(area, WizardStyle.block(" Browser ", look)) ++
+        [{%Paragraph{text: "Checking browser…", style: look.activity}, Takeover.tray_inner(area)}]
     end
 
     def render(%{modal: modal} = state, panes) do
-      theme = Screen.theme(state)
+      look = WizardStyle.for_state(state)
       g = geometry(modal, panes)
+
+      if usable?(g) do
+        settings(modal, g, look)
+      else
+        Takeover.frame(g.area, WizardStyle.block(title(modal, g), look)) ++
+          [
+            {%Paragraph{text: "Enlarge window · Esc back", style: look.warning},
+             Takeover.tray_inner(g.area)}
+          ]
+      end
+    end
+
+    defp settings(modal, g, look) do
       {_, label, _, hint} = Enum.at(g.rows, modal.index)
       status = modal.original.status
-      colour = if status.state == :ready, do: theme.children.ok, else: theme.text.muted
+      colour = if status.state == :ready, do: look.answer, else: look.hint
 
       rows =
         g.rows
         |> Enum.slice(g.start, g.list.height)
         |> Enum.with_index(g.start)
-        |> Enum.map(fn {row, i} -> line(row, i == modal.index, g.list.width, theme) end)
+        |> Enum.map(fn {row, i} -> line(row, i == modal.index, g.list.width, look) end)
 
-      Takeover.frame(g.area, title(modal, g)) ++
+      Takeover.frame(g.area, WizardStyle.block(title(modal, g), look)) ++
         [
           text(g.status, "Current · " <> status.message, colour),
           {%Paragraph{text: rows, wrap: false}, g.list},
           text(
             g.hint,
             modal.notice || hint,
-            if(modal.notice, do: theme.children.warn, else: theme.text.muted)
+            if(modal.notice, do: look.error, else: look.hint)
           ),
-          text(g.help, help(modal, g.help.width), theme.text.muted)
-        ] ++ controls(modal, label, g, theme)
+          text(g.help, help(modal, g.help.width), look.hint)
+        ] ++ controls(modal, label, g, look)
     end
 
     defp title(modal, g) do
@@ -49,25 +63,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
       " Browser#{position}#{edited} "
     end
 
-    defp controls(%{edit: %{input: input}}, label, g, theme) do
+    defp controls(%{edit: %{input: input}}, label, g, look) do
       widget = %TextInput{
         state: input,
         placeholder: label,
-        style: %Style{fg: theme.voices.you},
+        style: look.focus,
         cursor_style: %Style{modifiers: [:reversed]}
       }
 
       [{widget, g.controls}]
     end
 
-    defp controls(%{token: token}, _, g, theme) when not is_nil(token),
-      do: [text(g.controls, "Applying…", theme.voices.activity)]
+    defp controls(%{token: token}, _, g, look) when not is_nil(token),
+      do: [text(g.controls, "Applying…", look.activity)]
 
-    defp controls(modal, _, g, theme) do
+    defp controls(modal, _, g, look) do
       {apply, save} = labels(g.controls.width)
 
-      primary = [text(g.apply, apply, theme.voices.you)]
-      if modal.save?, do: primary ++ [text(g.save, save, theme.voices.you)], else: primary
+      primary = [text(g.apply, apply, look.primary)]
+      if modal.save?, do: primary ++ [text(g.save, save, look.focus)], else: primary
     end
 
     defp labels(width) when width < 32, do: {"[a] Session", "[s] Save"}
@@ -83,41 +97,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp help(_, width) when width < 42, do: "↑↓ Move · Enter edit · Esc close"
     defp help(_, _), do: "↑↓ Move · Enter change · Esc discard and close"
 
-    defp line({_, label, value, _}, selected, width, theme) do
+    defp line({_, label, value, _}, selected, width, look) do
       label = if width >= 39, do: String.pad_trailing(label, 15), else: label <> " "
-      prefix = if selected, do: "› ", else: "  "
-
-      colour =
-        case value do
-          "On" -> theme.children.ok
-          "Off" -> theme.text.muted
-          _ -> theme.children.name
-        end
-
-      %Line{
-        style: %Style{bg: if(selected, do: theme.blocks.code_bg)},
-        spans: [
-          %Span{content: prefix, style: %Style{fg: theme.voices.you}},
-          %Span{content: label, style: %Style{modifiers: if(selected, do: [:bold], else: [])}},
-          %Span{
-            content:
-              Responsive.fit(
-                String.slice(value, 0, width + 1),
-                max(0, width - String.length(label) - 2)
-              ),
-            style: %Style{fg: colour}
-          }
-        ]
-      }
+      {prefix, style} = WizardStyle.selection(selected, look)
+      colour = if value == "Off", do: look.hint, else: look.answer
+      %Paragraph{text: [line]} = WizardStyle.field(prefix <> label, value, width, style, colour)
+      line
     end
 
-    defp text(rect, value, colour),
-      do:
-        {%Paragraph{
-           text: Responsive.fit(value, rect.width),
-           wrap: false,
-           style: %Style{fg: colour}
-         }, rect}
+    defp text(rect, value, style),
+      do: {%Paragraph{text: Responsive.fit(value, rect.width), wrap: false, style: style}, rect}
+
+    @doc false
+    @spec usable?(geometry :: map()) :: boolean()
+    def usable?(g), do: g.controls.height > 0 and g.apply.width >= 11 and g.hint.height > 0
 
     @doc false
     @spec geometry(modal :: map(), panes :: map()) :: map()

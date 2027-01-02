@@ -7,10 +7,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Style
-    alias ExRatatui.Widgets.{Block, Paragraph, Tabs, Textarea}
+    alias ExRatatui.Widgets.{Paragraph, Textarea}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{QuestionFlow, Responsive, Screen, Takeover}
-    alias Lemieux.TUI.TaskPanel.View, as: Panel
+    alias Lemieux.TUI.{ModelPicker, Responsive, Takeover, Width, Wizard, WizardStyle}
+    alias Lemieux.TUI.Wizard.View, as: Controls
 
     @prompts %{
       goal:
@@ -32,12 +32,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(state, panes) do
       area = area(panes)
       inner = inner(area)
-      flow = state.modal
+      look = WizardStyle.for_state(state)
 
-      Takeover.frame(area, title(flow, inner)) ++
-        for {_action, widget, rect} <- widgets(state, inner),
-            rect.width > 0 and rect.height > 0,
-            do: {widget, rect}
+      flow = Map.put(state.modal, :submit_key, Wizard.Input.submit_label(state))
+      Controls.render(area, title(flow, inner), look, widgets(flow, inner, look))
     end
 
     @doc false
@@ -45,13 +43,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def hit(state, panes, event) do
       inner = panes |> area() |> inner()
 
-      Enum.find_value(widgets(state, inner), fn {action, _, rect} ->
-        if Takeover.inside?(event, rect), do: target(action, rect, event)
-      end)
-    end
+      look = WizardStyle.for_state(state)
 
-    defp target(:editor, rect, event), do: {:editor, rect, event.x - rect.x, event.y - rect.y}
-    defp target(action, _, _), do: action
+      Controls.hit(widgets(state.modal, inner, look), event)
+    end
 
     @doc false
     @spec can_submit?(panes :: map()) :: boolean()
@@ -72,42 +67,50 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp title(flow, _inner) do
       mode = get_in(flow.answers, [:mode, "selected", Access.at(0)]) || flow.defaults.mode
-      step = if flow.review?, do: "Review ↑↓", else: QuestionFlow.current(flow).text
+      step = if flow.review?, do: "Review ↑↓", else: Wizard.current(flow).text
       " #{String.capitalize(mode)} · #{flow.index + 1}/#{length(flow.questions) + 1} #{step} "
     end
 
-    defp widgets(state, inner) do
-      flow = state.modal
-      accent = %Style{fg: Screen.accent(state), modifiers: [:bold]}
+    @doc "Number of selectable rows visible below the prompt and search controls."
+    @spec page_size(flow :: map(), panes :: map()) :: pos_integer()
+    def page_size(flow, panes) do
+      {_, body} = body(flow, inner(area(panes)))
+      controls = if Wizard.current(flow).id == :mode, do: 0, else: 2
+      max(field_space(body).height - controls, 1)
+    end
 
+    defp body(flow, inner) do
+      tabs? = inner.width >= 61 and inner.height >= 10
+      offset = if tabs?, do: min(inner.height - 9, 2), else: 0
+      height = inner.height - offset - if(flow.notice, do: 2, else: 1)
+      {tabs?, Takeover.rows(inner, offset, max(height, 0))}
+    end
+
+    defp field_space(body) do
+      offset = if body.height >= 7 and body.width >= 55, do: 2, else: 1
+      Takeover.rows(body, offset, max(body.height - offset, 0))
+    end
+
+    defp widgets(flow, inner, look) do
       if enough_space?(inner) do
-        tabs? = inner.width >= 61 and inner.height >= 10
-        offset = if tabs?, do: min(inner.height - 9, 2), else: 0
-        height = inner.height - offset - if(flow.notice, do: 2, else: 1)
-        body = Takeover.rows(inner, offset, height)
+        {tabs?, body} = body(flow, inner)
 
-        tabs(flow, inner, tabs?, accent) ++
-          fields(flow, body, accent) ++
-          footer(flow, inner, accent)
+        tabs(flow, inner, tabs?, look) ++
+          fields(flow, body, look) ++
+          footer(flow, inner, look)
       else
-        [row("Enlarge window · Esc cancels", inner, 0)]
+        [row("Enlarge window · Esc cancels", inner, 0, nil, look.warning)]
       end
     end
 
-    defp tabs(_flow, _inner, false, _accent), do: []
+    defp tabs(_flow, _inner, false, _look), do: []
 
-    defp tabs(flow, inner, true, accent) do
-      tabs = %Tabs{
-        titles: Enum.map(flow.questions, & &1.text) ++ ["Review"],
-        selected: flow.index,
-        highlight_style: accent,
-        divider: "│"
-      }
-
+    defp tabs(flow, inner, true, look) do
+      tabs = WizardStyle.tabs(flow, Enum.map(flow.questions, & &1.text), look)
       [{nil, tabs, Takeover.rows(inner, 0, 1)}]
     end
 
-    defp fields(%{review?: true} = flow, body, accent) do
+    defp fields(%{review?: true} = flow, body, look) do
       notice =
         if body.width >= 57 do
           [
@@ -126,17 +129,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Enum.slice(first, count)
         |> Enum.with_index(first)
         |> Enum.map(fn {question, index} ->
-          selected = flow.review_index == index
-          label = "#{question.text} · #{answer(question.id, flow.answers[question.id])}"
-          label = with_effort(label, flow.efforts[question.id], body.width - 2)
-          option(label, selected, body, index - first, {:review, index}, accent)
+          {marker, style} =
+            if flow.review_index == index, do: {"› ", look.focus}, else: {"  ", look.prompt}
+
+          label = "#{marker}#{question.text} · "
+          saved = flow.answers[question.id]
+          value = answer(question.id, saved)
+          room = body.width - Width.of(label)
+          value = with_effort(value, flow.efforts[question.id], room)
+          colour = if saved == %{"text" => ""}, do: look.hint, else: look.answer
+          widget = WizardStyle.field(label, value, body.width, style, colour)
+          {{:review, index}, widget, Takeover.rows(body, index - first, 1)}
         end)
 
-      answers ++ Enum.map(Enum.with_index(notice, count), fn {text, i} -> row(text, body, i) end)
+      answers ++
+        Enum.map(Enum.with_index(notice, count), fn {text, i} ->
+          row(text, body, i, nil, look.hint)
+        end)
     end
 
-    defp fields(flow, body, accent) do
-      id = QuestionFlow.current(flow).id
+    defp fields(flow, body, look) do
+      id = Wizard.current(flow).id
       {prompt, hint} = @prompts[id]
 
       hint =
@@ -144,13 +157,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
           do: "Filled from your plan · Shift+Tab to edit the brief or steps.",
           else: hint
 
-      extra = if body.height >= 7 and body.width >= 55, do: [row(hint, body, 1)], else: []
-      offset = length(extra) + 1
-      space = Takeover.rows(body, offset, body.height - offset)
-      [row(prompt, body, 0, nil, accent)] ++ extra ++ field(flow, id, space, accent)
+      space = field_space(body)
+
+      extra =
+        if space.y == body.y + 2,
+          do: [row(hint, body, 1, nil, look.hint)],
+          else: []
+
+      [row(prompt, body, 0, nil, look.prompt)] ++ extra ++ field(flow, id, space, look)
     end
 
-    defp field(%{other?: true} = flow, id, space, _accent) do
+    defp field(%{other?: true} = flow, id, space, look) do
       editor = %Textarea{
         state: flow.inputs[id],
         wrap_mode: :word_or_glyph,
@@ -158,58 +175,45 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
 
       label = if id == :goal, do: " Goal ", else: " Optional "
-      frame = %Block{title: label, borders: [:all], border_type: :rounded}
+      frame = WizardStyle.block(label, look)
       [{nil, frame, space}, {:editor, editor, Takeover.tray_inner(space)}]
     end
 
-    defp field(flow, id, space, accent) do
-      controls = controls(flow, id, space, accent)
+    defp field(flow, id, space, look) do
+      controls = controls(flow, id, space, look)
       offset = if controls == [], do: 0, else: 2
-      count = space.height - offset
-      first = max(flow.selected - count + 1, 0)
-      options = QuestionFlow.current(flow).options
-
-      rows =
-        options
-        |> Enum.slice(first, count)
-        |> Enum.with_index(first)
-        |> Enum.map(fn {item, index} ->
-          option(
-            label(item, space.width),
-            flow.selected == index,
-            space,
-            offset + index - first,
-            {:option, index},
-            accent
-          )
-        end)
-
-      controls ++ if(rows == [], do: [row("No matching models", space, offset)], else: rows)
+      list = Takeover.rows(space, offset, max(space.height - offset, 0))
+      controls ++ ModelPicker.rows(Wizard.current(flow).options, flow.selected, list, look)
     end
 
-    defp controls(_flow, :mode, _space, _accent), do: []
+    defp controls(_flow, :mode, _space, _look), do: []
 
-    defp controls(flow, id, space, accent) do
-      search = row("Search · #{flow.query}▏", space, 0)
-      [search | effort_row(flow.efforts[id], space, accent)]
+    defp controls(flow, id, space, look) do
+      search =
+        ModelPicker.search(flow.query, space.width, look)
+
+      [{nil, search, Takeover.rows(space, 0, 1)} | effort_row(flow.efforts[id], space, look)]
     end
 
-    defp effort_row(%{levels: [_ | _], value: value}, space, accent) do
+    defp effort_row(%{levels: [_ | _], value: value}, space, look) do
       right = %{space | x: space.x + 4, width: 3}
       label = %{space | x: space.x + 8, width: space.width - 8}
 
+      effort =
+        WizardStyle.field("Effort · ", value || "default", label.width, look.prompt, look.answer)
+
       [
-        row("[←]", %{space | width: 3}, 1, {:effort, -1}, accent),
-        row("[→]", right, 1, {:effort, 1}, accent),
-        row("Effort · #{value || "default"}", label, 1, nil, accent)
+        row("[←]", %{space | width: 3}, 1, {:effort, -1}, look.focus),
+        row("[→]", right, 1, {:effort, 1}, look.focus),
+        {nil, effort, Takeover.rows(label, 1, 1)}
       ]
     end
 
-    defp effort_row(%{choice: "auto"}, space, _accent),
-      do: [row("Effort · role defaults", space, 1)]
+    defp effort_row(%{choice: "auto"}, space, look),
+      do: [row("Effort · role defaults", space, 1, nil, look.hint)]
 
-    defp effort_row(%{levels: []}, space, _accent),
-      do: [row("Effort · no levels offered", space, 1)]
+    defp effort_row(%{levels: []}, space, look),
+      do: [row("Effort · no levels offered", space, 1, nil, look.hint)]
 
     defp effort_row(nil, _, _), do: []
 
@@ -219,10 +223,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp with_effort(label, _, _), do: label
 
-    defp label(%{id: "auto"}, width) when width < 50, do: "auto · role profile or lead"
-    defp label(%{id: "lead"}, width) when width < 50, do: "lead · same model as lead"
-    defp label(item, _width), do: item.label
-
     defp answer(:mode, %{"selected" => [mode]}),
       do: String.capitalize(mode)
 
@@ -231,23 +231,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp answer(_, %{"text" => ""}), do: "None"
     defp answer(_, %{"text" => value}), do: String.replace(value, ~r/\s+/u, " ")
 
-    defp option(label, true, space, i, target, accent),
-      do: row("› " <> label, space, i, target, accent)
+    defp button_style(:next, _, look), do: look.primary
 
-    defp option(label, false, space, i, target, _accent), do: row("  " <> label, space, i, target)
+    defp button_style(:draft, flow, look) do
+      if flow.review_index == length(flow.questions), do: look.focus, else: look.primary
+    end
 
-    defp footer(flow, inner, accent) do
+    defp button_style(:back, _, look), do: look.text
+    defp button_style(:cancel, _, look), do: look.hint
+
+    defp footer(flow, inner, look) do
       bottom = inner.height - 1
-      notice = if flow.notice, do: [row(flow.notice, inner, bottom - 1, nil, accent)], else: []
+      style = if flow[:launching], do: look.activity, else: look.error
+      notice = if flow.notice, do: [row(flow.notice, inner, bottom - 1, nil, style)], else: []
       buttons = buttons(flow)
-      placed = Panel.place_buttons(buttons, inner, bottom)
+      placed = Controls.place_buttons(buttons, inner, bottom)
 
-      labels = for {action, text, rect} <- placed, do: row(text, rect, 0, action, accent)
+      labels =
+        for {action, text, rect} <- placed,
+            do: row(text, rect, 0, action, button_style(action, flow, look))
+
       {_, _, last} = List.last(placed)
       x = last.x + last.width + 2
       hint = %{inner | x: x, width: max(inner.x + inner.width - x, 0)}
 
-      notice ++ labels ++ [row(hint(flow, hint.width), hint, bottom)]
+      key = Map.get(flow, :submit_key, "Enter")
+      notice ++ labels ++ [row(hint(flow, hint.width, key), hint, bottom, nil, look.hint)]
     end
 
     defp buttons(%{review?: true} = flow) do
@@ -268,15 +277,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       [{:next, next}, {:back, "[Back]"}, {:cancel, "[Cancel]"}]
     end
 
-    defp hint(%{other?: true}, width) when width < 10, do: "↵"
-    defp hint(%{other?: true}, width) when width < 45, do: "Enter next"
-    defp hint(%{other?: true}, _), do: "Enter next · Shift+Enter newline · Esc cancel"
-    defp hint(_, width) when width < 12, do: "↑↓"
-    defp hint(_, width) when width < 35, do: "↑↓ · Enter"
-    defp hint(%{review?: true}, _), do: "↑↓ Edit · Enter choose · Esc cancel"
-    defp hint(_, _), do: "↑↓ Choose · Enter next · Esc cancel"
+    defp hint(%{other?: true}, width, key) when width < 10, do: key
+    defp hint(%{other?: true}, width, key) when width < 45, do: "#{key} next"
+    defp hint(%{other?: true}, _, key), do: "#{key} next · Shift+Enter newline · Esc cancel"
+    defp hint(_, width, _) when width < 12, do: "↑↓"
+    defp hint(_, width, key) when width < 35, do: "↑↓ · #{key}"
+    defp hint(%{review?: true}, _, key), do: "↑↓ Edit · #{key} choose · Esc cancel"
+    defp hint(_, _, key), do: "↑↓ Choose · #{key} next · Esc cancel"
 
-    defp row(text, space, i, action \\ nil, style \\ %Style{}) do
+    defp row(text, space, i, action, style) do
       widget = %Paragraph{text: Responsive.fit(text, space.width), style: style}
       {action, widget, Takeover.rows(space, i, 1)}
     end

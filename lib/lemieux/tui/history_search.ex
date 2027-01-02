@@ -28,6 +28,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.Screen
+    alias Lemieux.TUI.Wizard.View
+    alias Lemieux.TUI.WizardStyle
 
     @shown 8
 
@@ -77,21 +79,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       theme = Screen.theme(state)
 
-      offset = max(state.modal.index - @shown + 1, 0)
+      look = WizardStyle.for_state(state)
 
       listed =
         found
-        |> Enum.with_index()
-        |> Enum.slice(offset, @shown)
+        |> View.visible(state.modal.index, min(@shown, max(area.height - 3, 0)))
         |> Enum.map(fn {entry, index} ->
-          selected? = index == state.modal.index
-          marker = if selected?, do: "› ", else: "  "
-
-          style =
-            if selected?,
-              do: %Style{fg: Screen.accent(state), modifiers: [:bold]},
-              else: %Style{fg: theme.text.plain}
-
+          {marker, style} = WizardStyle.selection(index == state.modal.index, look)
           Line.new([Span.new(marker <> one_line(entry, area.width - 6), style: style)])
         end)
 

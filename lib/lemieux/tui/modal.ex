@@ -3,7 +3,7 @@
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.Modal do
     @moduledoc """
-    Routes keys, pastes and drawing to whichever panel holds the keyboard.
+    Routes keys, pastes, mouse input and drawing to whichever panel holds the keyboard.
 
     `Lemieux.TUI`'s `:modal` field names at most one: the pager, reverse
     history search, native task management, the repository-trust question or
@@ -25,6 +25,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.FirstRun
     alias Lemieux.TUI.History
     alias Lemieux.TUI.HistorySearch
+    alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.Pager
     alias Lemieux.TUI.Trust
@@ -33,7 +34,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: reply()
-    def key(event, %TUI{modal: %{kind: kind}} = state), do: module(kind).key(event, state)
+    def key(event, %TUI{modal: %{kind: kind}} = state) do
+      # A held key must not accept a second decision after the panel changes.
+      if event.kind == "repeat" and
+           (event.code == "enter" or Keys.action(state.status.keys, event) == :submit),
+         do: {:noreply, state},
+         else: module(kind).key(event, state)
+    end
+
+    @doc "The visible modal has the same priority for mouse, keyboard and paste."
+    @spec mouse(event :: ExRatatui.Event.Mouse.t(), state :: TUI.t()) :: reply()
+    def mouse(event, %TUI{modal: %{kind: kind}} = state)
+        when kind in [:tasks, :team_setup, :team_review, :tools, :browser, :plan],
+        do: module(kind).mouse(event, state)
+
+    def mouse(_, state), do: {:noreply, state}
 
     @doc false
     @spec paste(ExRatatui.Event.Paste.t(), TUI.t()) :: {:noreply, TUI.t()}

@@ -165,6 +165,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
           is_nil(modal.draft) ->
             state
 
+          not View.usable?(View.geometry(modal, Screen.panes(state))) ->
+            state
+
           modal.edit != nil ->
             edit(state, event, action)
 
@@ -174,6 +177,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       {:noreply, next}
     end
+
+    defp navigate(state, %Key{kind: "repeat", code: code}, _) when code in ["a", "s", " "],
+      do: state
 
     defp navigate(state, _, :previous), do: move(state, -1)
     defp navigate(state, _, :next), do: move(state, 1)
@@ -293,6 +299,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       next =
         cond do
+          not View.usable?(g) ->
+            state
+
           Takeover.inside?(event, g.list) ->
             choose(put_in(state.modal.index, event.y - g.list.y + g.start))
 

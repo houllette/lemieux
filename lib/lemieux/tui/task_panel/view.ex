@@ -21,6 +21,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Width
     alias Lemieux.TUI.Window
+    alias Lemieux.TUI.Wizard.View, as: Controls
 
     @doc "Builds the composer border badge advertising active tasks and the panel shortcut."
     @spec title(state :: TUI.t(), width :: non_neg_integer()) :: [Block.Title.t()]
@@ -67,9 +68,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc "Returns the outer screen area occupied by the tasks panel or its nested form."
     @spec area(state :: TUI.t(), panes :: map()) :: Rect.t()
-    def area(%{modal: %{form: %{kind: :steer}}}, panes), do: Takeover.tray(panes, 8)
+    def area(%{modal: %{form: %{kind: :steer}}}, panes), do: TaskSteer.area(panes)
     def area(%{modal: %{form: %{kind: :team_model}}}, panes), do: TaskModels.area(panes)
-    def area(%{modal: %{form: form}}, panes) when not is_nil(form), do: Takeover.tray(panes, 12)
+    def area(%{modal: %{form: form}}, panes) when not is_nil(form), do: TaskForm.area(panes)
     def area(state, panes), do: geometry(state, panes).area
 
     @doc "Renders the tasks panel or its active nested form."
@@ -155,7 +156,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       log_lines = log_rows(data.detail, width, theme, state.modal.content)
       preview = preview_rows(data.detail, state.modal.content, width, theme)
       buttons = buttons(state)
-      footer = button_height(buttons, width)
+      footer = Controls.button_height(buttons, width)
       empty? = rows == [] and is_nil(data.detail)
       list_height = min(max(length(rows), 1), 6) + if(empty?, do: 0, else: 1)
       detail_height = if empty?, do: 0, else: min(length(details), 6)
@@ -199,7 +200,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       command = Takeover.rows(inner, logs_y, body.command)
       logs = Takeover.rows(inner, logs_y + body.command, max(notice_y - logs_y - body.command, 0))
       notice = Takeover.rows(inner, notice_y, notice_height)
-      buttons = place_buttons(buttons, inner, max(inner.height - footer, 0))
+      buttons = Controls.place_buttons(buttons, inner, max(inner.height - footer, 0))
 
       %{
         area: area,
@@ -260,31 +261,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         after_detail: after_detail,
         command: command
       }
-    end
-
-    @doc "Places footer control buttons into wrapped cell rectangles inside `inner`."
-    @spec place_buttons(
-            buttons :: [{atom(), String.t()}],
-            inner :: Rect.t(),
-            top :: non_neg_integer()
-          ) :: [{atom(), String.t(), Rect.t()}]
-    def place_buttons(buttons, inner, top) do
-      {placed, _x, _y} =
-        Enum.reduce(buttons, {[], 0, top}, fn {action, label}, {placed, x, y} ->
-          width = min(Width.of(label), inner.width)
-          {x, y} = if x + width > inner.width, do: {0, y + 1}, else: {x, y}
-
-          rect = %Rect{
-            x: inner.x + x,
-            y: inner.y + min(y, inner.height),
-            width: width,
-            height: if(y < inner.height, do: 1, else: 0)
-          }
-
-          {[{action, label, rect} | placed], x + width + 1, y}
-        end)
-
-      Enum.reverse(placed)
     end
 
     defp shortcut(_state, width) when width < 40, do: ""
@@ -463,16 +439,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp inspectable?(_row), do: false
     defp inspect_label(%{kind: :agent}), do: "Instructions"
     defp inspect_label(_row), do: "Command"
-
-    defp button_height(buttons, width) do
-      {_x, rows} =
-        Enum.reduce(buttons, {0, 1}, fn {_action, label}, {x, rows} ->
-          length = min(Width.of(label), width)
-          if x + length > width, do: {length + 1, rows + 1}, else: {x + length + 1, rows}
-        end)
-
-      rows
-    end
 
     defp draw(_widget, %{width: width, height: height}) when width <= 0 or height <= 0, do: []
     defp draw(widget, rect), do: [{widget, rect}]

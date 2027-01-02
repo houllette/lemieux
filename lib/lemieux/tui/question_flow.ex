@@ -9,6 +9,7 @@ defmodule Lemieux.TUI.QuestionFlow do
   """
 
   alias Lemieux.Tools.AskUser.Questionnaire
+  alias Lemieux.TUI.Wizard
 
   @type t :: map()
 
@@ -21,104 +22,26 @@ defmodule Lemieux.TUI.QuestionFlow do
         _single -> [question(payload)]
       end
 
-    %{
+    Map.merge(Wizard.new(questions), %{
       call_id: field(payload, :call_id),
       deferred?: field(payload, :deferred) == true,
       batch?: field(payload, :questionnaire) == true,
-      questions: questions,
-      index: 0,
-      selected: 0,
-      body_scroll: 0,
-      selections: %{},
-      answers: %{},
       rankings: %{},
-      other_drafts: %{},
       note_drafts: %{},
       option_notes: %{},
       question_notes: %{},
-      other?: hd(questions).type in ~w(text number),
-      note_option: nil,
-      review?: false,
-      review_index: length(questions),
       draft: draft
-    }
+    })
   end
 
   @doc "Current question, or nil on the review tab."
   @spec current(flow :: t()) :: map() | nil
-  def current(%{review?: true}), do: nil
-  def current(flow), do: Enum.at(flow.questions, flow.index)
-
-  @doc "Moves the highlighted choice or review action."
-  @spec move(flow :: t(), by :: integer()) :: t()
-  def move(%{review?: true} = flow, by),
-    do: %{flow | review_index: Integer.mod(flow.review_index + by, length(flow.questions) + 1)}
-
-  def move(flow, by) do
-    question = current(flow)
-    count = max(length(question.options) + if(question.allow_other?, do: 1, else: 0), 1)
-    %{flow | selected: Integer.mod(flow.selected + by, count)} |> Map.put(:body_scroll, 0)
-  end
-
-  @doc "Moves to a question tab or the review tab."
-  @spec tab(flow :: t(), by :: integer()) :: t()
-  def tab(flow, by) do
-    flow = flow |> remember_selection() |> Map.put(:body_scroll, 0)
-    index = Integer.mod(flow.index + by, length(flow.questions) + 1)
-
-    case Enum.at(flow.questions, index) do
-      nil -> %{flow | index: index, review?: true, other?: false, note_option: nil}
-      question -> question_tab(flow, question, index)
-    end
-  end
-
-  defp question_tab(flow, question, index) do
-    selected = Map.get_lazy(flow.selections, question.id, fn -> answer_index(flow, question) end)
-
-    %{
-      flow
-      | index: index,
-        review?: false,
-        selected: selected,
-        body_scroll: 0,
-        other?:
-          question.type in ~w(text number) or
-            (question.allow_other? and selected == length(question.options)),
-        note_option: nil
-    }
-  end
-
-  defp answer_index(flow, question) do
-    case Map.get(flow.answers, question.id) do
-      %{"text" => _} -> length(question.options)
-      %{"selected" => [id | _]} -> Enum.find_index(question.options, &(&1.id == id)) || 0
-      _missing -> 0
-    end
-  end
-
-  defp remember_selection(%{review?: true} = flow), do: flow
-
-  defp remember_selection(flow) do
-    %{flow | selections: Map.put(flow.selections, current(flow).id, flow.selected)}
-  end
+  defdelegate current(flow), to: Wizard
 
   @doc "Selects a suggestion; Other is handled by the editor."
   @spec choose(flow :: t()) ::
           {:other, t()} | {:staged, t()} | {:incomplete, t()} | {:submit, t()}
-  def choose(%{review?: true} = flow) do
-    cond do
-      flow.review_index < length(flow.questions) ->
-        index = flow.review_index
-        {:staged, question_tab(flow, Enum.at(flow.questions, index), index)}
-
-      map_size(flow.answers) == length(flow.questions) ->
-        {:submit, flow}
-
-      true ->
-        first_missing = Enum.find_index(flow.questions, &(!Map.has_key?(flow.answers, &1.id)))
-        {:incomplete, question_tab(flow, Enum.at(flow.questions, first_missing), first_missing)}
-    end
-  end
+  def choose(%{review?: true} = flow), do: Wizard.review(flow)
 
   def choose(flow) do
     question = current(flow)
@@ -134,7 +57,7 @@ defmodule Lemieux.TUI.QuestionFlow do
     ranks = Map.get(flow.rankings, question.id, %{})
 
     if map_size(ranks) == length(question.options),
-      do: {:staged, stage(flow, ranking_answer(flow, question, ranks))},
+      do: {:staged, Wizard.stage(flow, ranking_answer(flow, question, ranks))},
       else: {:incomplete, flow}
   end
 
@@ -153,7 +76,7 @@ defmodule Lemieux.TUI.QuestionFlow do
             _missing -> []
           end
 
-        {:staged, stage(flow, selection_answer(flow, question, ids))}
+        {:staged, Wizard.stage(flow, selection_answer(flow, question, ids))}
     end
   end
 
@@ -177,7 +100,12 @@ defmodule Lemieux.TUI.QuestionFlow do
           do: Map.put(flow.answers, question.id, ranking_answer(flow, question, ranks)),
           else: Map.delete(flow.answers, question.id)
 
-      %{flow | rankings: Map.put(flow.rankings, question.id, ranks), answers: answers}
+      %{
+        flow
+        | rankings: Map.put(flow.rankings, question.id, ranks),
+          answers: answers,
+          notice: nil
+      }
     else
       flow
     end
@@ -203,37 +131,33 @@ defmodule Lemieux.TUI.QuestionFlow do
           do: List.delete(existing, option.id),
           else: existing ++ [option.id]
 
-      answers =
-        if ids == [],
-          do: Map.delete(flow.answers, question.id),
-          else: Map.put(flow.answers, question.id, selection_answer(flow, question, ids))
-
-      %{flow | answers: answers}
+      if ids == [],
+        do: %{flow | answers: Map.delete(flow.answers, question.id)},
+        else: Wizard.store(flow, selection_answer(flow, question, ids))
     else
       flow
     end
   end
 
-  @doc "Stages a custom answer when it contains text."
-  @spec custom(flow :: t(), text :: String.t()) :: {:staged, t()} | {:empty, t()}
-  def custom(flow, text) do
-    type = current(flow).type
-    note = Map.get(flow.question_notes, current(flow).id)
+  @doc "Validate an answer without advancing so Tab and Enter share the same draft."
+  @spec text_answer(flow :: t(), text :: String.t()) :: Wizard.validation()
+  def text_answer(flow, text) do
+    question = current(flow)
+    note = Map.get(flow.question_notes, question.id)
 
-    if String.trim(text) == "" or (type == "number" and not Questionnaire.valid_number?(text)),
-      do: {:empty, flow},
-      else:
-        {:staged,
-         stage(
-           %{flow | other_drafts: Map.delete(flow.other_drafts, current(flow).id)},
-           maybe_note(
-             %{
-               if(type == "number", do: "number", else: "text") =>
-                 if(type == "number", do: String.trim(text), else: text)
-             },
-             note
-           )
-         )}
+    cond do
+      question.type == "number" and not Questionnaire.valid_number?(text) ->
+        {:error, "Enter a number."}
+
+      String.trim(text) == "" ->
+        {:error, "Enter an answer."}
+
+      question.type == "number" ->
+        {:ok, maybe_note(%{"number" => String.trim(text)}, note)}
+
+      true ->
+        {:ok, maybe_note(%{"text" => text}, note)}
+    end
   end
 
   @doc "Begins a note for the highlighted suggestion."
@@ -265,7 +189,7 @@ defmodule Lemieux.TUI.QuestionFlow do
     }
   end
 
-  @doc "Saves a note with its suggested answer."
+  @doc "Save a note in place. A staged option is ready to advance on Enter."
   @spec save_note(flow :: t(), text :: String.t()) :: {:staged | :saved | :empty, t()}
   def save_note(%{note_option: :question} = flow, text) do
     if String.trim(text) == "" do
@@ -314,12 +238,10 @@ defmodule Lemieux.TUI.QuestionFlow do
 
   defp save_note_answer(flow, question, id) do
     ids = get_in(flow.answers, [question.id, "selected"]) || []
-    ids = if id in ids, do: ids, else: ids ++ [id]
+    ids = if question.multiple?, do: Enum.uniq(ids ++ [id]), else: [id]
     answer = selection_answer(flow, question, ids)
 
-    if question.multiple?,
-      do: {:saved, %{flow | answers: Map.put(flow.answers, question.id, answer)}},
-      else: {:staged, stage(flow, answer)}
+    {if(question.multiple?, do: :saved, else: :staged), Wizard.store(flow, answer)}
   end
 
   @doc "Retains editor text while moving to another question tab."
@@ -438,25 +360,6 @@ defmodule Lemieux.TUI.QuestionFlow do
     question.options
     |> Enum.filter(&Map.has_key?(notes, &1.id))
     |> Enum.map_join("; ", fn option -> "#{option.label}: #{notes[option.id]}" end)
-  end
-
-  defp stage(flow, answer) do
-    question_id = current(flow).id
-    answers = Map.put(flow.answers, question_id, answer)
-    next = flow.index + 1
-    next_question = Enum.at(flow.questions, next)
-
-    %{
-      flow
-      | answers: answers,
-        selections: Map.put(flow.selections, question_id, flow.selected),
-        index: next,
-        review?: next == length(flow.questions),
-        review_index: length(flow.questions),
-        selected: 0,
-        other?: next_question != nil and next_question.type in ~w(text number),
-        note_option: nil
-    }
   end
 
   defp selection_answer(flow, question, ids) do

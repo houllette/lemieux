@@ -6,16 +6,17 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Style
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
-    alias ExRatatui.Widgets.Block
     alias ExRatatui.Widgets.Paragraph
-    alias ExRatatui.Widgets.Tabs
     alias ExRatatui.Widgets.Textarea
+    alias Lemieux.TUI.MCPForm
     alias Lemieux.TUI.QuestionFlow
     alias Lemieux.TUI.QuestionSelection
+    alias Lemieux.TUI.Responsive
+    alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.Width
-    alias Lemieux.TUI.Window
+    alias Lemieux.TUI.WizardStyle
 
     @doc """
     Widgets for the question panel over the transcript and input.
@@ -42,31 +43,71 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
           theme \\ Theme.default(),
           cursor_style \\ %Style{modifiers: [:reversed]}
         ) do
+      look = WizardStyle.new(theme, accent)
+      area = area(flow, panes)
+
+      if enough_space?(area) do
+        render_panel(flow, panes, editor, cursor_style, look)
+      else
+        Takeover.frame(area, WizardStyle.block(title(flow), look)) ++
+          [
+            {%Paragraph{text: "Enlarge window · Esc back", style: look.warning},
+             Takeover.tray_inner(area)}
+          ]
+      end
+    end
+
+    @doc "Only activate a review action that is actually visible after scrolling or resizing."
+    @spec usable?(flow :: map(), panes :: map()) :: boolean()
+    def usable?(flow, panes) do
+      enough_space?(area(flow, panes)) and (not flow.review? or visible_review?(flow, panes))
+    end
+
+    defp visible_review?(flow, panes) do
+      body = selection_views(flow, panes).body
+
+      index =
+        if flow.review_index == length(flow.questions),
+          do: length(body.rows) - 1,
+          else: 2 + 2 * flow.review_index
+
+      index >= body.scroll and index < body.scroll + body.area.height
+    end
+
+    defp enough_space?(area), do: area.height >= 11 and area.width >= 24
+
+    @doc "The editable interior of the footer. A clipped or read-only footer has no target."
+    @spec editor_area(flow :: map(), panes :: map()) :: Rect.t() | nil
+    def editor_area(flow, panes) do
+      area = area(flow, panes)
+
+      if enough_space?(area) and (flow.other? or not is_nil(flow.note_option)),
+        do: Takeover.tray_inner(input_area(area))
+    end
+
+    defp input_area(area),
+      do: %Rect{x: area.x + 2, y: area.y + area.height - 4, width: area.width - 4, height: 3}
+
+    defp render_panel(flow, panes, editor, cursor_style, look) do
       bottom = panes.input.y + panes.input.height
       inner_width = max(panes.input.width - 4, 1)
-      look = %{accent: accent, answer: answer_style(theme, accent)}
       views = selection_views(flow, panes, look)
       lines = QuestionSelection.highlight(flow, views.body)
       area = views.body.panel
       body = views.body.area
       tab_area = %Rect{x: area.x + 2, y: area.y + 1, width: inner_width, height: 1}
 
-      input_area = %Rect{x: area.x + 2, y: bottom - 4, width: inner_width, height: 3}
+      input_area = input_area(area)
 
-      tabs = %Tabs{
-        titles: tab_labels(flow),
-        selected: if(flow.review?, do: length(flow.questions), else: flow.index),
-        highlight_style: %Style{fg: accent, modifiers: [:bold]},
-        divider: "│"
-      }
+      tabs = WizardStyle.tabs(flow, tab_labels(flow), look)
 
       base =
-        Takeover.frame(area, title(flow)) ++
+        Takeover.frame(area, WizardStyle.block(title(flow), look)) ++
           [
             {tabs, tab_area},
             {%Paragraph{text: lines, scroll: {views.body.scroll, 0}}, body},
-            {footer(flow, editor, cursor_style), input_area}
-          ]
+            {footer(flow, editor, cursor_style, look), input_area}
+          ] ++ status(flow, %{input_area | y: bottom - 5, height: 1}, look)
 
       if views.visual do
         side = %Rect{
@@ -81,7 +122,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             {%Paragraph{
                text: QuestionSelection.highlight(flow, views.visual),
                scroll: {views.visual.scroll, 0},
-               block: %Block{title: views.visual.title, borders: [:all], border_type: :rounded}
+               block: WizardStyle.block(views.visual.title, look)
              }, side}
           ]
       else
@@ -91,7 +132,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
     @doc false
     @spec selection_views(flow :: map(), panes :: map(), look :: map()) :: map()
-    def selection_views(flow, panes, look \\ %{accent: :white, answer: %Style{}}) do
+    def selection_views(flow, panes, look \\ WizardStyle.new(Theme.default(), nil)) do
       {inner_width, width, side?} = columns(flow, panes)
       area = area(flow, panes, width, side?)
 
@@ -241,7 +282,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     @spec scroll(flow :: map(), panes :: map(), by :: integer()) :: map()
     def scroll(flow, panes, by) do
       {_inner_width, width, side?} = columns(flow, panes)
-      look = %{accent: :white, answer: %Style{}}
+      look = WizardStyle.new(Theme.default(), nil)
       sections = body_sections(flow, look, width, if(side?, do: nil, else: visual(flow)))
       lines = Enum.flat_map(sections, &elem(&1, 0))
       height = max(area(flow, panes, width, side?).height - 8, 1)
@@ -289,38 +330,42 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       |> Enum.max(fn -> length(diagram_lines(question.diagram)) end)
     end
 
-    defp footer(%{note_option: :question}, editor, cursor),
-      do: editor_footer(editor, " Note for this question · Enter saves · Esc returns ", cursor)
+    defp footer(flow, editor, cursor, look) when flow.other? or not is_nil(flow.note_option) do
+      label = editor_label(flow)
+      back = if flow.note_option, do: "Esc returns", else: "Tab questions"
+      title = " #{label} · #{submit_key(flow)} saves · #{back} "
 
-    defp footer(%{note_option: id} = flow, editor, cursor) when is_binary(id) do
-      option = Enum.find(QuestionFlow.current(flow).options, &(&1.id == id))
-      editor_footer(editor, " Note for #{option.label} · Enter saves · Esc returns ", cursor)
-    end
-
-    defp footer(%{other?: true} = flow, editor, cursor) do
-      title =
-        case QuestionFlow.current(flow).type do
-          "number" -> " Number · Enter saves "
-          "text" -> " Your answer · Enter saves "
-          _choice -> " Other answer · Enter saves "
-        end
-
-      editor_footer(editor, title, cursor)
-    end
-
-    defp footer(flow, _editor, _cursor),
-      do: %Paragraph{
-        text: footer_text(flow),
-        block: %Block{title: " Answer ", borders: [:all], border_type: :rounded}
-      }
-
-    defp editor_footer(editor, title, cursor),
-      do: %Textarea{
+      %Textarea{
         state: editor,
         wrap_mode: :word_or_glyph,
         cursor_style: cursor,
-        block: %Block{title: title <> "· Tab questions ", borders: [:all], border_type: :rounded}
+        block: WizardStyle.block(title, look)
       }
+    end
+
+    defp footer(flow, _editor, _cursor, look),
+      do: %Paragraph{
+        text: footer_text(flow),
+        style: look.hint,
+        block: WizardStyle.block(" Answer ", look)
+      }
+
+    defp editor_label(%{note_option: :question}), do: "Note for this question"
+
+    defp editor_label(%{note_option: id} = flow) when is_binary(id) do
+      option = Enum.find(QuestionFlow.current(flow).options, &(&1.id == id))
+      "Note for #{option.label}"
+    end
+
+    defp editor_label(flow) do
+      case QuestionFlow.current(flow).type do
+        "number" -> "Number"
+        "text" -> "Your answer"
+        _ -> "Other answer"
+      end
+    end
+
+    defp submit_key(flow), do: Map.get(flow, :submit_key, "Enter")
 
     defp tab_labels(flow) do
       flow.questions
@@ -329,11 +374,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         marker = if Map.has_key?(flow.answers, question.id), do: "✓", else: "·"
         "#{index} #{marker}"
       end)
-      |> Kernel.++(["Review"])
     end
 
     defp body_sections(%{review?: true} = flow, look, width, _visual) do
-      heading = [line(review_heading(flow), bold()), line("")]
+      heading = [line(review_heading(flow), look.prompt), line("")]
 
       answers =
         flow.questions
@@ -341,14 +385,17 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         |> Enum.flat_map(fn {question, index} ->
           selected? = flow.review_index == index
           question_text = trim("#{index + 1}. #{question.text}", width - 2)
-          answer = trim(QuestionFlow.summary(flow, question), width - 5)
+          answer = trim(review_answer(flow, question), width - 5)
 
           [
             line(
               "#{if(selected?, do: "›", else: " ")} #{question_text}",
               selected_style(selected?, look)
             ),
-            line("    #{answer}", look.answer)
+            line(
+              "    #{answer}",
+              if(Map.has_key?(flow.answers, question.id), do: look.answer, else: look.hint)
+            )
           ]
         end)
 
@@ -358,7 +405,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
           selected_style(flow.review_index == length(flow.questions), look)
         )
 
-      [{heading ++ answers ++ [line(""), submit] ++ notice_lines(flow), :plain}]
+      [{heading ++ answers ++ [line(""), submit], :plain}]
     end
 
     defp body_sections(flow, look, width, visual) do
@@ -370,7 +417,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
       answers =
         if question.type in ~w(text number) do
-          [{[line("Type your answer below.")], :plain}]
+          [{[line("Type your answer below.", look.hint)], :plain}]
         else
           notes =
             other_lines(flow, question, look, width) ++
@@ -380,10 +427,10 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         end
 
       [
-        {Enum.map(prompt, &line(&1.text, bold())), prompt},
+        {Enum.map(prompt, &line(&1.text, look.prompt)), prompt},
         {Enum.map(inline, &line(&1.text)), inline},
         {[line("")], :plain}
-      ] ++ answers ++ [{notice_lines(flow), :plain}]
+      ] ++ answers
     end
 
     defp visual(%{review?: true}), do: nil
@@ -460,27 +507,37 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       marker = if selected?, do: "›", else: " "
 
       checked = option_marker(flow, question, option)
-
-      option
-      |> wrapped_option(width, "#{marker} #{checked} ")
-      |> Enum.map(&line(&1, selected_style(selected?, look)))
+      style = selected_style(selected?, look)
+      marker_style = if selected? or checked in [" ", "[ ]"], do: style, else: look.answer
+      wrapped_option(option, width, "#{marker} #{checked} ", {style, look.hint, marker_style})
     end
 
-    # Render and measure the same rows. Keep every continuation under the
-    # label, including when a preview halves the available column width.
-    defp wrapped_option(option, width, prefix) do
+    # Measure and paint the same wrapped spans. The gutter stays outside
+    # the wrap so a copied continuation never picks up the choice marker.
+    defp wrapped_option(
+           option,
+           width,
+           prefix,
+           {style, hint, marker} \\ {%Style{}, %Style{}, %Style{}}
+         ) do
       detail = if option.description, do: " — #{option.description}", else: ""
       prefix = if Width.of(prefix) < width, do: prefix, else: ""
       indent = Width.of(prefix)
       padding = String.duplicate(" ", indent)
-      [first | rest] = Window.wrap(option.label <> detail, max(width - indent, 1))
-      [prefix <> first | Enum.map(rest, &(padding <> &1))]
+
+      [{option.label, style}, {detail, hint}]
+      |> Wrap.wrap(max(width - indent, 1))
+      |> Enum.with_index()
+      |> Enum.map(fn {row, i} ->
+        gutter = if i == 0, do: prefix, else: padding
+        %{row | spans: [Span.new(gutter, style: marker) | row.spans]}
+      end)
     end
 
     defp body_scroll(flow, lines, height) do
       selected =
         Enum.find_index(lines, fn row ->
-          Enum.any?(row.spans, &String.starts_with?(&1.content, "›"))
+          String.starts_with?(hd(row.spans).content, "›")
         end) || 0
 
       max_scroll = max(length(lines) - height, 0)
@@ -524,32 +581,29 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         else: [row, line(trim("      ↳ #{answer}", width), look.answer)]
     end
 
-    defp footer_text(%{kind: :mcp, review?: true}),
-      do: "↑↓ edit or Save server · ←→ tabs · Esc returns to servers"
-
-    defp footer_text(%{review?: true}),
-      do: "↑↓ edit or Submit · ←→ questions · Esc/Ctrl-C cancels"
-
-    defp footer_text(%{kind: :mcp} = flow) do
-      action =
-        if QuestionFlow.current(flow).type == "single_choice",
-          do: "Enter selects",
-          else: "Type below · Enter continues"
-
-      "↑↓ choose · #{action} · ←→ tabs · Esc returns to servers"
+    defp footer_text(%{review?: true} = flow) do
+      action = if flow.review_index == length(flow.questions), do: "confirm", else: "edit answer"
+      "↑↓ choose · #{submit_key(flow)} #{action} · Tab questions · Esc #{back_label(flow)}"
     end
 
-    defp footer_text(%{questions: questions} = flow) do
+    defp footer_text(%{kind: :mcp} = flow),
+      do: "↑↓ choose · #{submit_key(flow)} selects · Tab questions · Esc returns to servers"
+
+    defp footer_text(flow) do
+      key = submit_key(flow)
+
       action =
         case QuestionFlow.current(flow).type do
-          "multi_select" -> "Space checks boxes · Enter continues"
-          "ranking" -> "Press 1–6 to rank each item · Enter continues"
-          type when type in ~w(text number) -> "Type below · Enter continues"
-          _choice -> "Enter selects"
+          "multi_select" -> "Space checks boxes · #{key} continues"
+          "ranking" -> "Press 1–6 to rank each item · #{key} continues"
+          _choice -> "#{key} selects"
         end
 
-      "Ctrl+Shift+C copy · ↑↓ choose · #{action} · PgUp/PgDn scroll · n adds note · ←→ questions · #{length(questions)} total · Esc cancels"
+      "↑↓ choose · #{action} · n adds note · Tab questions · Ctrl+Shift+C copy · PgUp/PgDn scroll · Esc cancels"
     end
+
+    defp back_label(%{kind: :mcp}), do: "returns to servers"
+    defp back_label(_), do: "cancels"
 
     # A compact summary occupies one span. Keep line breaks in the editor
     # and the submitted answer, where Shift+Enter put them.
@@ -563,26 +617,24 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     defp review_heading(_flow), do: "Review your answers"
     defp submit_label(%{kind: :mcp}), do: "Save server"
     defp submit_label(_flow), do: "Submit answers"
-    defp notice_lines(%{notice: text}) when is_binary(text), do: [line(""), line(text)]
-    defp notice_lines(_flow), do: []
-    defp line(content, style \\ %Style{}), do: Line.new([Span.new(content, style: style)])
-    defp bold, do: %Style{modifiers: [:bold]}
-    defp selected_style(true, look), do: %Style{fg: look.accent, modifiers: [:bold]}
-    defp selected_style(false, _look), do: %Style{}
 
-    # What a person has answered, and the notes they added, set apart from
-    # the accent on the row being chosen: in the colour of a child that
-    # finished well — something given, done — or in the question's own voice
-    # where `/color` made that colour the accent. These were the named
-    # `:green` and `:yellow`, which no theme could re-pick, and on a white
-    # page they measured 2.2:1 and 1.7:1. The slot is borrowed rather than
-    # new because a new slot is one every theme map already written lacks,
-    # and `Lemieux.TUI.Theme.from_map/1` refuses a theme with a slot missing —
-    # the example in the docs among them.
-    defp answer_style(theme, accent) do
-      %Style{
-        fg: if(theme.children.ok == accent, do: theme.voices.question, else: theme.children.ok)
-      }
+    defp review_answer(flow, question) do
+      cond do
+        flow.errors[question.id] -> "Needs attention · " <> flow.errors[question.id]
+        flow[:kind] == :mcp -> MCPForm.summary(flow, question)
+        true -> QuestionFlow.summary(flow, question)
+      end
     end
+
+    defp status(%{notice: text} = flow, rect, look) when is_binary(text) do
+      style = if flow[:busy?], do: look.activity, else: look.error
+      [{%Paragraph{text: Responsive.fit(text, rect.width), style: style}, rect}]
+    end
+
+    defp status(_, _, _), do: []
+
+    defp line(content, style \\ %Style{}), do: Line.new([Span.new(content, style: style)])
+    defp selected_style(true, look), do: look.focus
+    defp selected_style(false, look), do: look.text
   end
 end

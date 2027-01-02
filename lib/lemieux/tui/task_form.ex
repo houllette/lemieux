@@ -5,7 +5,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.{Paragraph, Textarea}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Editor, Screen, Takeover, TaskPanel}
+    alias Lemieux.TUI.{Editor, Screen, TaskPanel, WizardStyle}
+    alias Lemieux.TUI.Wizard.View
 
     @doc false
     @spec open(state :: TUI.t()) :: TUI.t()
@@ -115,6 +116,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit(state) do
+      if usable?(area(Screen.panes(state))), do: create(state), else: state
+    end
+
+    defp create(state) do
       state = store(state)
       form = state.modal.form
       values = Map.take(form.values, Enum.map(fields(form), &elem(&1, 0)))
@@ -151,20 +156,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
-    def mouse(%Mouse{kind: "down", button: "left", x: x, y: y}, state) do
-      area = Takeover.tray(Screen.panes(state), 12)
-      index = y - area.y - 2 + visible_start(state.modal.form, area)
-      form = state.modal.form
-      count = length(fields(form))
+    def mouse(%Mouse{kind: "down", button: "left"} = event, state) do
+      area = area(Screen.panes(state))
+      items = widgets(state, area, WizardStyle.for_state(state))
 
-      if x > area.x and x < area.x + area.width - 1 and index in 0..(count + 2) do
-        state = focus(state, index - form.index)
+      case View.hit(items, event) do
+        {:field, index} ->
+          form = state.modal.form
+          count = length(fields(form))
+          state = focus(state, index - form.index)
 
-        if index in [0, count + 1, count + 2],
-          do: key(%Key{code: "enter", modifiers: []}, state),
-          else: {:noreply, state}
-      else
-        {:noreply, state}
+          if index in [0, count + 1, count + 2],
+            do: key(%Key{code: "enter", modifiers: []}, state),
+            else: {:noreply, state}
+
+        _ ->
+          {:noreply, state}
       end
     end
 
@@ -173,19 +180,37 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
-      area = Takeover.tray(panes, 12)
+      area = area(panes)
+      look = WizardStyle.for_state(state)
+      View.render(area, " Add external watch ", look, widgets(state, area, look))
+    end
+
+    @doc false
+    @spec area(panes :: map()) :: Rect.t()
+    def area(panes), do: View.tray(panes, 12, 7)
+    defp usable?(area), do: area.height >= 7 and area.width >= 24
+
+    defp widgets(state, area, look) do
+      if usable?(area) do
+        controls(state, area, look)
+      else
+        [
+          {nil, %Paragraph{text: "Enlarge window · Esc back", style: look.warning},
+           row_rect(area, 1)}
+        ]
+      end
+    end
+
+    defp controls(state, area, look) do
       form = state.modal.form
-      fields = fields(form)
 
       labels =
-        [{nil, "Source: ‹ #{source(form)} ›"}] ++
-          Enum.map(fields, fn {key, label} ->
-            {key, "#{label}: #{form.values[key] || ""}"}
-          end) ++
+        [{:source, "Source: ‹ #{source(form)} ›"}] ++
+          fields(form) ++
           [
-            {nil,
+            {:toggle,
              "[#{if(form.follow_up?, do: "x", else: " ")}] Continue automatically when complete"},
-            {nil, "[ Create watch ]"}
+            {:create, "[ Create watch ]"}
           ]
 
       room = max(area.height - 5, 1)
@@ -195,47 +220,63 @@ if Code.ensure_loaded?(ExRatatui.App) do
         labels
         |> Enum.with_index()
         |> Enum.slice(start, room)
-        |> Enum.flat_map(fn {{key, label}, index} ->
+        |> Enum.flat_map(fn {field, index} ->
           rect = row_rect(area, index - start + 2)
 
-          field_widgets(form, fields, key, label, index, rect)
+          field_widgets(form, field, index, rect, look)
+          |> Enum.map(fn {widget, rect} -> {{:field, index}, widget, rect} end)
         end)
 
-      widgets =
-        [
-          {%Paragraph{
-             text: "Observe an existing run. This does not start or cancel external work."
-           }, row_rect(area, 1)}
-        ] ++
-          rows ++
-          [
-            {%Paragraph{
-               text:
-                 state.modal.notice || "Tab next · ←/→ source · Space toggle · Ctrl-Enter create"
-             }, row_rect(area, max(area.height - 3, 0))},
-            {%Paragraph{text: "Esc back"}, row_rect(area, max(area.height - 2, 0))}
-          ]
+      {hint, style} =
+        cond do
+          state.modal.operation -> {"Creating watch…", look.activity}
+          state.modal.notice -> {state.modal.notice, look.error}
+          area.width < 58 -> {"Ctrl-Enter create · Tab next", look.hint}
+          true -> {"Tab next · ←/→ source · Space toggle · Ctrl-Enter create", look.hint}
+        end
 
-      Takeover.frame(area, " Add external watch ") ++
-        Enum.filter(widgets, fn {_widget, rect} -> rect.width > 0 and rect.height > 0 end)
+      [
+        {nil,
+         %Paragraph{
+           style: look.hint,
+           text: "Observe an existing run. This does not start or cancel external work."
+         }, row_rect(area, 1)},
+        {nil, %Paragraph{style: style, text: hint}, row_rect(area, area.height - 3)},
+        {nil, %Paragraph{text: "Esc back", style: look.hint}, row_rect(area, area.height - 2)}
+      ] ++ rows
     end
 
-    defp field_widgets(%{index: index} = form, fields, key, _label, index, rect)
-         when not is_nil(key) do
-      {_key, prompt} = Enum.find(fields, &(elem(&1, 0) == key))
+    defp field_widgets(%{index: index} = form, {key, prompt}, index, rect, look)
+         when is_binary(key) do
       label_width = min(String.length(prompt) + 2, rect.width)
 
       [
         {%Textarea{state: form.input, block: nil},
          %{rect | x: rect.x + label_width, width: rect.width - label_width}},
-        {%Paragraph{text: "#{prompt}: "}, %{rect | width: label_width}}
+        {%Paragraph{text: "#{prompt}: ", style: look.focus}, %{rect | width: label_width}}
       ]
     end
 
-    defp field_widgets(form, _fields, _key, label, index, rect),
-      do: [
-        {%Paragraph{text: if(index == form.index, do: "› " <> label, else: "  " <> label)}, rect}
-      ]
+    defp field_widgets(form, {key, prompt}, _, rect, look) when is_binary(key) do
+      widget =
+        WizardStyle.field(
+          "  #{prompt}: ",
+          form.values[key] || "",
+          rect.width,
+          look.prompt,
+          look.answer
+        )
+
+      [{widget, rect}]
+    end
+
+    defp field_widgets(%{index: index}, {_, label}, index, rect, look),
+      do: [{%Paragraph{text: "› " <> label, style: look.focus}, rect}]
+
+    defp field_widgets(_, {key, label}, _, rect, look) do
+      style = if key == :create, do: look.primary, else: look.text
+      [{%Paragraph{text: "  " <> label, style: style}, rect}]
+    end
 
     defp visible_start(form, area) do
       room = max(area.height - 5, 1)

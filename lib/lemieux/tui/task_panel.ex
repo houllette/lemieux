@@ -348,6 +348,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp panel_key(%Key{code: "c", modifiers: ["ctrl"]}, state),
       do: {:noreply, Modal.close(state)}
 
+    defp panel_key(_event, %{modal: %{operation: token, form: form}} = state)
+         when not is_nil(token) and not is_nil(form), do: {:noreply, state}
+
+    defp panel_key(%Key{kind: "repeat", code: code}, %{modal: %{confirm: confirm}} = state)
+         when not is_nil(confirm) or code == " ", do: {:noreply, state}
+
     defp panel_key(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.key(event, state)
 
@@ -671,6 +677,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec paste(event :: term(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def paste(_, %{modal: %{operation: token, form: form}} = state)
+        when not is_nil(token) and not is_nil(form), do: {:noreply, state}
+
     def paste(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.paste(event, state)
 
@@ -684,6 +693,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def mouse(_, %{modal: %{operation: token, form: form}} = state)
+        when not is_nil(token) and not is_nil(form), do: {:noreply, state}
+
     def mouse(event, %{modal: %{form: %{kind: :steer}}} = state),
       do: TaskSteer.mouse(event, state)
 
