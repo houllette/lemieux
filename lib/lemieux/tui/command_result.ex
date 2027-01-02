@@ -52,7 +52,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       muted = %Style{fg: theme.text.muted}
       fields = [{label, result.value} | result.fields]
       column = fields |> Enum.map(fn {key, _} -> Width.of(key) end) |> Enum.max()
-      stacked? = width - column < 16
+      # A hanging label should not consume most of a small screen on
+      # multi-line results such as /agent-memory status.
+      stacked? = width - column < 18 or (column + 2) * 3 > width
 
       body =
         fields

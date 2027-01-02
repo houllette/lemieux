@@ -59,7 +59,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         |> segments()
         |> Enum.flat_map(fn
           [] -> [line([], style)]
-          chars -> Enum.map(wrapped(chars, inner, []), &line(&1, style))
+          chars -> Enum.map(wrapped(chars, inner, [], :field), &line(&1, style))
         end)
         |> Enum.with_index()
         |> Enum.map(&guttered(&1, heading, {String.duplicate(" ", gutter), style}))
@@ -167,17 +167,18 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     defp drop_trailing_space([{" ", _style} | rest]), do: rest
     defp drop_trailing_space(chars), do: chars
 
-    defp wrapped([], _width, rows), do: Enum.reverse(rows)
+    defp wrapped(chars, width, rows, mode \\ :paragraph)
+    defp wrapped([], _width, rows, _mode), do: Enum.reverse(rows)
 
-    defp wrapped(chars, width, rows) do
-      {row, rest} = take_row(chars, width)
-      wrapped(rest, width, [row | rows])
+    defp wrapped(chars, width, rows, mode) do
+      {row, rest} = take_row(chars, width, mode)
+      wrapped(rest, width, [row | rows], mode)
     end
 
     # A row is what fits in `width` columns, broken back to its last space
     # when the grapheme after it would not fit. Split rather than counted:
     # the rest of a long paragraph is never measured to wrap one row of it.
-    defp take_row(chars, width) do
+    defp take_row(chars, width, mode) do
       case Enum.split(chars, fitting(chars, width)) do
         {row, []} ->
           {row, []}
@@ -185,13 +186,30 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         {row, [next | _after] = rest} ->
           case last_space(row ++ [next]) do
             nil ->
-              {row, rest}
+              hard_break(row, rest, mode)
 
             index ->
               {Enum.take(chars, index), Enum.drop(chars, index + 1)}
           end
       end
     end
+
+    # In a field, leave a trailing filename intact if a path separator
+    # offers a break in the second half of the row. Keep the slash itself.
+    defp hard_break(row, rest, :field) do
+      size = length(row)
+
+      case Enum.find_index(Enum.reverse(row), &(elem(&1, 0) == "/")) do
+        offset when is_integer(offset) and offset <= div(size, 2) ->
+          {prefix, suffix} = Enum.split(row, size - offset)
+          {prefix, suffix ++ rest}
+
+        _otherwise ->
+          {row, rest}
+      end
+    end
+
+    defp hard_break(row, rest, :paragraph), do: {row, rest}
 
     defp last_space(chars) do
       chars

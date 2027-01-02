@@ -3,7 +3,7 @@ defmodule Lemieux.TUI.CommandResultTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias Lemieux.TUI.{RichText, Theme, Transcript, Width}
+  alias Lemieux.TUI.{Effects, RichText, Theme, Transcript, Width}
 
   test "the result replaces command echoes but keeps history, with a single gap to ordinary chat" do
     state = tui() |> Transcript.say(:model, "First") |> command("/name Cleanup")
@@ -76,7 +76,6 @@ defmodule Lemieux.TUI.CommandResultTest do
   end
 
   test "receipts keep the conversation's next-turn notes and distinguish paths from instructions" do
-    alias Lemieux.TUI.Effects
     path = "draft · copy.md"
     saved = Effects.fold(tui(), {:memory_saved, path, "Review pull requests"})
     assert [{:command, %{label: "/memory", value: ^path}}] = saved.lines
@@ -88,9 +87,16 @@ defmodule Lemieux.TUI.CommandResultTest do
     assert exported.conversation.pending_context == []
   end
 
-  test "undo separates outcomes without splitting punctuation inside a filename" do
-    alias Lemieux.TUI.Effects
+  test "a long destination wraps at path boundaries and keeps the filename legible" do
+    path = "/tmp/workspaces/slash-command-preview/notes-export.md"
+    saved = Effects.answer(tui(), {:export_result, {:ok, path}})
+    [first, last | _] = RichText.lines(saved.lines, 52)
+    assert text(first) =~ "/tmp/workspaces/slash-command-preview/"
+    assert String.trim(text(last)) == "notes-export.md"
+    assert [{:command, %{value: ^path}}] = saved.lines
+  end
 
+  test "undo separates outcomes without splitting punctuation inside a filename" do
     report = %{
       turn: 3,
       restored: ["draft · old.md"],
