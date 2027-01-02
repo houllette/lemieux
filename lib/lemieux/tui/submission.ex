@@ -94,15 +94,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sending_ordinary(typed, state), do: send_input(typed, state)
 
-    defp send_input(typed, state, parsed \\ nil)
+    defp send_input(typed, state),
+      do: send_input(typed, state, conversation_input(state, typed), false)
 
-    defp send_input(typed, state, parsed) do
-      {conversation, effects} = parsed || conversation_input(state, typed)
+    defp send_input(typed, state, {conversation, effects}, queued?) do
       effects = command_effects(state.conversation, typed, effects)
       notes = state.conversation.pending_context -- conversation.pending_context
 
       cond do
-        ApprovalReview.stale?(state, typed) ->
+        not queued? and ApprovalReview.stale?(state, typed) ->
           :ok = Editor.replace(state.input, "")
 
           {:noreply,
@@ -111,11 +111,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
            |> Flash.show("That call is no longer waiting. No decision sent.")}
 
         ApprovalReview.bulk?(effects, typed) ->
-          {:noreply, state |> record_input(conversation, typed) |> ApprovalReview.open(effects)}
+          {:noreply,
+           state |> record_input(conversation, typed, queued?) |> ApprovalReview.open(effects)}
 
         preview = CommandPreview.detect(state, typed, effects) ->
           {:noreply,
-           state |> record_input(state.conversation, typed) |> CommandPreview.open(preview)}
+           state
+           |> record_input(state.conversation, typed, queued?)
+           |> CommandPreview.open(preview)}
 
         :update in effects and state.history.draft not in [nil, ""] ->
           {:noreply, Flash.show(state, "Save or clear your history draft before /update.")}
@@ -126,7 +129,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         true ->
           state
-          |> record_input(conversation, typed)
+          |> record_input(conversation, typed, queued?)
           |> echo_input(typed, effects)
           |> Effects.run(effects, {:direct, Pastes.authored(typed), notes})
       end
@@ -135,7 +138,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp queue_steer(state, conversation, typed, text) do
       case enqueue_steer(state.session, text) do
         {:ok, id} ->
-          state = record_input(state, conversation, typed)
+          state = record_input(state, conversation, typed, false)
           {:noreply, put_in(state.tools.pending_steer, %{id: id, text: typed})}
 
         {:error, :idle} ->
@@ -152,7 +155,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :exit, _gone -> {:error, :not_running}
     end
 
-    defp record_input(state, conversation, typed) do
+    # A command staged earlier owns its history entry, never the native
+    # editor. Replacing its text after dispatch would lose the caret, undo
+    # history and exact ranges of any collapsed pastes typed in the meantime.
+    defp record_input(state, conversation, typed, true),
+      do: %{state | conversation: conversation, history: History.record(state.history, typed)}
+
+    defp record_input(state, conversation, typed, false) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
       state = state |> Pastes.clear() |> ApprovalReview.track("")
 
@@ -409,16 +418,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def continue_queued(%{resume: %{team_request: {_, _}}} = state),
       do: {:noreply, TeamLaunch.offer(state)}
 
-    def continue_queued(%{modal: %{kind: kind}} = state)
-        when kind in [
-               :team_setup,
-               :team_review,
-               :inspector,
-               :approval_review,
-               :checkpoints,
-               :feedback
-             ],
-        do: {:noreply, state}
+    def continue_queued(%{modal: %{}} = state), do: {:noreply, state}
 
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
     def continue_queued(%{history: %{queue_failed?: true}} = state), do: {:noreply, state}
@@ -478,26 +478,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit_queued_command(state, next, command) do
-      draft = Pastes.text(state)
       state = %{state | history: History.advance(state.history)}
 
-      # Sending a queued command temporarily clears the editor. A restart
-      # accepted in that gap would discard the restored text on shutdown.
-      if match?({_, [:update]}, command) and draft != "" do
+      if match?({_, [:update]}, command) and Pastes.text(state) != "" do
         {:noreply, Flash.show(state, "Skipped queued /update. Save or clear your draft first.")}
       else
-        dispatch_command(state, next, command, draft)
-      end
-    end
-
-    defp dispatch_command(state, next, command, draft) do
-      case send_input(next, state, command) do
-        {:noreply, sent} ->
-          :ok = Editor.replace(sent.input, draft)
-          continue_queued(sent)
-
-        {:stop, stopped} ->
-          {:stop, stopped}
+        case send_input(next, state, command, true) do
+          {:noreply, sent} -> continue_queued(sent)
+          {:stop, stopped} -> {:stop, stopped}
+        end
       end
     end
   end

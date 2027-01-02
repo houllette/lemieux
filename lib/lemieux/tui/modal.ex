@@ -100,21 +100,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # A history search can own the keyboard when discovery finishes.
       # Let its last edit land before the wizard copies the draft. Trust
       # and provider questions already resume startup through History.
-      if state.resume.startup_status == :ready and resumes_queue?(state) and
+      if state.resume.startup_status in [:idle, :ready] and resumes_queue?(state) and
            not History.held?(state.history),
          do: send(self(), :continue_queued)
 
       Notices.resume(%{state | modal: nil})
     end
 
-    defp resumes_queue?(state) do
-      not is_nil(state.resume.team_request) or
-        (state.history.queued != [] and
-           match?(
-             %{kind: kind} when kind in [:inspector, :approval_review, :checkpoints, :feedback],
-             state.modal
-           ))
-    end
+    defp resumes_queue?(state),
+      do: not is_nil(state.resume.team_request) or state.history.queued != []
 
     defp module(:inspector), do: Lemieux.TUI.Inspector
     defp module(:checkpoints), do: Lemieux.TUI.CheckpointPicker

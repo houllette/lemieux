@@ -12,6 +12,35 @@ defmodule Lemieux.TUI.QueuedPromptTest do
 
   setup {LemieuxTest.SessionFixtures, :runtime}
 
+  test "queued slash panels take turns and leave the native draft and pasted text alone" do
+    tiers = [{"flex", "Flexible delivery"}, {"fast", "Priority service"}]
+    session = fake_session(snapshot("01SESSION"), priority_tiers: tiers)
+    text = String.duplicate("界", 1_200)
+
+    state =
+      tui(session: session, priority_tiers: tiers)
+      |> sized()
+      |> type("az")
+      |> press("left")
+      |> TUI.Pastes.insert(text)
+
+    state = put_in(state.history.queued, ["/priority", "/help model"])
+    assert {:noreply, first} = TUI.handle_info(:continue_queued, state)
+    assert first.modal.kind == :priority_picker
+    assert first.history.queued == ["/help model"]
+    assert {:noreply, ^first} = TUI.handle_info(:continue_queued, first)
+    assert typed(first) == "a[1,200 Characters]z"
+
+    closed = press(first, "esc")
+    assert_receive :continue_queued
+    assert {:noreply, second} = TUI.handle_info(:continue_queued, closed)
+    assert second.modal.kind == :inspector
+    assert second.history.queued == []
+    assert second.terminal.pastes == state.terminal.pastes
+    assert TUI.Pastes.text(second) == "a" <> text <> "z"
+    assert second |> press("esc") |> press("backspace") |> typed() == "az"
+  end
+
   test "a late notification wins during preparation and the queued prompts reach the provider in order",
        ctx do
     owner = self()
