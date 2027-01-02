@@ -694,6 +694,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> String.replace(~r/[\x{00}-\x{1f}\x{7f}-\x{9f}]/u, "?")
     end
 
+    @doc "Display multiline results with line breaks intact and other controls made visible."
+    @spec printable_lines(text :: String.t()) :: String.t()
+    def printable_lines(text) do
+      text
+      |> String.replace("\t", "  ")
+      |> String.split("\n")
+      |> Enum.map_join("\n", &printable/1)
+    end
+
     @doc """
     `path` for a person to recognise in at most `columns` columns.
 

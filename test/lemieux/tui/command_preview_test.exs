@@ -114,6 +114,41 @@ defmodule Lemieux.TUI.CommandPreviewTest do
     assert Scripted.requests(provider) == []
   end
 
+  test "a clipped confirmation cannot start a request after a window resize", %{
+    state: state,
+    provider: provider
+  } do
+    shown = state |> command("/reflect") |> press("down") |> press("right")
+    narrow = %ExRatatui.Event.Resize{width: 22, height: 24}
+    assert {:noreply, small} = TUI.handle_event(narrow, shown)
+    assert screen_at(small, %ExRatatui.Frame{width: 22, height: 24}) =~ "Enlarge"
+    assert press(small, "enter").modal == shown.modal
+    assert Scripted.requests(provider) == []
+    assert {:noreply, restored} = TUI.handle_event(%{narrow | width: 80}, small)
+    assert screen(restored) =~ "Ask and record"
+  end
+
+  test "the viewer keeps control bytes out of display text while preserving exact source", %{
+    state: state
+  } do
+    source = "界\e[31m\n  á\a"
+
+    row = %{
+      label: "Name\a",
+      summary: "Help\e",
+      copy: source,
+      detail: [{:focus, "About\e"}, {:field, "ID\a", "42\e"}, {:raw, source}]
+    }
+
+    panel = TUI.Inspector.open(state, "Report", [{"Info", [row, row]}])
+    text = screen(panel)
+    refute String.contains?(text, ["\a", "\e"])
+    assert text =~ "Name?"
+    assert text =~ "界?[31m"
+    assert text =~ "42?"
+    assert hd(panel.modal.rows).copy == source
+  end
+
   test "review targets explain model use, offer editable revisions and skip denied actions", %{
     state: state,
     provider: provider

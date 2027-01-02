@@ -27,25 +27,18 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     def row(label, value, opts \\ []) do
       fields =
         for {key, text} <- Keyword.get(opts, :fields, []),
-            do: {Screen.printable(key), clean(text)}
+            do: {Screen.printable(key), Screen.printable_lines(text)}
 
       hint = Keyword.get(opts, :hint)
 
       {:command,
        %{
          label: Screen.printable(label),
-         value: clean(value),
+         value: Screen.printable_lines(value),
          tone: Keyword.get(opts, :tone, :normal),
          fields: fields,
-         hint: hint && clean(hint)
+         hint: hint && Screen.printable_lines(hint)
        }}
-    end
-
-    defp clean(value) do
-      value
-      |> String.replace("\t", "  ")
-      |> String.split("\n")
-      |> Enum.map_join("\n", &Screen.printable/1)
     end
 
     @spec lines(result :: result(), width :: pos_integer(), theme :: Theme.t()) :: [

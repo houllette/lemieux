@@ -5,7 +5,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.{Line, Span}
     alias ExRatatui.Widgets.{LineGauge, Paragraph, Scrollbar}
     alias Lemieux.TUI
-    alias Lemieux.TUI.{CommandPalette, Responsive, RichText, Takeover, Width, WizardStyle}
+    alias Lemieux.TUI.{CommandPalette, Responsive, RichText, Screen, Takeover, Width, WizardStyle}
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.{Input, View}
 
@@ -16,10 +16,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
       look = WizardStyle.for_state(state)
 
       widget = %Paragraph{
-        text: Wrap.wrap([{message, look.text}, {"  Esc close", look.hint}], max(1, inner.width))
+        text:
+          Wrap.wrap(
+            [
+              {Screen.printable(message), look.text},
+              {"  #{Input.dismiss_label(state)} close", look.hint}
+            ],
+            max(1, inner.width)
+          )
       }
 
-      %{area: area, title: " #{m.title} ", look: look, items: [{nil, widget, inner}]}
+      %{
+        area: area,
+        title: " #{Screen.printable(m.title)} ",
+        look: look,
+        items: [{nil, widget, inner}]
+      }
     end
 
     def build(%{modal: m} = state, panes) do
@@ -28,7 +40,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       look = WizardStyle.for_state(state)
       row = Enum.at(m.rows, m.index)
       count = length(m.rows)
-      title = " #{m.title} · #{if(row, do: m.index + 1, else: 0)}/#{count} "
+      title = " #{Screen.printable(m.title)} · #{if(row, do: m.index + 1, else: 0)}/#{count} "
       body = Takeover.rows(inner, 2, max(inner.height - 3, 0))
 
       base = %{
@@ -53,14 +65,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
             else: WizardStyle.field("Find  ", m.query, inner.width, look.prompt, look.text)
 
         filter = {nil, search, Takeover.rows(inner, 1, 1)}
-        buttons = footer(state, view, Takeover.rows(inner, inner.height - 1, 1))
-        Map.put(view, :items, tabs ++ [filter] ++ content ++ buttons)
+        {action, buttons} = footer(state, view, Takeover.rows(inner, inner.height - 1, 1))
+        Map.merge(view, %{action: action, items: tabs ++ [filter] ++ content ++ buttons})
       else
         Map.put(base, :items, [
-          {nil, %Paragraph{text: "Enlarge · Esc close", style: look.warning}, inner}
+          enlarge(state, look, inner)
         ])
       end
     end
+
+    defp enlarge(state, look, rect),
+      do:
+        {nil,
+         %Paragraph{text: "Enlarge · #{Input.dismiss_label(state)} close", style: look.warning},
+         rect}
 
     defp height(%{compact?: true}), do: 14
 
@@ -77,7 +95,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
         style =
           if tab == m.tab, do: %{look.focus | modifiers: [:bold, :underlined]}, else: look.hint
 
-        {{:tab, tab}, %Paragraph{text: Responsive.fit(tab, width - 1), style: style},
+        {{:tab, tab},
+         %Paragraph{text: Responsive.fit(Screen.printable(tab), width - 1), style: style},
          %{rect | x: rect.x + width * i, width: width}}
       end
     end
@@ -136,13 +155,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows ++ scrollbar(area, first, length(m.rows), look)
     end
 
-    defp label(%{tail?: true, label: text}, width), do: Responsive.fit_tail(text, width)
-    defp label(item, width), do: Responsive.fit(item.label, width)
+    defp label(%{tail?: true, label: text}, width),
+      do: Responsive.fit_tail(Screen.printable(text), width)
+
+    defp label(item, width), do: Responsive.fit(Screen.printable(item.label), width)
 
     defp subtitle(%{detail: {:command, command}}, width) when width < 40,
       do: command.guide.group
 
-    defp subtitle(item, _), do: item.summary
+    defp subtitle(item, _), do: Screen.printable(item.summary)
 
     defp details(view, state, row, area) do
       lines = lines(row.detail, state, area.width - 1, view.look)
@@ -195,15 +216,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
           ]
 
         {:field, key, value} ->
-          Wrap.field({key <> "  ", look.activity}, {value, look.text}, width)
+          Wrap.field(
+            {Screen.printable(key) <> "  ", look.activity},
+            {Screen.printable_lines(value), look.text},
+            width
+          )
 
         {:raw, text} ->
           text
+          |> Screen.printable_lines()
           |> String.split("\n")
-          |> Enum.flat_map(&RichText.literal(TUI.Screen.printable(&1), width, look.text))
+          |> Enum.flat_map(&RichText.literal(&1, width, look.text))
 
         {role, text} ->
-          Wrap.wrap([{text, Map.fetch!(look, role)}], width)
+          Wrap.wrap([{Screen.printable_lines(text), Map.fetch!(look, role)}], width)
       end)
     end
 
@@ -235,14 +261,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
           _ -> ""
         end
 
-      width = min(Width.of(label), rect.width)
+      if Width.of(label) > rect.width do
+        {nil, [enlarge(state, view.look, rect)]}
+      else
+        {view.action, controls(state, view, rect, label)}
+      end
+    end
+
+    defp controls(state, view, rect, label) do
+      width = Width.of(label)
 
       button =
         {view.action, %Paragraph{text: label, style: view.look.primary}, %{rect | width: width}}
 
       rest = %{rect | x: rect.x + width, width: rect.width - width}
 
-      hint = state.modal.notice || hint(view, state.modal)
+      hint = state.modal.notice || hint(view, state)
 
       help =
         {nil, %Paragraph{text: Responsive.fit("  " <> hint, rest.width), style: view.look.hint},
@@ -251,11 +285,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
       [button, help]
     end
 
-    defp hint(%{scrolling?: true, last: n}, _) when n > 0, do: "Esc close · ↑↓ scroll · ← list"
-    defp hint(_, %{detail?: true, rows: [_, _ | _]}), do: "← list · Esc close"
-    defp hint(_, %{compact?: true}), do: "Esc cancel · ↑↓ select · → details"
-    defp hint(%{scrolling?: true}, _), do: "Esc close · Tab sections · Ctrl-U clear filter"
-    defp hint(_, _), do: "Esc close · Tab sections · type to filter · PgUp/PgDn"
+    defp hint(view, %{modal: m} = state) do
+      close = if m.compact?, do: "cancel", else: "close"
+      tabs = if length(m.sections) > 1, do: "#{Input.complete_label(state)} sections"
+      clear = if m.query != "", do: "Ctrl-U clear filter"
+
+      ["#{Input.dismiss_label(state)} #{close}", navigation(view, m), clear, tabs]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join(" · ")
+    end
+
+    defp navigation(%{scrolling?: true, last: n}, %{rows: [_]}) when n > 0, do: "↑↓ scroll"
+    defp navigation(%{scrolling?: true, last: n}, _) when n > 0, do: "↑↓ scroll · ← list"
+    defp navigation(_, %{detail?: true, rows: [_, _ | _]}), do: "← list"
+    defp navigation(%{scrolling?: true}, _), do: nil
+    defp navigation(_, %{compact?: true}), do: "↑↓ select · → details"
+    defp navigation(_, _), do: "PgUp/PgDn · → details"
 
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, view.title, view.look, view.items)
