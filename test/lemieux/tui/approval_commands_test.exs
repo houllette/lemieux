@@ -38,8 +38,13 @@ defmodule Lemieux.TUI.ApprovalCommandsTest do
       assert [first, second] = suggestions(state).items
       assert first =~ "notes.txt"
       assert second =~ "sketch.md"
+      frame = screen_at(state, %ExRatatui.Frame{width: 48, height: 16})
+      assert frame =~ "Enter fill only"
+      refute frame =~ "Enter steer"
+      refute frame =~ "Tab queue"
       chosen = state |> press("down") |> press("enter")
       assert typed(chosen) == prefix <> "call_a"
+      refute status_row(chosen) =~ "Enter steer"
       refute_received {:resolved, _, _}
       sent = press(chosen, "enter")
       assert_receive {:resolved, "call_a", _}

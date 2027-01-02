@@ -1013,6 +1013,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp status_snapshot(state, area) do
+      draft = String.trim(ExRatatui.textarea_get_value(state.input))
+
       Status.new(
         Map.to_list(activity(state)) ++
           [
@@ -1025,7 +1027,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             conversation: state.conversation,
             compact_at: state.status.compact_at,
             name: name(state),
-            draft?: String.trim(ExRatatui.textarea_get_value(state.input)) != "",
+            draft?: draft != "",
+            command?: String.starts_with?(draft, "/"),
             queued?: state.history.queued != [],
             queued_count: length(state.history.queued),
             revising: state.history.revising,

@@ -316,6 +316,16 @@ defmodule Lemieux.TUI.InputTest do
       assert screen(queued) =~ "1. one more thing"
     end
 
+    test "a busy command palette keeps the queue count without advertising a steer" do
+      state = working() |> type("after this") |> press("tab") |> type("/")
+      assert status_row(state) =~ "1 queued for next turn"
+      refute status_row(state) =~ "Enter steer"
+      refute status_row(state) =~ "Tab queue"
+
+      message = state |> press("esc") |> type("continue")
+      assert status_row(message) =~ "Enter steer · Tab queue (1/9)"
+    end
+
     test "a slash command can be queued and runs only after the active turn" do
       queued = working() |> type("/compact") |> press("tab") |> press("tab")
 

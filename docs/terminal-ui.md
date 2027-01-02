@@ -1023,7 +1023,9 @@ While the lead is idle you can also use `/team lead` and `/team model`. Existing
 keep their [models and roles](teams.md#models-and-limits).
 
 **Steering and the queue.** While the agent is working, a drafted message
-shows `Enter steer · Tab queue`. Enter sends it into the current turn as a
+shows `Enter steer · Tab queue`. A slash command has its own hints. Tab
+fills a suggestion, then queues the draft once the menu is closed.
+For an ordinary message, Enter sends it into the current turn as a
 steer. The text stays visible under the transcript while it waits for the
 parent's next model request, including while tools and delegates are running.
 Use **Steer agent** in Tasks to send an instruction to an individual child.
@@ -1164,6 +1166,10 @@ must not call anything. The turn's half is there even though the shipped
 layout no longer draws it: `Lemieux.TUI.Status.segments/1`, `screen/1`,
 `activity/1` and `phase/1` are public, and `activity/1` is the whole of the
 old row's left-hand side, spinner included, for a host that wants it back.
+
+`status.draft?` stays true for a nonempty draft. Check `status.command?`
+before showing a steering hint. A slash command can run locally or open a
+picker while the agent is working.
 
 Two limits protect the rest of the screen. Returned rects are clamped to the
 row, so the obvious mistake (placing a widget at `y: 0`, because that is where

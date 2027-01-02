@@ -407,8 +407,9 @@ results are labeled **Follow-up · new results** when they start a fresh respons
 
 ### Steering and the queue
 
-While a turn runs, typing in the input box shows `Enter steer · Tab queue`
-below it.
+While a turn runs, typing a message shows `Enter steer · Tab queue` below it.
+For slash commands, follow the highlighted action. Tab fills a suggestion.
+Press Tab again once the menu closes to queue the command.
 
 - **Enter sends a steer.** The text stays visible while it waits for the
   parent's next model request. To direct a specific child, use **Steer agent**
