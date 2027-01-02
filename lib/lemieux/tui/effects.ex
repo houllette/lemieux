@@ -3,29 +3,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Performs `Lemieux.Conversation` effects for a `Lemieux.TUI`."
 
     alias Lemieux.CLI.Feedback
-    alias Lemieux.Context
     alias Lemieux.Conversation
-    alias Lemieux.Conversation.Columns
-    alias Lemieux.Conversation.Command.Help, as: HelpCommand
+    alias Lemieux.Conversation.Command
+    alias Lemieux.Conversation.Command.Review
     alias Lemieux.Conversation.Dispatch
     alias Lemieux.ModelSpec
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.Appearance
-    alias Lemieux.TUI.Art
     alias Lemieux.TUI.BrowserPanel
+    alias Lemieux.TUI.CheckpointPicker
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
-    alias Lemieux.TUI.Composer
+    alias Lemieux.TUI.CommandHelp
+    alias Lemieux.TUI.CommandOutput
+    alias Lemieux.TUI.CommandResult
+    alias Lemieux.TUI.ContextReport
     alias Lemieux.TUI.DiffPanel
+    alias Lemieux.TUI.DoctorPanel
+    alias Lemieux.TUI.ExtensionPanel
+    alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
-    alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
+    alias Lemieux.TUI.MemoryPanel
+    alias Lemieux.TUI.PermissionPanel
     alias Lemieux.TUI.PriorityPicker
     alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.ResumePicker
+    alias Lemieux.TUI.ReviewReport
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.SkillLoading
     alias Lemieux.TUI.Submission
@@ -34,6 +41,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Updates
+    alias Lemieux.TUI.UsagePanel
+    alias Lemieux.TUI.VerifyReport
 
     @typep reply :: {:noreply, TUI.t()} | {:stop, TUI.t()}
 
@@ -79,9 +88,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp run_effect(state, {:load_skill, _skill, _arguments} = effect, _typed),
       do: apply_command_decision(state, effect, :allow)
 
+    # The TUI labels an existing parser warning for display. There is no
+    # command left to dispatch or to ask the host to authorize.
+    defp run_effect(state, {:command_reply, name, text}, _typed),
+      do: {:cont, {:noreply, CommandResult.put(state, name, text, tone: :warning)}}
+
+    defp run_effect(state, {:help, _} = effect, _) do
+      apply_command_decision(
+        state,
+        effect,
+        Conversation.command_decision(Choices.command_policy(state), :help)
+      )
+    end
+
     defp run_effect(state, effect, typed) do
+      owner = Command.owner(state.conversation.commands, effect)
+
       decision =
-        if Conversation.command_action?(state.conversation, effect),
+        if owner,
           do: Conversation.command_decision(Choices.command_policy(state), effect),
           else: :allow
 
@@ -91,7 +115,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
           other -> other
         end
 
-      apply_command_decision(state, effect, decision)
+      # A host can take a name and reuse its effect shape. Only give lmx's
+      # own actions the terminal-specific panel, even for identical effects.
+      if decision == :allow and not is_nil(owner) and not CommandOutput.shipped?(owner) do
+        host = CommandOutput.host(host(state), effect)
+        {:cont, {:noreply, Dispatch.perform(state, host, effect)}}
+      else
+        apply_command_decision(state, effect, decision)
+      end
     end
 
     # Task titles and diff lines may contain @file references. They are
@@ -112,45 +143,76 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp apply_command_decision(state, action, {:deny, message})
-         when action in [:tools_status, :browser_settings],
+         when action in [:tools_status, :mcp_status, :browser_settings],
          do: {:cont, {:noreply, Flash.show(state, message)}}
 
     defp apply_command_decision(state, {action, _names}, {:deny, message})
-         when action in [:enable_tools, :disable_tools],
+         when action in [:enable_tools, :disable_tools, :mcp_add, :mcp_remove, :mcp_reconnect],
          do: {:cont, {:noreply, Flash.show(state, message)}}
 
-    defp apply_command_decision(state, _effect, {:deny, message}),
-      do: {:cont, {:noreply, Transcript.say(state, :lmx, message)}}
+    defp apply_command_decision(state, effect, {:deny, message}) do
+      # Some parsers record a pending reply. A denied command has no worker
+      # that could ever finish that transition.
+      state =
+        case effect do
+          {:account_usage, _, _} -> put_in(state.conversation.usage_request_id, nil)
+          :feedback -> put_in(state.conversation.feedback, nil)
+          {:bug_report, _, _} -> put_in(state.conversation.bug_report, nil)
+          {:bug_submit, report} -> put_in(state.conversation.bug_report, report)
+          {:reflect, _} -> put_in(state.conversation.reflecting, nil)
+          _ -> state
+        end
+
+      {:cont, {:noreply, CommandResult.put(state, "Blocked", message, tone: :warning)}}
+    end
 
     defp perform(state, {:load_skill, skill, arguments}),
       do: SkillLoading.start(state, skill, arguments)
 
-    defp perform(state, :help) do
-      help = Conversation.help(state.conversation, Choices.command_policy(state))
-      commands = Conversation.commands(state.conversation, Choices.command_policy(state))
+    defp perform(state, :help), do: CommandHelp.open(state, "")
+    defp perform(state, {:help, topic}), do: CommandHelp.open(state, topic)
 
-      skills =
-        state
-        |> Composer.command_definitions()
-        |> Enum.reject(fn command -> Enum.any?(commands, &(&1.name == command.name)) end)
-
-      skill_help =
-        case skills do
-          [] -> ""
-          skills -> "\n\nSkills\n" <> (skills |> Enum.map(&skill_help/1) |> columns())
-        end
-
-      keys = key_help(state.status.keys)
-
-      Transcript.say(
-        state,
-        :lmx,
-        Enum.join([help <> skill_help, keys, HelpCommand.links()], "\n\n")
-      )
+    defp perform(%{session: nil} = state, :feedback) do
+      state = put_in(state.conversation.feedback, nil)
+      Transcript.say(state, :lmx, "No session to give feedback on yet.")
     end
 
-    defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
+    defp perform(state, :feedback), do: workflow(FeedbackWizard.waiting(state), :feedback)
+
+    defp perform(state, {:account_usage, nil, report}), do: UsagePanel.cached(state, report)
+
+    defp perform(state, {:account_usage, _, _} = effect),
+      do: UsagePanel.fetch(state, host(state), effect)
+
+    defp perform(state, {:feedback, _} = effect), do: workflow(state, effect)
+    defp perform(state, {:bug_report, _, _} = effect), do: workflow(state, effect)
+    defp perform(state, {:bug_submit, _} = effect), do: workflow(state, effect)
+
+    defp perform(state, {:memory, scope, ""}), do: MemoryPanel.open(state, host(state), scope)
+    defp perform(state, :permissions_status), do: PermissionPanel.open(state, host(state))
+    defp perform(state, :extension_status), do: ExtensionPanel.open(state)
+    defp perform(state, :verify_status), do: VerifyReport.open(state)
+    defp perform(state, :doctor), do: DoctorPanel.open(state, host(state))
+    defp perform(state, :context_status), do: ContextReport.open(state)
     defp perform(state, :diff), do: DiffPanel.open(state)
+    defp perform(state, {:undo, false}), do: CheckpointPicker.open(state, :undo)
+    defp perform(state, {:redo, false}), do: CheckpointPicker.open(state, :redo)
+    defp perform(state, {:rewind, n, false}), do: CheckpointPicker.open(state, {:rewind, n})
+
+    # An explicitly typed force operation keeps its existing scope, including
+    # finishing files the previous operation left alone. Serialize it with
+    # new turns just like a reviewed restore.
+    defp perform(state, {verb, true} = effect) when verb in [:undo, :redo],
+      do: workflow(state, effect)
+
+    defp perform(state, {:rewind, _, true} = effect),
+      do: workflow(state, effect)
+
+    defp perform(state, :mcp_status), do: MCPInteraction.open(state)
+
+    defp perform(state, {verb, _} = effect) when verb in [:mcp_add, :mcp_remove, :mcp_reconnect],
+      do: MCPInteraction.command(state, effect)
+
     defp perform(state, :tools_status), do: ToolsPanel.open(state)
     defp perform(state, :browser_settings), do: BrowserPanel.open(state)
 
@@ -160,7 +222,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # Only the TUI's default copy projects visualizations; source copying and
     # non-terminal hosts retain the transcript's original Markdown/JSON.
     defp perform(state, :copy) do
-      host = host(state)
+      host = CommandOutput.host(host(state), :copy)
       clipboard = host.clipboard
       width = Screen.columns(state)
       theme = Screen.theme(state)
@@ -176,11 +238,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       available = length(state.catalog.models)
       current = ModelSpec.model_id(state.conversation.model) || state.conversation.model
 
-      Transcript.say(
-        state,
-        :lmx,
-        "model: #{current} · #{available} available for the current provider · " <>
-          "type /model MODEL (Tab completes)"
+      CommandResult.put(state, "Model", current || "Not selected",
+        hint: "#{available} available for this provider · /model MODEL · Tab completes"
       )
     end
 
@@ -188,11 +247,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       current =
         Map.get(state.conversation, :provider) || ModelSpec.provider(state.conversation.model)
 
-      Transcript.say(
-        state,
-        :lmx,
-        "provider: #{current} · #{length(state.catalog.providers)} available · " <>
-          "type /provider PROVIDER (Tab completes)"
+      CommandResult.put(state, "Provider", current || "Not selected",
+        hint: "#{length(state.catalog.providers)} available · /provider PROVIDER · Tab completes"
       )
     end
 
@@ -205,18 +261,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # list then means no level is safe across every candidate the route
         # may pick, which is not a claim about the profile that was typed.
         [] ->
-          Transcript.say(
-            state,
-            :lmx,
-            "no reasoning effort levels are offered for #{state.conversation.model}"
+          CommandResult.put(state, "Effort", "Unavailable",
+            hint: "No reasoning effort levels are offered for #{state.conversation.model}"
           )
 
         efforts ->
-          Transcript.say(
-            state,
-            :lmx,
-            "effort: #{current} · #{length(efforts)} available · " <>
-              "type /effort LEVEL (Tab completes)"
+          CommandResult.put(state, "Effort", current || "default",
+            hint: "#{length(efforts)} available · /effort LEVEL · Tab completes"
           )
       end
     end
@@ -250,6 +301,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:resume, id}), do: Lifecycle.resume_session(state, id)
     defp perform(state, :quit), do: Lifecycle.stopping(state)
     defp perform(state, :unsteer), do: Submission.unsteer(state)
+    defp perform(state, :retry), do: PromptDispatch.retry(state)
     defp perform(state, :update), do: Updates.request(state)
 
     defp perform(%{history: %{dispatch: %{waiting: {:prepare, _task}}}} = state, :cancel) do
@@ -267,15 +319,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:prompt, text, opts, queued_notes}),
       do: PromptDispatch.start(state, text, opts, queued_notes)
 
+    defp perform(%{session: session} = state, {:review, "report"}) when is_pid(session) do
+      PromptDispatch.workflow(state, fn -> {:review_report, Review.report(session)} end)
+    end
+
     # These commands can change the session's permissions before returning
     # a prompt. Keep the next queued input behind that handoff.
     defp perform(state, {kind, _} = effect) when kind in [:plan, :review],
-      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+      do: workflow(state, effect)
 
     # A daemon can answer an earlier /provider long after the person has
     # selected another model. Only the current attempt may switch the session.
     defp perform(state, {:set_provider, _provider} = effect) do
-      host = host(state)
+      host = CommandOutput.host(host(state), effect)
       ref = make_ref()
 
       run = fn state, work ->
@@ -287,7 +343,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Dispatch.perform(state, %{host | run: run}, effect)
     end
 
-    defp perform(state, effect), do: Dispatch.perform(state, host(state), effect)
+    defp perform(state, effect) when effect in [:ready, :idle],
+      do: state
+
+    defp perform(state, {kind, _} = effect) when kind in [:say, :write],
+      do: Dispatch.perform(state, host(state), effect)
+
+    defp perform(state, effect),
+      do: Dispatch.perform(state, CommandOutput.host(host(state), effect), effect)
+
+    defp workflow(state, effect) do
+      host = %{host(state) | run: &PromptDispatch.workflow/2}
+      Dispatch.perform(state, CommandOutput.host(host, effect), effect)
+    end
 
     # What this screen is to the shared dispatcher. Built per effect rather
     # than kept in the struct: it closes over `self()` and over this module's
@@ -328,6 +396,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # run under the sandbox and credential policy its tools do.
         environment: state.references.environment,
         cwd: state.references.cwd,
+        personal_dir: state.references.personal_dir,
         permissions: Map.get(state.tool_choices, :permissions),
         checkpoints: Map.get(state.tool_choices, :checkpoints),
         export_dir: export_dir(state.feedback_opts)
@@ -359,7 +428,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # Exports go beside the sessions directory, so a host — or a test — that
     # moved one moves the other, as the feedback ledger does.
-    defp export_dir(feedback_opts) do
+    @doc false
+    @spec export_dir(feedback_opts :: keyword()) :: Path.t() | nil
+    def export_dir(feedback_opts) do
       case Keyword.get(feedback_opts, :sessions_dir) do
         dir when is_binary(dir) -> Path.join(Path.dirname(Path.expand(dir)), "exports")
         _default -> nil
@@ -371,8 +442,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # pane that is showing what the model can no longer see.
     defp react(state, :turn_started), do: Turn.start_processing(state)
 
-    defp react(state, {:reflecting, mode}),
-      do: state |> Transcript.say(:lmx, reflecting(mode)) |> Turn.start_processing()
+    defp react(state, {:reflecting, mode}) do
+      {action, scope} = reflecting(mode)
+      state |> CommandResult.put("/reflect", action, hint: scope) |> Turn.start_processing()
+    end
 
     # The screen is cleared with the context: a pane still showing the
     # conversation the model can no longer see is the most misleading thing
@@ -428,12 +501,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def fold(state, event) do
       {conversation, effects} = Conversation.event(state.conversation, event)
 
-      {_reply, state} = run(%{state | conversation: conversation}, effects)
+      {state, effects} =
+        CommandOutput.present(%{state | conversation: conversation}, event, effects)
+
+      {_reply, state} = run(state, effects)
       state
     end
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:command_answer, reply}), do: CommandOutput.answer(state, reply)
+
+    def answer(state, {:copy_result, _} = message),
+      do: Dispatch.answer(state, CommandOutput.labeled(host(state), "/copy"), message)
+
+    def answer(state, {:extension_result, text}), do: CommandResult.put(state, "Extension", text)
+
+    def answer(state, {:account_usage_result, _, _} = message),
+      do: UsagePanel.answer(state, message)
+
+    def answer(state, {:feedback_anchors, anchors}), do: FeedbackWizard.loaded(state, anchors)
+    def answer(state, {:feedback_result, result}), do: FeedbackWizard.saved(state, result)
+
+    def answer(state, {kind, _} = message) when kind in [:bug_report_result, :bug_submit_result],
+      do: FeedbackWizard.bug_report(state, message)
+
+    def answer(state, {:review_report, {:ok, report}}), do: ReviewReport.open(state, report)
+
+    def answer(state, {:review_report, {:error, why}}),
+      do: CommandResult.put(state, "/review", why, tone: :warning)
+
     def answer(state, {:send_prompt, _, _} = message) do
       notes = state.conversation.pending_context
       {conversation, effects} = Conversation.event(state.conversation, message)
@@ -443,134 +540,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def answer(state, message), do: Dispatch.answer(state, host(state), message)
 
-    # A window is a proportion, and a proportion is a picture: the bands are what is
-    # in it, drawn to scale. This used to print the status line's numbers stacked
-    # vertically, which told a person nothing the footer had not. The footer kept
-    # the two numbers that are true at a glance and gave up the per-request split,
-    # which lives here now.
-    defp context_rows(state) do
-      context = state.conversation.context
-
-      case Context.composition(context, transcript_entries(state)) do
-        [] ->
-          [{:lmx, "context unmeasured · nothing sent yet, or the last thing was a compaction"}]
-
-        segments ->
-          [
-            {:lmx, "Context window · #{Context.describe(context)}"},
-            Art.progress(100 * (1 - free_fraction(segments)), "context"),
-            {:context_bar, Enum.map(segments, &{&1.key, &1.fraction})},
-            {:context_key, Enum.map(segments, &{&1.key, legend_label(&1)})},
-            {:lmx, last_request(context)},
-            {:lmx, session_total(state.conversation)}
-          ]
-      end
-    end
-
-    defp free_fraction(segments),
-      do:
-        Enum.find_value(segments, 0.0, fn segment ->
-          if segment.key == :free, do: segment.fraction
-        end)
-
-    defp legend_label(%{label: label, tokens: tokens}),
-      do: "#{label} #{Context.abbreviate(tokens)}"
-
-    # The three sent bands are one measured number divided by byte share, so
-    # the split the provider actually billed — uncached against cache read
-    # against cache write — is a different cut of the same tokens and has to
-    # be its own line rather than another band.
-    defp last_request(%{current: current}) do
-      "last request · #{Context.abbreviate(current.input)} uncached in · " <>
-        "#{Context.abbreviate(current.cached)} cache read · " <>
-        "#{Context.abbreviate(current.cache_write)} cache write · " <>
-        "#{Context.abbreviate(current.output)} out"
-    end
-
-    defp session_total(%Conversation{context: context} = conversation) do
-      delegated = Context.delegated_tokens(context)
-
-      [
-        "session · #{Context.abbreviate(Context.cumulative(context))} tok",
-        if(delegated > 0, do: "#{Context.abbreviate(delegated)} delegated"),
-        requests(Map.get(context.spent, :requests, 0)),
-        Conversation.cost(conversation)
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" · ")
-    end
-
-    defp requests(1), do: "1 request"
-    defp requests(count), do: "#{count} requests"
-
-    # A snapshot rather than the struct's own rows: the bands are shares of
-    # the bytes the last request carried, and only the transcript knows what
-    # those were. A host with no session yet gets the collapsed single band,
-    # which is what `Lemieux.Context.composition/2` returns without entries.
-    defp transcript_entries(%TUI{session: session}) when is_pid(session),
-      do: Session.snapshot(session).entries
-
-    defp transcript_entries(_state), do: []
-
     defp reflecting(:opportunities),
-      do: "Mining opportunities from the transcript; they become feedback, never assets."
+      do: {"Looking for opportunities", "Saves supported suggestions as feedback"}
 
-    defp reflecting(_assessment), do: "Reflecting on the transcript; recommendations only."
-
-    defp skill_help(skill), do: {"/" <> skill.name, skill.description}
-
-    defp columns(rows), do: rows |> Columns.format() |> Enum.join("\n")
-
-    # The screen's own keys, from the table `Lemieux.TUI.Keys` reads — the
-    # configured one, so a remapped key is listed where it now is — followed
-    # by what the editor and the prompt do that no table maps.
-    @editing [
-      {"shift-enter", "new line (where the terminal can tell it from enter)"},
-      {"@path", "attach a file to the message (tab completes)"},
-      {"!command", "run a shell command and share its output"}
-    ]
-
-    defp key_help(module) when is_atom(module) and not is_nil(module),
-      do: "Keys\nthis screen's keys are mapped by #{inspect(module)}"
-
-    defp key_help(keys) do
-      table = Keys.to_map(keys || Keys.default())
-
-      bound =
-        table
-        |> Enum.group_by(fn {_key, action} -> action end, fn {key, _action} -> key end)
-        |> Enum.sort_by(fn {action, _keys} -> action_rank(action) end)
-        |> Enum.map(fn {action, keys} ->
-          labels = keys |> Enum.map(&HelpCommand.key_label/1) |> Enum.uniq() |> Enum.sort()
-          {Enum.join(labels, ", "), action_words(action)}
-        end)
-
-      "Keys\n" <> columns(bound ++ @editing)
-    end
-
-    defp action_rank(action) do
-      Enum.find_index(Keys.names(), &(&1 == action)) || length(Keys.names())
-    end
-
-    @action_words %{
-      "interrupt" => "cancel the turn · twice to quit",
-      "submit" => "send",
-      "previous" => "previous menu item or history entry",
-      "next" => "next menu item or history entry",
-      "scroll_up" => "scroll the transcript up",
-      "scroll_down" => "scroll the transcript down",
-      "page_up" => "scroll the transcript a page up",
-      "page_down" => "scroll the transcript a page down",
-      "cycle_mode" => "cycle permission modes (on with --permission-mode ask)",
-      "complete" => "complete · queue a message while the agent works",
-      "select_queued" => "pick a queued message",
-      "revise_queued" => "edit the picked queued message",
-      "unstage_queued" => "drop the picked queued message",
-      "dismiss" => "clear the input, menus and notices",
-      "tasks" => "open background tasks and live logs"
-    }
-
-    defp action_words(action),
-      do: Map.get_lazy(@action_words, action, fn -> String.replace(action, "_", " ") end)
+    defp reflecting(_assessment), do: {"Assessing this session", "Recommendations only"}
   end
 end

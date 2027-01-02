@@ -20,7 +20,7 @@ defmodule Lemieux.Conversation.Command do
 
     * `c:spec/0` — the data `/help` and the completion menu read. `name`,
       `description` and `action` are required; `aliases`,
-      `accepts_arguments?`, `hidden?`, `actions` and `subcommands` default as
+      `accepts_arguments?`, `hidden?`, `guide`, `actions` and `subcommands` default as
       `spec!/1` documents. `action` is the effect a host's `command_policy`
       is shown when it decides whether to list the command at all —
       `:compact`, or `{:attach, nil}` for a command whose real effects carry
@@ -89,6 +89,8 @@ defmodule Lemieux.Conversation.Command do
 
     * `:name`, `:aliases` — what is typed after the slash.
     * `:description` — the words `/help` puts beside it.
+    * `:module` — the resolved owner, added by `spec!/1`.
+    * `:guide` — optional presentation details, described in `t:guide/0`.
     * `:accepts_arguments?` — whether anything may follow the name. A command
       that does not is refused an argument before `c:parse/2` is asked.
     * `:action` — the effect a policy is shown for the bare command.
@@ -100,6 +102,8 @@ defmodule Lemieux.Conversation.Command do
     * `:hidden?` — parsed but never listed or completed. `/habs` is one.
   """
   @type spec :: %{
+          module: module(),
+          guide: guide() | nil,
           name: String.t(),
           aliases: [String.t()],
           description: String.t(),
@@ -108,6 +112,22 @@ defmodule Lemieux.Conversation.Command do
           actions: [action()],
           subcommands: [{String.t(), action()}],
           hidden?: boolean()
+        }
+
+  @typedoc """
+  Optional guidance for discovery. A short label can replace a long description
+  on narrow screens. Syntax and example are arguments without
+  the command name, so they also work with aliases. Intent distinguishes a
+  read, a choice, required input, an operation with review, and an immediate
+  action. It never grants permission or changes how the host parses input.
+  """
+  @type guide :: %{
+          required(:group) => String.t(),
+          required(:intent) => :inspect | :choose | :input | :review | :act,
+          required(:note) => String.t(),
+          optional(:label) => String.t(),
+          optional(:syntax) => String.t(),
+          optional(:example) => String.t()
         }
 
   @typedoc "What `c:parse/2` answers. A bare list leaves the conversation as it was."
@@ -122,6 +142,7 @@ defmodule Lemieux.Conversation.Command do
               required(:description) => String.t(),
               required(:action) => action(),
               optional(:aliases) => [String.t()],
+              optional(:guide) => guide(),
               optional(:accepts_arguments?) => boolean(),
               optional(:actions) => [action()],
               optional(:subcommands) => [{String.t(), action()}],
@@ -191,9 +212,16 @@ defmodule Lemieux.Conversation.Command do
 
   defp spec_problems(module) do
     case module.spec() do
-      %{name: name, description: description, action: _action}
+      %{name: name, description: description, action: _action} = spec
       when is_binary(name) and name != "" and is_binary(description) ->
-        []
+        if valid_guide?(Map.get(spec, :guide)) do
+          []
+        else
+          [
+            "#{inspect(module)}.spec/0 must supply a :guide with :group, :intent and :note " <>
+              "and optional text :label, :syntax and :example, or omit it"
+          ]
+        end
 
       other ->
         [
@@ -203,8 +231,22 @@ defmodule Lemieux.Conversation.Command do
     end
   end
 
+  defp valid_guide?(nil), do: true
+
+  defp valid_guide?(%{group: _, intent: intent, note: _} = guide)
+       when intent in [:inspect, :choose, :input, :review, :act] do
+    fields = Map.take(guide, [:group, :note, :label, :syntax, :example])
+
+    Enum.all?(fields, fn {_, text} ->
+      is_binary(text) and String.valid?(text) and String.trim(text) != ""
+    end)
+  end
+
+  defp valid_guide?(_), do: false
+
   @doc """
-  The module's spec with every optional key filled in.
+  The module's spec with its owner in `:module` and every optional key
+  filled in. `:guide` defaults to `nil` for hosts without discovery metadata.
 
   Called wherever a spec is read, so no reader has to remember which keys a
   command may have left out.
@@ -215,6 +257,8 @@ defmodule Lemieux.Conversation.Command do
     action = Map.fetch!(spec, :action)
 
     %{
+      module: module,
+      guide: Map.get(spec, :guide),
       name: Map.fetch!(spec, :name),
       aliases: Map.get(spec, :aliases, []),
       description: Map.fetch!(spec, :description),

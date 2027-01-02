@@ -93,6 +93,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       ] ++
         Keyword.take(opts, [
           :commands,
+          :result,
           :environment,
           :cwd,
           :permissions,
@@ -101,6 +102,19 @@ defmodule Lemieux.Conversation.DispatchTest do
           :personal_dir
         ])
     )
+  end
+
+  test "a structured command answer keeps the plain host contract and a deferred fallback" do
+    plain = host(nil)
+    rich = host(nil, result: fn acc, value, hint -> record(acc, {:result, value, hint}) end)
+    text = "verify on · run the check"
+    assert Dispatch.said(plain, text, "On", "run the check") == {:said, text}
+    assert calls(Dispatch.say(acc(), plain, text, "On")) == [{:say, text}]
+
+    reply = Dispatch.said(rich, text, "On", "run the check")
+    assert calls(Dispatch.answer(acc(), rich, reply)) == [{:result, "On", "run the check"}]
+    assert calls(Dispatch.answer(acc(), plain, reply)) == [{:say, text}]
+    assert calls(Dispatch.say(acc(), rich, text, "On")) == [{:result, "On", nil}]
   end
 
   # What every real host does with an answer: fold it through the conversation
@@ -381,6 +395,18 @@ defmodule Lemieux.Conversation.DispatchTest do
       assert [line] = said(acc)
       assert line =~ "MCP:"
       refute Enum.any?(calls(acc), &match?({:react, {:mcp_statuses, _}}, &1))
+    end
+
+    test "an MCP import keeps the existing success event for text hosts", context do
+      {session, _provider} = start_session(context, [])
+      path = Path.join(context.tmp_dir, "empty.json")
+      File.write!(path, ~s({"mcpServers":{}}))
+
+      imported = Dispatch.perform(acc(), host(session), {:mcp_add, path})
+
+      assert {:fold, {:mcp_result, "add", :ok}} in calls(imported)
+      assert {:react, {:mcp_statuses, []}} in calls(imported)
+      assert "MCP add complete" in said(imported)
     end
 
     test "a successful MCP change is followed by a fresh listing for the host and the person",
@@ -811,6 +837,14 @@ defmodule Lemieux.Conversation.DispatchTest do
 
       [report] = said(Dispatch.perform(acc(), host(session), :doctor))
       assert report =~ "extensions   Verify"
+    end
+
+    test "disabled by configuration is still off before the first session toggle", context do
+      {:ok, harness} = Lemieux.Harness.assemble(Lemieux.Harness.new(), [{Verify, enabled: false}])
+      {session, _provider} = start_session(context, [], harness: harness)
+
+      assert ["verify: off · nothing checked yet"] =
+               said(Dispatch.perform(acc(), host(session), :verify_status))
     end
 
     test "browser build and evidence stay visible after a turn with no edits", context do

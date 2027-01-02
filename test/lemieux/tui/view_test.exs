@@ -268,11 +268,16 @@ defmodule Lemieux.TUI.ViewTest do
     end
 
     test "the completion menu opens at the edge of the transcript nearest the input" do
-      rect = tui(layout: UpsideDown) |> type("/th") |> suggestion_rect()
-
-      assert rect.y == 4
+      state = tui(layout: UpsideDown) |> type("/th")
+      rect = suggestion_rect(state)
+      assert rect.y == 5
       assert rect.x == 0
-      assert rect.width == 80
+      assert rect.width < 80
+
+      assert Enum.any?(TUI.render(state, @frame), fn
+               {%ExRatatui.Widgets.Clear{}, %{x: 0, y: 4, width: 80}} -> true
+               _ -> false
+             end)
     end
 
     test "paging measures the pane where the layout put it" do

@@ -217,8 +217,9 @@ that directory may be untrusted, set `config :req_llm, load_dotenv: false`
 3. **Ask something:** `Explain how this project is organized, then suggest
    one small improvement. Do not change files yet.`
 
-`/help` lists commands and keys, `/undo` takes back the last turn, and `/quit`
-leaves; `lmx -c` picks up where you left off. Settings live in
+Type `/` for quick actions or `/help` to search [commands and keys](docs/cli.md#slash-commands).
+`/undo` previews the last turn's file changes before restoring them. `/quit`
+leaves and `lmx -c` picks up where you left off. Settings live in
 `~/.lmx/config.json` (only you can read it) and transcripts in
 `~/.lmx/sessions`. Your provider bills API requests; see
 [What does it cost?](#what-does-it-cost) for the caps.

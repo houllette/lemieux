@@ -27,6 +27,14 @@ defmodule Lemieux.Conversation.Command.Export do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Save chat as Markdown",
+        group: "Session",
+        intent: :review,
+        note: "Save the conversation as Markdown. Check the destination before writing.",
+        syntax: "[PATH]",
+        example: "notes/session.md"
+      },
       name: "export",
       description: "write this conversation to a Markdown file",
       accepts_arguments?: true,
@@ -62,14 +70,17 @@ defmodule Lemieux.Conversation.Command.Export do
     end
   end
 
-  defp target(host, snapshot, nil) do
-    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M%S")
-    name = "#{Shorthand.of(snapshot.id)}-#{stamp}.md"
-
-    Path.join(host.export_dir || Path.expand("~/.lmx/exports"), name)
-  end
-
+  defp target(host, snapshot, nil), do: default_path(snapshot.id, host.export_dir)
   defp target(host, _snapshot, path), do: Path.expand(path, Dispatch.cwd(host))
+
+  @doc "Resolve a default name once so a preview and a later exclusive write agree."
+  @spec default_path(id :: String.t(), export_dir :: Path.t() | nil) :: Path.t()
+  def default_path(id, export_dir) do
+    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M%S")
+    name = "#{Shorthand.of(id)}-#{stamp}.md"
+
+    Path.expand(name, export_dir || Path.expand("~/.lmx/exports"))
+  end
 
   defp absent(target) do
     if File.exists?(target),

@@ -24,8 +24,8 @@ An embedding host passes servers through the
 Any one of these adds a server:
 
 - In the terminal UI, type `/mcp`, press `a`, and answer the questions.
-  The server is saved to your own `"mcp_servers"` unless you choose the
-  repository's `.mcp.json`.
+  Select **My settings**, **This repository** or **This session**. If no
+  personal config is available, the initial choice is **This session**.
 - Copy the servers you already set up for Claude Code or Codex:
   `lmx mcp import claude` or `lmx mcp import codex`
   ([Importing servers](#importing-servers-from-claude-code-and-codex)).
@@ -300,13 +300,26 @@ connected, needs sign-in, failed), discovered tools, reconnect actions and
 errors stay in the panel. Servers connect in the background when a session
 starts, with `interactive_auth: false`, so a server that needs OAuth consent is
 shown as needing sign-in instead of holding startup; reconnecting it from the
-panel runs the browser flow. The panel's add form (`a`) saves to your own
-`"mcp_servers"` by default, or to the repository's `.mcp.json` if you
-choose. It stores a secret-looking header or environment value as a
-`${NAME}` reference, and names the variables to export before the next
-session. `/mcp add PATH` adds the servers in a configuration file to the
-current session only, and `/mcp remove NAME` takes one out of it. Saved
-`.mcp.json` changes preserve unrelated configuration. Remote descriptors
+panel runs the browser flow.
+
+Use `a` to open the add form. **My settings** saves to your
+`"mcp_servers"`, **This repository** writes to the displayed `.mcp.json`
+and **This session** connects once without saving. Review the destination
+before confirming. With `--config none` the form defaults to a one-time
+connection. A saved server stores a secret-looking header or environment
+value as a `${NAME}` reference, and the form names the variables to export
+before the next session.
+
+`/mcp list` opens the panel. `/mcp add PATH` loads a configuration file
+for the current session only. `/mcp remove NAME` removes one server from
+that session. `/mcp reconnect [NAME]` retries one server or all of them.
+Reconnecting by name selects that server, so `o` can turn it back on if
+it was disabled. After an import or a bulk reconnect, the panel counts
+connection errors and selects the first affected server that failed.
+In the panel, `d` removes the selection from the session while Shift-D
+deletes it from the displayed project file. Review the full notice, then
+repeat the key to confirm or use Esc to cancel. Saved `.mcp.json` changes
+preserve unrelated configuration. Remote descriptors
 retain their origin and pass through the same
 [governed tool contract](tool-contracts.md#mcp-preservation) as native tools.
 An advertised tool is not permission to execute it.

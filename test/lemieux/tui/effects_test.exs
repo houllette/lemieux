@@ -61,11 +61,15 @@ defmodule Lemieux.TUI.EffectsTest do
   test "catalog status belongs to the currently selected model, provider and effort" do
     state = tui(models: ["test:one", "test:two"], providers: ["test"], efforts: ["low", "high"])
     state = put_in(state.conversation.model, "test:one")
-    assert lmx_text(perform(state, :model_status)) =~ "model: one · 2 available"
-    assert lmx_text(perform(state, :provider_status)) =~ "provider: test · 1 available"
-    assert lmx_text(perform(state, :reasoning_effort_status)) =~ "2 available · type /effort"
+    model = screen(perform(state, :model_status))
+    assert model =~ "Model  one"
+    assert model =~ "2 available for this provider"
+    provider = screen(perform(state, :provider_status))
+    assert provider =~ "Provider  test"
+    assert provider =~ "1 available · /provider"
+    assert screen(perform(state, :reasoning_effort_status)) =~ "2 available · /effort"
     none = put_in(state.catalog.efforts, [])
-    assert lmx_text(perform(none, :reasoning_effort_status)) =~ "no reasoning effort levels"
+    assert screen(perform(none, :reasoning_effort_status)) =~ "No reasoning effort levels"
   end
 
   test "session changes respect host capabilities and an outstanding switch" do
@@ -233,20 +237,30 @@ defmodule Lemieux.TUI.EffectsTest do
   end
 
   describe "/help" do
-    test "lists the key bindings after the commands" do
-      text = tui() |> command("/help") |> lmx_text()
+    test "puts navigation and editor bindings in the Keys section" do
+      state = tui() |> command("/help") |> press("tab")
+      assert state.modal.tab == "Keys"
 
-      assert position(text, "/model") < position(text, "Keys")
-      assert text =~ ~r/ctrl-c\s+cancel the turn/
-      assert text =~ ~r/!command\s+run a shell command/
+      assert Enum.any?(
+               state.modal.rows,
+               &(&1.label == "ctrl-c" and &1.summary =~ "cancel the turn")
+             )
+
+      assert Enum.any?(
+               state.modal.rows,
+               &(&1.label == "!command" and &1.summary =~ "run a shell command")
+             )
     end
 
     # The configured table, so a remapped key is listed where it now is.
     test "lists a remapped key where the host put it" do
       keys = Keys.from_map!(%{"ctrl-x" => "interrupt"})
-      text = tui(keys: keys) |> command("/help") |> lmx_text()
+      state = tui(keys: keys) |> command("/help") |> press("tab")
 
-      assert text =~ ~r/ctrl-c, ctrl-x\s+cancel the turn|ctrl-x, ctrl-c\s+cancel the turn/
+      assert Enum.any?(
+               state.modal.rows,
+               &(&1.label == "ctrl-c, ctrl-x" and &1.summary =~ "cancel the turn")
+             )
     end
   end
 end

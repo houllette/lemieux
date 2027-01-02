@@ -76,6 +76,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Style
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Messages
     alias Lemieux.TUI.Activity
     alias Lemieux.TUI.Cost
     alias Lemieux.TUI.Responsive
@@ -121,6 +122,9 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       * `:draft?` and `:queued?` — whether the composer has an active message
         or one staged for the next turn. The shipped row shows the keys for
         steering, staging, revising, and unstaging while work is active.
+      * `:command?` — the draft starts with a slash. The command picker
+        owns the key hints while it is open. Submitting a completed
+        command also has its own meaning during a turn.
       * `:queued_count` — how many messages are staged, up to nine.
       * `:revising` — the queue slot currently being edited, if any.
       * `:feedback` — a short-lived result of a local screen action, such as
@@ -153,6 +157,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
             phase: phase() | nil,
             delegation: %{count: non_neg_integer(), bytes: non_neg_integer()} | nil,
             draft?: boolean(),
+            command?: boolean(),
             queued?: boolean(),
             queued_count: non_neg_integer(),
             revising: pos_integer() | nil,
@@ -185,6 +190,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
               phase: nil,
               delegation: nil,
               draft?: false,
+              command?: false,
               queued?: false,
               queued_count: 0,
               revising: nil,
@@ -464,13 +470,20 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     def screen(%__MODULE__{revising: number}) when is_integer(number),
       do: "editing queued ##{number} · Enter/Tab save in place · Esc restore"
 
-    def screen(%__MODULE__{busy?: true, queued?: true, draft?: true, queued_count: count}),
-      do: "Enter steer · Tab queue (#{count}/9) · Alt+1–9 select, Alt+E revise / Alt+U unstage"
+    def screen(%__MODULE__{
+          busy?: true,
+          queued?: true,
+          draft?: true,
+          command?: false,
+          queued_count: count
+        }),
+        do: "Enter steer · Tab queue (#{count}/9) · Alt+1–9 select, Alt+E revise / Alt+U unstage"
 
     def screen(%__MODULE__{busy?: true, queued?: true, queued_count: count}),
-      do: "#{count} queued for next turns · Alt+1–9 select, Alt+E revise / Alt+U unstage"
+      do:
+        "#{count} queued for next #{Messages.plural(count, "turn")} · Alt+1–9 select, Alt+E revise / Alt+U unstage"
 
-    def screen(%__MODULE__{busy?: true, draft?: true}),
+    def screen(%__MODULE__{busy?: true, draft?: true, command?: false}),
       do: "Enter steer · Tab queue for next turn"
 
     def screen(%__MODULE__{queued?: true, queued_count: count}),

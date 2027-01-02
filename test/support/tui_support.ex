@@ -49,8 +49,25 @@ defmodule Lemieux.TUI.TestSupport do
     Enum.join(lines, "\n")
   end
 
+  @doc "Deliver just the deferred read for this inspector, through the application's real router."
+  @spec report_reply(state :: TUI.t()) :: TUI.t()
+  def report_reply(%{modal: %{token: token}} = state) do
+    assert_receive {:inspector_result, ^token, _} = message
+    assert {:noreply, result} = TUI.handle_info(message, state)
+    result
+  end
+
   @spec command(state :: TUI.t(), line :: String.t()) :: TUI.t()
   def command(state, line), do: state |> type(line) |> press("enter")
+
+  @doc "Deliver one session-bound workflow answer exactly as the terminal runtime does."
+  @spec workflow_reply(state :: TUI.t()) :: {term(), TUI.t()}
+  def workflow_reply(%{history: %{dispatch: %{waiting: {:workflow, task}}}} = state) do
+    ref = task.ref
+    assert_receive {^ref, answer}
+    assert {:noreply, next} = TUI.handle_info({ref, answer}, state)
+    {answer, next}
+  end
 
   @spec first_run_panel(first_run :: map(), session :: pid() | nil) :: TUI.t()
   def first_run_panel(first_run, session \\ nil) do
@@ -456,6 +473,7 @@ defmodule Lemieux.TUI.TestSupport do
         :title,
         :cwd,
         :mcp_config,
+        :config_path,
         :environment,
         :providers,
         :models,
@@ -519,8 +537,14 @@ defmodule Lemieux.TUI.TestSupport do
         # independent of row tinting; rendering tests inspect the real widget.
         items =
           Enum.map(list.items, fn
-            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: label}]} -> label
-            item -> item
+            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: label}]} ->
+              label
+
+            %ExRatatui.Text.Line{spans: [%ExRatatui.Text.Span{content: "/" <> _} | _]} = line ->
+              line_text(line) |> String.trim_trailing()
+
+            item ->
+              item
           end)
 
         %{list | items: items}

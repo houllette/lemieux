@@ -424,11 +424,19 @@ never credentials or broader host authority.
 
 ## Reviewing a selected change
 
-`/review` reviews tracked working changes against HEAD. `/review staged`
-selects the index; `/review commit REF` selects that commit (including an
-initial commit); `/review range BASE..HEAD` selects changes between two
-resolved commits. `/review end` leaves review mode. The selected target,
-resolved identities and diff digest remain in the session document.
+In the terminal UI, `/review` opens a target picker. Choose an action
+to start a model review, edit a revision, inspect the last report locally
+or end review. Esc closes the picker without starting a turn.
+
+Explicit targets run directly. `/review working` reviews tracked changes
+against HEAD. `/review staged` selects the index. `/review commit REF`
+selects that commit (including an initial commit). `/review range BASE..HEAD`
+selects changes between two resolved commits. The selected target, resolved
+identities and diff digest remain in the session document.
+
+An empty selection returns a local message and leaves the existing
+workflow alone. No model request is made. `/review end` leaves only an
+active review, and `/plan end` leaves only planning.
 
 Diff collection uses a private Git directory that cannot execute repository
 hooks, filters or diff drivers. Diffs larger than 48,000 bytes are refused with a
@@ -440,9 +448,14 @@ evidence; a model's report is not independent verification.
 
 Review final answers use a JSON findings schema: `summary` and `findings`,
 with severity (P0–P3), file, positive line number, explanation and evidence
-for each finding. `/review report` reads the validated or invalid report,
-including the selected diff digest and prompt identity. An empty findings
-array is valid. Schema validity says the report has the required structure;
+for each finding. The terminal shows the summary, count and highest-priority
+finding when the response matches a validated report, including after
+resume. The original answer remains in the transcript for `/copy source`
+and export. `/review report` reads the latest validated or invalid report,
+including the selected diff digest and prompt identity. In the terminal UI,
+Tab switches between the summary, any findings ordered by severity and
+copyable raw JSON. Read the cited evidence alongside each finding. An
+empty findings array is valid. Schema validity checks the structure.
 `verification: model_reported` keeps its conclusions distinct from an
 independently executed check. Invalid reports receive no automatic paid repair.
 

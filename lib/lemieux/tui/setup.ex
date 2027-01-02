@@ -48,6 +48,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           defaults.references
           | cwd: Keyword.get(opts, :cwd),
             home: Keyword.get_lazy(opts, :home, &System.user_home/0),
+            personal_dir: Keyword.get(opts, :personal_dir),
             mcp_config: Keyword.get(opts, :mcp_config),
             environment: Keyword.get(opts, :environment),
             # The person's own settings file, where `/mcp add` saves a server

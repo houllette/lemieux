@@ -9,12 +9,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     makes late replies harmless. Display paths escape controls and retain the
     raw Git path separately, including renames and literal pathspec syntax.
     """
-    alias ExRatatui.Event.Key
+    alias ExRatatui.Event.{Key, Mouse}
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Conversation.Command.Diff
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Art, Blocks, Modal, RichText, Screen, Takeover}
+    alias Lemieux.TUI.{Art, Blocks, Lifecycle, Modal, Screen}
+    alias Lemieux.TUI.DiffPanel.View
+    alias Lemieux.TUI.Wizard.Input
 
     @doc false
     @spec open(state :: TUI.t()) :: TUI.t()
@@ -68,18 +69,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       paths = Enum.map(files, & &1.tree_path)
       selected = List.first(paths)
 
+      # The ASCII component normalizes whitespace around path components.
+      # Fall back to a literal list if that would change a file's identity.
       tree =
-        if paths != [],
-          do:
-            Art.new("file-tree", %{
+        if paths != [] and Enum.all?(paths, &literal_path?/1) do
+          Art.new(
+            "file-tree",
+            Map.merge(size(state), %{
               paths: paths,
               walk: false,
-              root: "changes since HEAD",
+              root: "Working tree",
               open: TUI.A2UI.folders(paths),
-              cursor: selected,
-              cols: 40,
-              rows: max(min(state.terminal.height - 6, 100), 4)
+              cursor: selected
             })
+          )
+        end
 
       notice = file_count(files, result.omitted)
 
@@ -118,73 +122,92 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def answer(state, _stale), do: state
 
+    defp literal_path?(path),
+      do: path |> String.split("/") |> Enum.all?(&(String.trim(&1) == &1))
+
     @doc false
     @spec key(event :: Key.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
-    def key(%Key{code: code, modifiers: []}, state) when code in ["q", "esc"],
-      do: {:noreply, Modal.close(state)}
-
-    def key(%Key{code: "r", modifiers: []}, state), do: {:noreply, open(state)}
-
-    def key(%Key{code: code, modifiers: []}, %{modal: %{view: :preview}} = state)
-        when code in ["left", "backspace", "tab"],
-        do: {:noreply, put_in(state.modal.view, :tree)}
-
-    def key(%Key{code: code, modifiers: []}, %{modal: %{view: :preview}} = state) do
-      width = max(state.terminal.width - 4, 1)
-      rows = length(RichText.lines(state.modal.preview, width, Screen.theme(state)))
-
-      by =
-        case code do
-          "up" -> -1
-          "down" -> 1
-          "page_up" -> -page(state)
-          "page_down" -> page(state)
-          "home" -> -state.modal.offset
-          "end" -> rows
-          _other -> 0
-        end
-
-      offset = (state.modal.offset + by) |> max(0) |> min(max(rows - page(state), 0))
-      {:noreply, put_in(state.modal.offset, offset)}
+    def key(event, state) do
+      action = Input.action(event, state)
+      {:noreply, act(state, control(action, event))}
     end
 
-    def key(%Key{code: code, modifiers: []} = event, state) when code in ["enter", "tab"] do
-      case Enum.find(state.modal.files, &(&1.tree_path == state.modal.selected)) do
-        nil -> move(event, state)
-        file -> {:noreply, preview(state, file)}
+    defp control(:edit, %Key{code: "q", modifiers: []}), do: :cancel
+    defp control(:edit, %Key{code: "r", modifiers: [], kind: "press"}), do: :refresh
+    defp control(:edit, %Key{code: "backspace", modifiers: []}), do: :back
+
+    defp control(:edit, %Key{code: code, modifiers: []}) when code in ["home", "end", " "],
+      do: code
+
+    defp control(action, _) when action in [:up, :down, :page_up, :page_down, :left, :right],
+      do: Atom.to_string(action)
+
+    defp control(action, _), do: action
+
+    @doc false
+    @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def mouse(%Mouse{kind: "down", button: "left"} = event, state),
+      do: {:noreply, act(state, View.hit(state, event))}
+
+    def mouse(%Mouse{kind: "scroll_" <> direction}, state) when direction in ["up", "down"],
+      do: {:noreply, Enum.reduce(1..3, state, fn _, s -> act(s, direction) end)}
+
+    def mouse(_, state), do: {:noreply, state}
+
+    defp act(state, action) when action in [:cancel, :interrupt], do: Modal.close(state)
+    defp act(state, :refresh), do: open(state)
+
+    defp act(%{modal: %{view: :preview} = modal} = state, action)
+         when action in [:enter, :tab, :back, "left"],
+         do: put_in(state.modal, %{modal | view: :tree, offset: 0, pending: nil, preview: []})
+
+    defp act(%{modal: %{view: :preview}} = state, action) do
+      view = View.page(state)
+      rows = length(View.patch(state, view))
+      last = max(0, rows - view.page)
+      offset = min(state.modal.offset, last)
+      put_in(state.modal.offset, fallback_index(action, offset, last + 1, view.page))
+    end
+
+    defp act(state, action) when action in [:enter, :tab] do
+      if View.page(state).visible? do
+        case Enum.find(state.modal.files, &(&1.tree_path == state.modal.selected)) do
+          nil -> act(state, "enter")
+          file -> preview(state, file)
+        end
+      else
+        state
       end
     end
 
-    def key(event, state), do: move(event, state)
+    defp act(state, {:select, index}),
+      do: put_in(state.modal.selected, Enum.at(state.modal.files, index).tree_path)
 
-    defp move(%Key{code: code, modifiers: []}, %{modal: %{tree: tree}} = state)
-         when not is_nil(tree), do: move_tree(state, tree, code)
+    defp act(state, {:click, _, _} = event), do: move_tree(state, state.modal.tree, event)
 
-    defp move(%Key{code: code, modifiers: []}, %{modal: %{tree: nil, files: files}} = state)
-         when files != [] do
+    defp act(%{modal: %{tree: tree}} = state, code) when not is_nil(tree) and is_binary(code),
+      do: move_tree(state, tree, {:key, code})
+
+    defp act(%{modal: %{files: files}} = state, code) when files != [] and is_binary(code) do
       index = Enum.find_index(files, &(&1.tree_path == state.modal.selected)) || 0
-      next = fallback_index(code, index, length(files), page(state))
-      {:noreply, put_in(state.modal.selected, Enum.at(files, next).tree_path)}
+      next = fallback_index(code, index, length(files), View.page(state).page)
+      act(state, {:select, next})
     end
 
-    defp move(_event, state), do: {:noreply, state}
+    defp act(state, _), do: state
 
-    # In an ExRatatui-only host Art.event/2 can only return :ignore. Keep the
-    # ASCII tree branch out of that build rather than compiling unreachable
-    # event clauses; its nil tree uses the ordinary list navigation above.
     if Code.ensure_loaded?(Ascii.ExRatatui) do
-      defp move_tree(state, tree, code) do
-        case Art.event(tree, {:key, code}) do
+      defp move_tree(state, tree, event) do
+        case Art.event(tree, event) do
           {:ok, tree} ->
-            {:noreply,
-             put_in(state.modal, %{state.modal | tree: tree, selected: tree.options.cursor})}
+            put_in(state.modal, %{state.modal | tree: tree, selected: tree.options.cursor})
 
           :ignore ->
-            {:noreply, state}
+            state
         end
       end
     else
-      defp move_tree(state, _tree, _code), do: {:noreply, state}
+      defp move_tree(state, _tree, _event), do: state
     end
 
     defp fallback_index("up", index, _count, _page), do: max(index - 1, 0)
@@ -202,13 +225,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec resize(state :: TUI.t()) :: TUI.t()
     def resize(%TUI{modal: %{kind: :diff, tree: tree}} = state) when not is_nil(tree),
-      do:
-        put_in(
-          state.modal.tree,
-          Art.update(tree, %{rows: max(min(state.terminal.height - 6, 100), 4)})
-        )
+      do: put_in(state.modal.tree, Art.update(tree, size(state)))
 
     def resize(state), do: state
+
+    defp size(state) do
+      body = View.page(state).body
+      %{rows: max(body.height, 4), cols: max(min(body.width, 200), 12)}
+    end
 
     defp preview(state, file) do
       token = make_ref()
@@ -231,12 +255,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       app = self()
       environment = state.references.environment || Lemieux.Environment.local()
       cwd = state.references.cwd || "."
-      task = fn -> send(app, work.(environment, cwd)) end
-
-      if state.resume.task_supervisor,
-        do: Task.Supervisor.start_child(state.resume.task_supervisor, task),
-        else: Task.start_link(task)
-
+      Lifecycle.start_work(state, fn -> send(app, work.(environment, cwd)) end)
       state
     end
 
@@ -246,55 +265,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
-    def render(state, panes) do
-      area = Takeover.area(panes, state.terminal.height)
-
-      inner = %Rect{
-        x: area.x + min(2, max(area.width - 1, 0)),
-        y: area.y + min(1, max(area.height - 1, 0)),
-        width: max(area.width - 4, 1),
-        height: max(area.height - 3, 1)
-      }
-
-      lines =
-        case state.modal.view do
-          :preview ->
-            RichText.lines(state.modal.preview, inner.width, Screen.theme(state))
-
-          :tree ->
-            paths = Enum.map_join(state.modal.files, "\n", & &1.display)
-
-            Art.lines(
-              state.modal.tree,
-              state.modal.notice <> "\n" <> paths,
-              inner.width,
-              Screen.theme(state)
-            )
-        end
-
-      text = %Paragraph{text: lines, wrap: false, scroll: {state.modal.offset, 0}}
-
-      footer = %Paragraph{
-        text: footer(state.modal, inner.width)
-      }
-
-      Takeover.frame(area, " /diff · #{state.modal.view} ") ++
-        [
-          {text, inner},
-          {footer,
-           %Rect{x: inner.x, y: area.y + max(area.height - 2, 0), width: inner.width, height: 1}}
-        ]
-    end
-
-    defp page(state), do: max(state.terminal.height - 6, 1)
-
-    defp footer(_modal, width) when width < 40, do: "Enter/Tab · q close"
-
-    defp footer(%{view: :preview}, _width),
-      do: "←/Tab tree · ↑↓ scroll · PgUp/PgDn page · r refresh · q close"
-
-    defp footer(modal, _width),
-      do: modal.notice <> " · ↑↓ files · Enter patch · r refresh · q close"
+    def render(state, panes), do: View.render(state, panes)
 
     defp display_path(path),
       do:

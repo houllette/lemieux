@@ -28,6 +28,13 @@ defmodule Lemieux.Conversation.Command.Redo do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Reapply an undone change",
+        group: "Changes",
+        intent: :review,
+        note: "Preview the files from the last undo. Later edits can block a restore.",
+        syntax: "[--force]"
+      },
       name: "redo",
       description: "take back the last /undo",
       accepts_arguments?: true,

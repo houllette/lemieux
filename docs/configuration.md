@@ -1186,6 +1186,9 @@ terminal UI names the file. Your own files are read only where `lmx` has a
 state directory, so `--config none` without `LMX_HOME` reads none of them.
 `/init` asks the agent to draft an `AGENTS.md`, and `/memory TEXT` appends a
 line to your memory file (`/memory --project TEXT` to the repository's).
+Use `/memory` to compare the paths before writing. With personal files
+disabled, `/memory TEXT` explains why it cannot save the line. It leaves
+the repository file alone.
 
 **`@path` imports.** A `CLAUDE.md` or `CLAUDE.local.md` can import other files
 with `@path`, as Claude Code reads them: up to five levels deep, relative to
@@ -1703,16 +1706,18 @@ names, description, input schema and availability. Arrow keys and PgUp/PgDn
 scroll details; Esc returns through tools to servers while keeping selection.
 Connection states and discovery exclusions explain unavailable tools. Inspecting
 reads the session's catalog without invoking tools or refreshing discovery;
-`r` explicitly reconnects. `a` adds a server through a
-short questionnaire, saved to your `"mcp_servers"` by default or to the
-repository's `.mcp.json`; a header or environment value that looks secret is
-saved as a `${NAME}` reference, never as written. Saving continues into
+`r` explicitly reconnects. Press `a` to add a server. Review the exact
+personal or repository path, or select **This session** for a one-time
+connection. Without a personal config file, the form defaults to this
+session. Saved servers represent secret-looking headers and environment
+values with `${NAME}` references. Saving continues into
 connection, browser authorization when required, and tool discovery without
 a separate reconnect. Existing credentials are reused. The screen remains
 responsive during sign-in, and failed sign-in keeps the saved configuration.
 Background startup never opens a browser. `r` reconnects the selected
 server, `o` turns it on or off for the session, `d` twice removes it from the
-session, and Shift-D twice deletes it from its file.
+session, and Shift-D twice deletes it from the displayed project file.
+Read the full confirmation before repeating the key.
 
 ### Repository MCP servers wait for trust
 

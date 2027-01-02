@@ -12,9 +12,10 @@ defmodule Lemieux.Conversation.Command.Builtin do
   Everyday first — which model, which session, keeping the context in
   check, stopping and retrying, seeing and undoing what the agent did —
   then the settings, then the switches a person uses once a week, then the
-  research tooling, which a person reaches for deliberately. `/help` and
-  the completion menu both read this order, and a menu that opened on
-  `/reflect` taught people it was the command to reach for.
+  research tooling, which a person reaches for deliberately. Text help
+  reads this order. The terminal presents a shorter opening list and
+  groups the same permitted commands by task. Neither presentation
+  changes how a typed command resolves.
 
   ## What is not here
 

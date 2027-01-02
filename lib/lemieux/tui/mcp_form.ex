@@ -9,11 +9,11 @@ defmodule Lemieux.TUI.MCPForm do
   alias Lemieux.TUI.Wizard
 
   @doc "Starts the name and transport tabs."
-  @spec new() :: map()
-  def new do
+  @spec new(destinations :: map()) :: map()
+  def new(destinations \\ %{"session" => :session}) do
     %{questions: initial_questions()}
     |> QuestionFlow.new("")
-    |> Map.merge(%{kind: :mcp, transport: nil, notice: nil})
+    |> Map.merge(%{kind: :mcp, transport: nil, notice: nil, destinations: destinations})
   end
 
   @doc "Adds transport-specific tabs after a single transport choice."
@@ -22,7 +22,11 @@ defmodule Lemieux.TUI.MCPForm do
     [transport] = get_in(flow.answers, ["transport", "selected"])
 
     questions =
-      %{questions: initial_questions() ++ transport_questions(transport) ++ [scope_question()]}
+      %{
+        questions:
+          initial_questions() ++
+            transport_questions(transport) ++ [scope_question(flow.destinations)]
+      }
       |> QuestionFlow.new("")
       |> Map.fetch!(:questions)
 
@@ -54,6 +58,15 @@ defmodule Lemieux.TUI.MCPForm do
 
       _ ->
         QuestionFlow.summary(flow, question)
+    end
+  end
+
+  def summary(flow, %{id: "scope"}) do
+    case scope(flow) do
+      "session" -> "This session · no file written"
+      "personal" -> "My settings · " <> flow.destinations["personal"]
+      "project" -> "This repository · " <> flow.destinations["project"]
+      nil -> "Choose a destination"
     end
   end
 
@@ -120,19 +133,12 @@ defmodule Lemieux.TUI.MCPForm do
     end
   end
 
-  @doc """
-  Where the reviewed server is saved: `"personal"` — the person's own
-  configuration, which every repository shares and none can read — or
-  `"project"`, the repository's `.mcp.json`, which anybody who clones it
-  gets. Personal is the default, because a server somebody adds for
-  themselves is theirs, and a repository file with their credentials in it
-  is one commit away from being everybody's.
-  """
-  @spec scope(flow :: map()) :: String.t()
+  @doc "Only a staged, explicit scope can select a destination."
+  @spec scope(flow :: map()) :: String.t() | nil
   def scope(flow) do
     case get_in(flow.answers, ["scope", "selected"]) do
-      ["project"] -> "project"
-      _personal -> "personal"
+      [id] when is_map_key(flow.destinations, id) -> id
+      _ -> nil
     end
   end
 
@@ -208,26 +214,33 @@ defmodule Lemieux.TUI.MCPForm do
     |> then(&"MCP_#{&1}")
   end
 
-  defp scope_question do
+  defp scope_question(destinations) do
+    # A project file can be committed. It must never be the default merely
+    # because an embedded host or --config none has no personal settings.
+    {order, note} =
+      if destinations["personal"] do
+        {~w(personal project session), "Connect once without saving"}
+      else
+        {~w(session project), "Personal settings unavailable · no file written"}
+      end
+
     %{
       question_id: "scope",
       question: "Where should this server be saved?",
       type: "single_choice",
       allow_other?: false,
-      options: [
-        %{
-          id: "personal",
-          label: "My settings",
-          description: "~/.lmx/config.json: yours, in every repository"
-        },
-        %{
-          id: "project",
-          label: "This repository",
-          description: ".mcp.json: anybody who clones it gets it"
-        }
-      ]
+      options: for(id <- order, path = destinations[id], do: option(id, path, note))
     }
   end
+
+  defp option("session", :session, note),
+    do: %{id: "session", label: "This session", description: note}
+
+  defp option("personal", path, _),
+    do: %{id: "personal", label: "My settings", description: "All repositories · #{path}"}
+
+  defp option("project", path, _),
+    do: %{id: "project", label: "This repository", description: "May be shared · #{path}"}
 
   defp json_answer(value, default, valid?, description) do
     value = if String.trim(value) == "", do: JSON.encode!(default), else: String.trim(value)

@@ -22,6 +22,14 @@ defmodule Lemieux.Conversation.Command.Deny do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Decline a waiting tool call",
+        group: "Activity",
+        intent: :act,
+        note: "Refuse the oldest waiting call. A reason is returned to the model.",
+        syntax: "[CALL_ID | all] [REASON]",
+        example: "all Wrong workspace"
+      },
       name: "deny",
       description: "refuse a tool call that is waiting for approval, with a reason",
       accepts_arguments?: true,

@@ -87,6 +87,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               base ++ question_panel(form, panes, state)
 
             {nil, flow} ->
+              flow = Map.put(flow, :submit_label, Input.submit_label(state))
               base ++ MCPPanel.render(flow, panes, accent(state), theme(state))
 
             {flow, _mcp_flow} ->
@@ -693,6 +694,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> String.replace(~r/[\x{00}-\x{1f}\x{7f}-\x{9f}]/u, "?")
     end
 
+    @doc "Display multiline results with line breaks intact and other controls made visible."
+    @spec printable_lines(text :: String.t()) :: String.t()
+    def printable_lines(text) do
+      text
+      |> String.replace("\t", "  ")
+      |> String.split("\n")
+      |> Enum.map_join("\n", &printable/1)
+    end
+
     @doc """
     `path` for a person to recognise in at most `columns` columns.
 
@@ -1003,6 +1013,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp status_snapshot(state, area) do
+      draft = String.trim(ExRatatui.textarea_get_value(state.input))
+
       Status.new(
         Map.to_list(activity(state)) ++
           [
@@ -1015,7 +1027,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             conversation: state.conversation,
             compact_at: state.status.compact_at,
             name: name(state),
-            draft?: String.trim(ExRatatui.textarea_get_value(state.input)) != "",
+            draft?: draft != "",
+            command?: String.starts_with?(draft, "/"),
             queued?: state.history.queued != [],
             queued_count: length(state.history.queued),
             revising: state.history.revising,

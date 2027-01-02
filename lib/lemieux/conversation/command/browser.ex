@@ -11,6 +11,12 @@ defmodule Lemieux.Conversation.Command.Browser do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        label: "Configure browser access",
+        group: "Tools",
+        intent: :inspect,
+        note: "Review the browser engine, permitted destinations and limits for this session."
+      },
       name: "browser",
       description: "enable or configure browser access, engine and origins",
       action: :browser_settings

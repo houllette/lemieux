@@ -908,6 +908,7 @@ defmodule Lemieux.TUI.SessionsTest do
                calls: %{},
                outputs: %{},
                approvals: %{},
+               denial_target: nil,
                permissions: %{},
                question_flow: nil,
                mcp_flow: nil,

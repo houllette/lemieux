@@ -134,6 +134,9 @@ defmodule Lemieux.Conversation.Dispatch do
       or `nil` for a screen with nothing mounted yet.
     * `:id` — its id, which a feedback submission is filed under.
     * `:say`, `:write`, `:fold`, `:run`, `:react` — see the moduledoc.
+    * `:result` — an optional callback taking state, a command value and
+      an optional hint. A host showing the command name separately can
+      display these directly. Omit it to keep the ordinary text replies.
     * `:clipboard` — where `/copy` puts the text, answering `:ok` or
       `{:error, reason}`; `nil` when the transport has none.
     * `:discovered` — model specs the host found that the session's own
@@ -179,11 +182,14 @@ defmodule Lemieux.Conversation.Dispatch do
     * `:export_dir` — where a bare `/export` writes. `nil` is `~/.lmx/exports`.
     * `:personal_dir` — the directory whose `MEMORY.md` `/memory` appends to.
       `nil` is `~/.lmx`, where workspace discovery reads it from.
+      Set `:disabled` to decline personal appends when the host has opted
+      out of personal workspace discovery.
   """
   @type t :: %__MODULE__{
           session: pid() | nil,
           id: String.t() | nil,
           say: (acc(), String.t() -> acc()),
+          result: (acc(), String.t(), String.t() | nil -> acc()) | nil,
           write: (acc(), String.t() -> acc()),
           fold: (acc(), term() -> acc()),
           run: (acc(), (-> term()) -> acc()),
@@ -203,13 +209,14 @@ defmodule Lemieux.Conversation.Dispatch do
           permissions: term() | nil,
           checkpoints: Path.t() | nil,
           export_dir: Path.t() | nil,
-          personal_dir: Path.t() | nil
+          personal_dir: Path.t() | nil | :disabled
         }
 
   @enforce_keys [:say, :write, :fold, :run, :react]
   defstruct session: nil,
             id: nil,
             say: nil,
+            result: nil,
             write: nil,
             fold: nil,
             run: nil,
@@ -288,6 +295,9 @@ defmodule Lemieux.Conversation.Dispatch do
   """
   @spec answer(acc :: acc(), host :: t(), message :: term()) :: acc()
   def answer(acc, host, message)
+
+  def answer(acc, host, {:command_result, text, value, hint}),
+    do: say(acc, host, text, value, hint)
 
   def answer(acc, host, {:copy_result, result}), do: Copy.completed(acc, host, result)
 
@@ -374,6 +384,33 @@ defmodule Lemieux.Conversation.Dispatch do
   @doc "A line of `lmx`'s own, through the host's `:say`."
   @spec say(acc :: acc(), host :: t(), text :: String.t()) :: acc()
   def say(acc, host, text), do: host.say.(acc, text)
+
+  @doc """
+  Deliver a command value and optional next step, or the standalone text
+  when the host has no `:result` callback. Keep the two forms together at
+  the command so a view never has to recover a setting from prose.
+  """
+  @spec say(
+          acc :: acc(),
+          host :: t(),
+          text :: String.t(),
+          value :: String.t(),
+          hint :: String.t() | nil
+        ) :: acc()
+  def say(acc, host, text, value, hint \\ nil)
+  def say(acc, %{result: nil} = host, text, _, _), do: say(acc, host, text)
+  def say(acc, host, _text, value, hint), do: host.result.(acc, value, hint)
+
+  @doc """
+  The deferred form of `say/5` for work passed to `run/3`. Existing hosts
+  still receive `{:said, text}`. Keep the standalone line in a richer reply
+  too, since a host can rebuild its callbacks before `answer/3` runs.
+  """
+  @spec said(host :: t(), text :: String.t(), value :: String.t(), hint :: String.t() | nil) ::
+          {:said, String.t()} | {:command_result, String.t(), String.t(), String.t() | nil}
+  def said(host, text, value, hint \\ nil)
+  def said(%{result: nil}, text, _, _), do: {:said, text}
+  def said(_, text, value, hint), do: {:command_result, text, value, hint}
 
   @doc """
   Runs `Lemieux.Conversation.event/2` over the host's conversation and

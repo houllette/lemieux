@@ -34,6 +34,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
     defp boundary?(_row, nil), do: false
     defp boundary?(_row, {:space, _text}), do: false
+    defp boundary?({:command, _}, _previous), do: true
     defp boundary?({:background_result, _}, _previous), do: true
 
     defp boundary?({:tool_heading, id, _kind, _verb, _subject}, previous),
@@ -56,6 +57,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     defp tool_group?({:subagent_summary, _status, _text}), do: true
     defp tool_group?({:summary, _text}), do: true
     defp tool_group?({:compact_result, _text}), do: true
+    defp tool_group?({:command, _}), do: true
     defp tool_group?(row), do: ToolText.row?(row)
   end
 end

@@ -5,14 +5,14 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
   defmodule Lemieux.TUI.CompletionSources do
     @moduledoc "Produces slash, model, tool and path choices from TUI state snapshots."
 
-    alias ExRatatui.Widgets.SlashCommands
-    alias ExRatatui.Widgets.SlashCommands.Command
     alias Lemieux.CLI.SessionIndex
     alias Lemieux.Conversation
     alias Lemieux.Conversation.Command, as: ConversationCommand
     alias Lemieux.Extensions.Workspace.Skill
     alias Lemieux.ModelSpec
     alias Lemieux.Reference
+    alias Lemieux.TUI.ApprovalReview
+    alias Lemieux.TUI.CommandCatalog
     alias Lemieux.TUI.ModelChoices
     alias Lemieux.TUI.TeamModelChoices
     alias Lemieux.TUI.Theme
@@ -33,8 +33,77 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       # answering both in one `cond` put this function over Credo's
       # complexity bar as the command list grew.
       if Regex.match?(~r/^\s*\/[^\s]*$/, value),
-        do: command_completions(state, value),
-        else: argument_completions(state, value)
+        do: command_menu(state, value).matches,
+        else: arguments(state, value)
+    end
+
+    @dynamic [
+      ConversationCommand.Provider,
+      ConversationCommand.Model,
+      ConversationCommand.Fast,
+      ConversationCommand.Effort,
+      ConversationCommand.Color,
+      ConversationCommand.Theme,
+      ConversationCommand.Tools,
+      ConversationCommand.MCP,
+      ConversationCommand.Resume
+    ]
+
+    # Only the resolved command may supply an argument menu. In particular,
+    # a host can shadow /model without inheriting the provider's catalog.
+    defp arguments(state, "/" <> rest = value) do
+      [name | _] = String.split(rest, ~r/\s+/, parts: 2)
+      module = ConversationCommand.find(state.conversation.commands, name)
+
+      cond do
+        is_nil(module) ->
+          path_completions(state, value)
+
+        not permitted?(module, state) ->
+          []
+
+        module in @dynamic ->
+          permitted(argument_completions(state, value), state, module, value)
+
+        module in [
+          ConversationCommand.AgentMemory,
+          ConversationCommand.Team,
+          ConversationCommand.Approve,
+          ConversationCommand.Deny
+        ] ->
+          permitted(command_completions_for(state, value), state, module, value)
+
+        true ->
+          custom_arguments(state, value)
+      end
+    end
+
+    defp arguments(state, value), do: path_completions(state, value)
+
+    defp permitted?(module, state),
+      do: Conversation.command_decision(state.command_policy, module.spec().action) == :allow
+
+    # Ask only shipped, pure parsers about the concrete value. Host callbacks
+    # need not be safe to invoke while drawing the editor. A denied exact
+    # value must never make a longer match the new default on Enter.
+    defp permitted(choices, state, module, value) do
+      conversation = %{state.conversation | busy?: false}
+
+      {allowed, denied} =
+        Enum.split_with(choices, fn choice ->
+          [_, args] = String.split(choice.value, " ", parts: 2)
+
+          case module.parse(args, conversation) do
+            [action] -> Conversation.command_decision(state.command_policy, action) == :allow
+            _ -> false
+          end
+        end)
+
+      query = value |> String.trim() |> String.downcase()
+
+      if Enum.any?(denied, &(String.downcase(String.trim(&1.value)) == query)),
+        do: [],
+        else: Enum.map(allowed, &Map.put(&1, :picker, module))
     end
 
     defp argument_completions(state, "/provider " <> _rest = value),
@@ -67,7 +136,10 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       do: accent_completions(state, value, "/colour ")
 
     defp argument_completions(state, "/theme " <> _rest = value),
-      do: value_completions(Theme.names(state.themes), value, "/theme ")
+      do:
+        Theme.names(state.themes)
+        |> value_completions(value, "/theme ")
+        |> Enum.map(&Map.put(&1, :preview, :theme))
 
     defp argument_completions(_state, "/tools " <> _rest), do: []
 
@@ -76,10 +148,12 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp argument_completions(state, "/resume " <> _rest = value),
       do: resume_completions(state, value)
 
+    defp argument_completions(state, value), do: custom_arguments(state, value)
+
     # A command with a `completions/2` of its own — `/approve`, or a host's —
     # is asked before the `@` picker, which is what every other argument
     # falls through to.
-    defp argument_completions(state, value) do
+    defp custom_arguments(state, value) do
       case command_completions_for(state, value) do
         [] -> path_completions(state, value)
         completions -> completions
@@ -111,6 +185,10 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp command_completions_for(_state, _value), do: []
 
+    defp command_arguments(module, state, name, typed, _value)
+         when module in [ConversationCommand.Approve, ConversationCommand.Deny],
+         do: ApprovalReview.choices(state.conversation.approvals, name, typed)
+
     defp command_arguments(ConversationCommand.Team, state, name, typed, value) do
       case String.split(typed, ~r/\s+/u, parts: 2) do
         [verb, query] when verb in ["lead", "model"] and not state.conversation.busy? ->
@@ -120,6 +198,15 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
           ConversationCommand.Team.completions(typed, state.conversation)
           |> value_completions(value, "/#{name} ")
           |> Enum.flat_map(&team_argument(state, &1))
+      end
+    end
+
+    defp command_arguments(ConversationCommand.AgentMemory = module, state, name, typed, value) do
+      for item <-
+            value_completions(module.completions(typed, state.conversation), value, "/#{name} ") do
+        if String.starts_with?(item.label, "reindex"),
+          do: Map.put(item, :submit?, item.label == typed),
+          else: item
       end
     end
 
@@ -164,115 +251,26 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp target("model"), do: :model
 
     defp accent_completions(state, value, prefix),
-      do: value_completions(["default" | state.accent_names], value, prefix)
+      do:
+        ["default" | state.accent_names]
+        |> value_completions(value, prefix)
+        |> Enum.map(&Map.put(&1, :preview, :accent))
 
-    defp command_completions(state, value) do
-      %{tab: tab, definitions: definitions, prefix: prefix} = command_menu(state, value)
-      by_name = Map.new(definitions, &{&1.name, &1})
+    @commands_tab "All commands"
 
-      definitions
-      |> Enum.filter(&(&1.tab == tab))
-      |> matched(prefix)
-      # One list within a tab rather than the built-ins followed by the
-      # skills. A skill is a command to whoever typed the slash, and a second
-      # alphabet starting halfway down the menu is worse than no alphabet at
-      # all.
-      |> Enum.sort_by(&String.downcase(&1.name))
-      |> Enum.map(fn command ->
-        # These bare commands act immediately; their arguments are optional.
-        accepts_arguments? =
-          Map.fetch!(by_name, command.name).accepts_arguments? and
-            command.name not in ~w(mcp copy tools fast priority usage resume team plan)
-
-        suffix = if accepts_arguments?, do: " ", else: ""
-
-        %{
-          label: "/#{command.name} — #{command.description}",
-          value: "/#{command.name}#{suffix}",
-          opens_arguments?: accepts_arguments?
-        }
-      end)
-    end
-
-    # The slash menu's tabs. Every skill a person has — their own, the ones
-    # other harnesses keep under `~/.claude` or `~/.codex`, a repository's,
-    # a plugin's — used to land in the one list a bare `/` opened, and a
-    # machine with a few skill packs installed for another agent showed
-    # dozens of them before the first of lmx's own commands (issue #1).
-    # Commands includes the visible registry and bundled skills. External
-    # skills get a tab per source. Without those skills we hide the tabs.
-    @commands_tab "Commands"
-    # The default first, then where a person is likely to look: the
-    # repository they are in, their own skills, the other harnesses', the
-    # system's, the plugins', and the directories a flag added.
-    @tab_order ~w(Commands Project Personal Claude Codex Agents System Plugins --skill-dir)
-
-    @doc """
-    The slash menu's tabs for `value`, a bare `/NAME` prefix, or `nil` when
-    no skills appear outside the Commands tab.
-
-    `:tabs` are the labels in order, `:tab` is the one the menu shows — the
-    one chosen with Shift-Tab or a click, or, when nothing on it matches the
-    prefix, the first tab with a match, so a skill's name typed from the
-    default tab still finds it — and `:rows` is the tallest tab's row count,
-    the one height the menu keeps across tabs.
-    """
-    @spec command_tabs(map(), String.t()) ::
-            %{tabs: [String.t()], tab: String.t(), rows: pos_integer()} | nil
+    @doc "Return the source tabs from the same permitted definitions as completion."
+    @spec command_tabs(state :: map(), value :: String.t()) :: map() | nil
     def command_tabs(state, value) do
       case command_menu(state, value) do
-        %{tabs: []} ->
-          nil
-
-        %{tabs: tabs, tab: tab, definitions: definitions} ->
-          rows =
-            tabs |> Enum.map(fn t -> Enum.count(definitions, &(&1.tab == t)) end) |> Enum.max()
-
-          %{tabs: tabs, tab: tab, rows: rows}
+        %{tabs: [_], matches: []} -> nil
+        menu -> Map.take(menu, [:tabs, :tab, :rows])
       end
     end
 
-    defp command_menu(state, value) do
-      {:command, prefix} = SlashCommands.parse(value)
-      definitions = command_definitions(state)
-      tabs = tabs_of(definitions)
-      chosen = Map.get(state, :command_tab, @commands_tab)
-
-      %{
-        definitions: definitions,
-        prefix: prefix,
-        tabs: tabs,
-        tab: shown_tab(tabs, chosen, definitions, prefix)
-      }
-    end
-
-    defp tabs_of(definitions) do
-      case definitions |> Enum.map(& &1.tab) |> Enum.uniq() do
-        [] -> []
-        [@commands_tab] -> []
-        tabs -> Enum.sort_by(tabs, &tab_rank/1)
-      end
-    end
-
-    defp tab_rank(tab), do: Enum.find_index(@tab_order, &(&1 == tab)) || {length(@tab_order), tab}
-
-    defp shown_tab([], _chosen, _definitions, _prefix), do: @commands_tab
-
-    defp shown_tab(tabs, chosen, definitions, prefix) do
-      match? = fn tab -> matched(Enum.filter(definitions, &(&1.tab == tab)), prefix) != [] end
-
-      cond do
-        chosen in tabs and match?.(chosen) -> chosen
-        chosen in tabs -> Enum.find(tabs, chosen, match?)
-        true -> Enum.find(tabs, hd(tabs), match?)
-      end
-    end
-
-    defp matched(definitions, prefix) do
-      definitions
-      |> Enum.map(&struct!(Command, Map.take(&1, [:name, :aliases, :description])))
-      |> SlashCommands.match_commands(prefix)
-    end
+    @doc false
+    @spec command_menu(state :: map(), value :: String.t()) :: map()
+    def command_menu(state, value),
+      do: CommandCatalog.menu(command_definitions(state), value, state)
 
     # The conversation's registry — host commands included — and then the
     # skills, which are data rather than modules and merge after: a skill
@@ -282,13 +280,20 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     @spec command_definitions(map()) :: [map()]
     def command_definitions(state) do
       builtins = Conversation.commands(state.conversation, state.command_policy)
-      reserved = MapSet.new(Enum.flat_map(builtins, &[&1.name | &1.aliases]))
+      reserved = reserved_names(state.conversation)
 
       skills =
         state.skills
         |> Enum.map(fn skill ->
           %{
             name: Skill.qualified_name(skill),
+            module: nil,
+            guide: %{
+              group: "Skills",
+              intent: :input,
+              syntax: "GOAL",
+              note: "Describe the task. Sending the skill starts a model turn."
+            },
             aliases: [],
             description: skill_description(skill),
             accepts_arguments?: true,
@@ -297,7 +302,30 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
         end)
         |> Enum.reject(&MapSet.member?(reserved, &1.name))
 
-      Enum.map(builtins, &Map.put(&1, :tab, @commands_tab)) ++ skills
+      CommandCatalog.link(Enum.map(builtins, &definition/1)) ++ skills
+    end
+
+    defp definition(spec) do
+      guide =
+        spec.guide ||
+          %{
+            group: "Host",
+            intent: if(spec.accepts_arguments?, do: :input, else: :act),
+            note: "This command is supplied by the current host."
+          }
+
+      spec |> Map.put(:tab, @commands_tab) |> Map.put(:guide, guide)
+    end
+
+    @doc "A hidden or denied command cannot be replaced with a skill of the same name."
+    @spec reserved_names(conversation :: Conversation.t()) :: MapSet.t()
+    def reserved_names(conversation) do
+      conversation.commands
+      |> Enum.flat_map(fn module ->
+        spec = module.spec()
+        [spec.name | Map.get(spec, :aliases, [])]
+      end)
+      |> MapSet.new()
     end
 
     # Where a skill came from, as a tab. The sources are the ones
@@ -342,6 +370,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
       values
       |> Enum.filter(&String.contains?(String.downcase(&1), query))
+      |> Enum.sort_by(&(String.downcase(&1) != query))
       |> Enum.map(&%{label: &1, value: prefix <> &1})
     end
 
@@ -371,16 +400,34 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp resume_completions(state, "/resume " <> query) do
       query = query |> String.downcase() |> String.trim()
 
-      state.resume.sessions
-      |> Enum.reject(&(&1.id == state.id))
-      |> Enum.filter(fn session ->
-        String.contains?(String.downcase(SessionIndex.label(session)), query)
-      end)
-      # The shorthand rather than the id, so what Tab leaves on the line is
-      # also what a person can write down and type again next week.
-      |> Enum.map(
-        &%{label: SessionIndex.label(&1), value: "/resume #{SessionIndex.shorthand(&1)}"}
-      )
+      sessions = state.resume.sessions
+      names = Enum.frequencies_by(sessions, &SessionIndex.shorthand/1)
+
+      # Never turn a literal session ID into a match on another preview.
+      if Enum.any?(sessions, &(String.downcase(&1.id) == query)) do
+        []
+      else
+        candidates =
+          for session <- sessions,
+              session.id != state.id,
+              label = SessionIndex.label(session),
+              String.contains?(String.downcase(label), query),
+              do: {session, label}
+
+        candidates
+        |> Enum.sort_by(fn {session, _} ->
+          String.downcase(SessionIndex.shorthand(session)) != query
+        end)
+        |> Enum.map(fn {session, label} -> resume_choice(session, label, names) end)
+      end
+    end
+
+    defp resume_choice(session, label, names) do
+      name = SessionIndex.shorthand(session)
+
+      if names[name] > 1,
+        do: %{label: "#{session.id} · #{label}", value: "/resume #{session.id}"},
+        else: %{label: label, value: "/resume #{name}"}
     end
 
     # Relative to the session's working directory, because that is what the

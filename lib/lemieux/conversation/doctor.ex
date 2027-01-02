@@ -43,6 +43,7 @@ defmodule Lemieux.Conversation.Doctor do
   alias Lemieux.Checkpoint.Git
   alias Lemieux.Clock
   alias Lemieux.Conversation.Dispatch
+  alias Lemieux.Conversation.Messages
   alias Lemieux.Environment
   alias Lemieux.Environment.Local.ExCmd
   alias Lemieux.Environment.Sandbox
@@ -305,31 +306,51 @@ defmodule Lemieux.Conversation.Doctor do
   @doc "The facts as the lines `/doctor` prints."
   @spec format(facts :: facts()) :: String.t()
   def format(facts) when is_map(facts) do
-    [
-      "lmx doctor"
-      | [
-          session_rows(facts[:info]),
-          key_rows(facts[:key]),
-          context_rows(facts[:info]),
-          limit_rows(facts[:info]),
-          cutoff_row(facts[:info]),
-          tool_rows(facts[:info]),
-          mcp_rows(facts[:info]),
-          permission_rows(facts),
-          checkpoint_rows(facts),
-          environment_rows(facts[:environment]),
-          platform_rows(facts[:platform]),
-          extension_rows(facts[:extensions])
-        ]
-        |> List.flatten()
-        |> Enum.reject(&is_nil/1)
-    ]
-    |> Enum.join("\n")
+    lines = Enum.map(rows(facts), &format_row/1)
+    Enum.join(["lmx doctor" | lines], "\n")
   end
 
-  defp row(label, text), do: "  " <> String.pad_trailing(label, 13) <> text
+  defp format_row(%{layout: :subheading} = row),
+    do: String.duplicate(" ", 15) <> row.label <> ": " <> row.value
 
-  defp session_rows({:error, reason}), do: row("session", reason)
+  defp format_row(%{layout: :continuation} = row),
+    do: String.duplicate(" ", 15) <> row.value
+
+  defp format_row(row), do: "  " <> String.pad_trailing(row.label, 13) <> row.value
+
+  @typedoc "A check in display order. Severity is separate from the text a person reads."
+  @type check :: %{
+          label: String.t(),
+          value: String.t(),
+          level: :info | :warning | :error,
+          layout: :heading | :subheading | :continuation
+        }
+
+  @doc "Individual checks for hosts that display a filterable report."
+  @spec rows(facts :: facts()) :: [check()]
+  def rows(facts) do
+    [
+      session_rows(facts[:info]),
+      key_rows(facts[:key]),
+      context_rows(facts[:info]),
+      limit_rows(facts[:info]),
+      cutoff_row(facts[:info]),
+      tool_rows(facts[:info]),
+      mcp_rows(facts[:info]),
+      permission_rows(facts),
+      checkpoint_rows(facts),
+      environment_rows(facts[:environment]),
+      platform_rows(facts[:platform]),
+      extension_rows(facts[:extensions])
+    ]
+    |> List.flatten()
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp row(label, text, level \\ :info, layout \\ :heading),
+    do: %{label: label, value: text, level: level, layout: layout}
+
+  defp session_rows({:error, reason}), do: row("session", reason, :error)
 
   defp session_rows(%{} = info) do
     [
@@ -344,23 +365,25 @@ defmodule Lemieux.Conversation.Doctor do
   defp key_rows({:present, variable}), do: row("key", "#{variable} is set (not verified)")
 
   defp key_rows({:missing, variable}),
-    do: row("key", "missing · set #{variable}, or switch with /provider")
+    do: row("key", "missing · set #{variable}, or switch with /provider", :error)
 
   defp key_rows(:not_required), do: row("key", "not required by this provider")
   defp key_rows(:unknown), do: row("key", "unknown for this provider or route")
   defp key_rows(_missing), do: nil
 
   defp context_rows(%{context_window_known?: false}),
-    do: row("context", "window unknown · planning with a conservative guess")
+    do: row("context", "window unknown · planning with a conservative guess", :warning)
 
   defp context_rows(%{context_window_known?: true}), do: row("context", "window known")
   defp context_rows(_info), do: nil
 
   defp limit_rows(%{} = info) do
+    count = Map.get(info, :requests, 0)
+
     requests =
       case Map.get(info, :max_requests) do
-        nil -> "#{Map.get(info, :requests, 0)} requests, no cap"
-        cap -> "#{Map.get(info, :requests, 0)}/#{cap} requests"
+        nil -> "#{count} #{Messages.plural(count, "request")}, no cap"
+        cap -> "#{count}/#{cap} #{Messages.plural(cap, "request")}"
       end
 
     spend =
@@ -385,8 +408,16 @@ defmodule Lemieux.Conversation.Doctor do
   defp tool_rows(_info), do: nil
 
   defp mcp_rows(%{mcp: [_ | _] = servers}) do
-    [first | rest] = Enum.map(servers, &server/1)
-    [row("mcp", first) | Enum.map(rest, &row("", &1))]
+    for {item, index} <- Enum.with_index(servers) do
+      level =
+        case Map.get(item, :status) do
+          :failed -> :error
+          :needs_auth -> :warning
+          _ -> :info
+        end
+
+      row("mcp", server(item), level, if(index == 0, do: :heading, else: :continuation))
+    end
   end
 
   defp mcp_rows(%{mcp: []}), do: row("mcp", "no servers")
@@ -408,7 +439,9 @@ defmodule Lemieux.Conversation.Doctor do
   defp status(:needs_auth), do: "needs authorization · /mcp to sign in"
   defp status(status), do: status |> to_string() |> String.replace("_", " ")
 
-  defp tools(count) when is_integer(count) and count > 0, do: "#{count} tools"
+  defp tools(count) when is_integer(count) and count > 0,
+    do: "#{count} #{Messages.plural(count, "tool")}"
+
   defp tools(_count), do: nil
 
   defp permission_rows(%{permissions: {mode, []}}), do: row("permissions", mode)
@@ -464,17 +497,28 @@ defmodule Lemieux.Conversation.Doctor do
         else: "process groups: no (a cancelled command may leave children running)"
 
     [
-      row("platform", "#{platform.os} · #{groups}"),
-      row("", "rg: #{found(platform.rg, "grep falls back to git or a directory walk")}"),
-      row("", "git: #{found(platform.git, "/diff and git checkpoints are unavailable")}"),
-      row("", "sandbox: #{sandbox(platform.sandbox)}")
+      row(
+        "platform",
+        "#{platform.os} · #{groups}",
+        if(platform.process_groups?, do: :info, else: :warning)
+      ),
+      executable("rg", platform.rg, "grep falls back to git or a directory walk"),
+      executable("git", platform.git, "/diff and git checkpoints are unavailable"),
+      row(
+        "sandbox",
+        sandbox(platform.sandbox),
+        if(match?({:error, _}, platform.sandbox), do: :warning, else: :info),
+        :subheading
+      )
     ]
   end
 
   defp platform_rows(_missing), do: nil
 
-  defp found(nil, consequence), do: "missing · #{consequence}"
-  defp found(path, _consequence), do: path
+  defp executable(name, nil, consequence),
+    do: row(name, "missing · #{consequence}", :warning, :subheading)
+
+  defp executable(name, path, _), do: row(name, path, :info, :subheading)
 
   defp sandbox({:ok, backend, path}), do: "#{backend} available (#{path})"
   defp sandbox({:error, reason}), do: "unavailable · #{reason}"

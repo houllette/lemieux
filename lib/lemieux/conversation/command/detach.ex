@@ -9,7 +9,18 @@ defmodule Lemieux.Conversation.Command.Detach do
   alias Lemieux.Eval
 
   @impl Lemieux.Conversation.Command
-  def spec, do: %{name: "detach", description: "use this session's node", action: :detach}
+  def spec,
+    do: %{
+      guide: %{
+        label: "Return to the local node",
+        group: "Tools",
+        intent: :act,
+        note: "Return Elixir evaluation to this session’s local node."
+      },
+      name: "detach",
+      description: "use this session's node",
+      action: :detach
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, _conversation), do: [:detach]

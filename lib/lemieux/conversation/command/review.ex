@@ -1,6 +1,6 @@
 defmodule Lemieux.Conversation.Command.Review do
   @moduledoc """
-  `/review [working | staged | commit REF | range BASE..HEAD | end]`.
+  `/review [working | staged | commit REF | range BASE..HEAD | report | end]`.
 
   Captures the selected diff through the checkpoint's private Git directory,
   with no repository hooks, filters, external diff drivers or network fetch.
@@ -18,6 +18,15 @@ defmodule Lemieux.Conversation.Command.Review do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        label: "Review Git changes",
+        group: "Changes",
+        intent: :review,
+        note:
+          "Untracked files are excluded. Limit 48,000 bytes. Use /review end to leave read-only mode.",
+        syntax: "[working | staged | commit REF | range BASE..HEAD | report | end]",
+        example: "staged"
+      },
       name: "review",
       description: "review working, staged, commit or range changes read-only",
       accepts_arguments?: true,
@@ -35,35 +44,75 @@ defmodule Lemieux.Conversation.Command.Review do
     do: Dispatch.say(acc, host, "no session is running")
 
   def perform(acc, host, {:review, target}) do
-    session = host.session
     cwd = Dispatch.cwd(host)
-    Dispatch.run(acc, host, fn -> begin_review(session, cwd, target) end)
+    Dispatch.run(acc, host, fn -> begin_review(host, cwd, target) end)
   end
 
-  defp begin_review(session, _cwd, "end") do
-    case Workflow.enter(session, "idle") do
-      {:ok, _document} -> {:said, "review ended"}
+  defp begin_review(host, _cwd, "end") do
+    case Workflow.leave(host.session, :review) do
+      {:ok, _document} -> Dispatch.said(host, "review ended", "Ended")
+      {:error, :inactive} -> {:said, "No active review. Use /review to choose a target."}
       error -> {:said, "could not end review: #{inspect(error)}"}
     end
   end
 
-  defp begin_review(session, _cwd, "report") do
-    case Session.document(session, "lemieux.review_result") do
-      {:ok, %{value: value}} -> {:said, JSON.encode!(value)}
-      error -> {:said, "could not read review result: #{inspect(error)}"}
+  defp begin_review(%{session: session}, _cwd, "report") do
+    case report(session) do
+      {:ok, value} -> {:said, JSON.encode!(value)}
+      {:error, reason} -> {:said, reason}
     end
   end
 
-  defp begin_review(session, cwd, target) do
+  defp begin_review(%{session: session}, cwd, target) do
     with {:ok, selected} <- capture(cwd, target),
+         :ok <- check_changes(selected["diff"]),
          {:ok, _document} <- Workflow.enter(session, "review", Map.delete(selected, "diff")) do
       {:send_prompt,
        "Review #{selected["target"]} read-only. Report only actionable findings with severity, file, line, explanation and evidence; say when no findings were observed. This diff excludes untracked file contents; read referenced files as needed.\n\n" <>
          selected["diff"], "reviewing #{target}; write and shell tools are restricted"}
     else
-      error -> {:said, "could not start review: #{inspect(error)}"}
+      {:error, reason} -> {:said, problem(reason, target)}
     end
   end
+
+  @doc "Return the stored model report without starting or ending a review."
+  @spec report(session :: pid()) :: {:ok, map()} | {:error, String.t()}
+  def report(session) do
+    case Session.document(session, "lemieux.review_result") do
+      {:ok, %{value: nil}} ->
+        {:error, "No review report yet. Run /review working on tracked changes."}
+
+      {:ok, %{value: value}} when is_map(value) ->
+        {:ok, value}
+
+      _ ->
+        {:error, "Could not read this session’s review result."}
+    end
+  end
+
+  defp check_changes(""), do: {:error, :empty}
+  defp check_changes(_diff), do: :ok
+
+  defp problem(:empty, "working"),
+    do: "No working changes to review. Untracked files are excluded."
+
+  defp problem(:empty, "staged"),
+    do: "No staged changes to review. Use /diff to inspect the workspace."
+
+  defp problem(:empty, target), do: "No changes in #{target}. Choose another commit or range."
+  defp problem(:not_a_git_worktree, _), do: "Review needs a Git workspace with a commit."
+  defp problem(:invalid_range, _), do: "Use /review range BASE..HEAD with two existing commits."
+
+  defp problem(:unknown_commit, _),
+    do: "Unknown commit. Check the revision and that the repository has a commit."
+
+  defp problem(:diff_too_large_select_a_smaller_range, _),
+    do: "The diff exceeds 48,000 bytes. Select a smaller commit or range."
+
+  defp problem(:use_working_staged_commit_or_range, _),
+    do: "Use /review working, staged, commit REF or range BASE..HEAD."
+
+  defp problem(reason, _), do: "Could not start review · #{Lemieux.Conversation.describe(reason)}"
 
   @doc "Captures a bounded selected diff, with resolved commit identities."
   @spec capture(cwd :: Path.t(), target :: String.t()) :: {:ok, map()} | {:error, term()}

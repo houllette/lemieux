@@ -188,7 +188,8 @@ defmodule Lemieux.TUI.TaskModelsTest do
 
     state = put_in(state.conversation.model, "test:model")
     state = command(state, "/team lead " <> @other)
-    assert lmx_text(state) =~ "Provider is locked"
+    assert screen(state) =~ "Provider is locked"
+    assert [{:command, %{tone: :warning}} | _] = state.lines
     assert Session.info(ctx.session).model == "test:model"
   end
 

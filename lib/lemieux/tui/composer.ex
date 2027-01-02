@@ -7,11 +7,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.Tabs
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.Environment
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.Appearance
+    alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CommandCatalog
+    alias Lemieux.TUI.CommandPalette
     alias Lemieux.TUI.CompletionMenu
     alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Editor
@@ -39,6 +43,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Suggestions
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Transcript
+    alias Lemieux.TUI.Width
 
     # The textarea paints its own cursor cell, so the app's timer changes the
     # style of that cell instead of asking the terminal to blink its cursor.
@@ -147,6 +152,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # what they hand over must be the key that was pressed, whatever it was
     # bound as.
     defp act(:interrupt, _event, state), do: interrupt(state)
+    defp act(:submit, %{kind: "repeat"}, state), do: {:noreply, state}
     defp act(:submit, _event, state), do: complete_or_submit(state)
     defp act(:previous, event, state), do: navigate_or_history(event, state, -1)
     defp act(:next, event, state), do: navigate_or_history(event, state, 1)
@@ -157,10 +163,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # still there to read across the jump — scrolling by exactly a screen
     # leaves nothing in common between the two, which is how a reader loses
     # their place.
-    defp act(:page_up, _event, state), do: {:noreply, Pointer.scroll(state, Pointer.page(state))}
-
-    defp act(:page_down, _event, state),
-      do: {:noreply, Pointer.scroll(state, -Pointer.page(state))}
+    defp act(:page_up, _event, state), do: page(state, -1)
+    defp act(:page_down, _event, state), do: page(state, 1)
 
     defp act(:complete, event, state), do: complete_or_edit(event, state)
     defp act(:select_queued, event, state), do: History.select_queued(event, state)
@@ -215,7 +219,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          | command_menu?: false,
            command_index: 0,
            model_tab: "Automatic",
-           command_tab: "Commands",
+           command_tab: "Quick",
            selection: nil,
            history: History.browsing(state.history, nil)
        }}
@@ -341,6 +345,31 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec line_endings(content :: String.t()) :: String.t()
     def line_endings(content), do: String.replace(content, ~r/\r\n?/, "\n")
 
+    defp page(state, by) do
+      case move_menu(state, by, :page) do
+        :none -> {:noreply, Pointer.scroll(state, -by * Pointer.page(state))}
+        moved -> {:noreply, moved}
+      end
+    end
+
+    @doc false
+    @spec move_menu(state :: TUI.t(), by :: integer(), unit :: :page | :row) :: TUI.t() | :none
+    def move_menu(state, by, unit) do
+      matches = completions(state)
+
+      page =
+        if matches == [],
+          do: 0,
+          else: state |> autocomplete(Screen.panes(state)) |> CompletionMenu.page()
+
+      if page > 0 do
+        delta = if unit == :page, do: by * page, else: by
+        %{state | command_index: min(max(state.command_index + delta, 0), length(matches) - 1)}
+      else
+        :none
+      end
+    end
+
     defp navigate_or_history(event, state, by) do
       case completions(state) do
         [] ->
@@ -403,6 +432,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {:noreply, edited(state)}
       end
     end
+
+    @doc false
+    @spec accept_choice(state :: TUI.t()) :: reply()
+    def accept_choice(state), do: complete_or_submit(state)
 
     defp complete_or_submit(%{history: %{revising: number}} = state)
          when not is_nil(number),
@@ -467,25 +500,40 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # an argument opens its next menu; a prompt reference only fills the draft.
     # Tab still fills a choice without running it.
     defp complete_and_maybe_submit(state, matches) do
-      completion = selected_completion(state, matches)
-      {:noreply, completed} = apply_completion(state, completion)
-
-      if Map.get(completion, :opens_arguments?, false) or
-           not Map.get(completion, :submit?, true),
-         do: {:noreply, completed},
-         else: Submission.submit(completed)
+      with {:noreply, completed, completion} <- choose(state, matches) do
+        if Map.get(completion, :opens_arguments?, false) or
+             not Map.get(completion, :submit?, true),
+           do: {:noreply, completed},
+           else: Submission.submit(completed)
+      end
     end
 
-    defp complete(state, matches),
-      do: apply_completion(state, selected_completion(state, matches))
+    defp complete(state, matches) do
+      with {:noreply, completed, _} <- choose(state, matches), do: {:noreply, completed}
+    end
 
     defp selected_completion(state, matches),
-      do: Enum.at(matches, Integer.mod(state.command_index, length(matches)))
+      do: Enum.at(matches, min(state.command_index, length(matches) - 1))
 
-    defp apply_completion(state, completion) do
-      :ok = Editor.replace(state.input, completion.value)
+    # A resize can hide the menu after navigation. Never substitute an
+    # unseen value for the line on screen. Exact typed commands still work.
+    defp choose(state, matches) do
+      completion = selected_completion(state, matches)
+      tabbed? = Map.has_key?(completion, :command) or model_picker_tabs(state) != []
 
-      {:noreply, %{edited(state) | command_menu?: Map.get(completion, :opens_arguments?, false)}}
+      if completion.value == typed_value(state) or
+           CompletionMenu.fits?(Screen.panes(state).transcript, tabbed?) do
+        :ok = Editor.replace(state.input, completion.value)
+
+        completed = %{
+          edited(state)
+          | command_menu?: Map.get(completion, :opens_arguments?, false)
+        }
+
+        {:noreply, completed, completion}
+      else
+        {:noreply, Flash.show(state, "Enlarge to select a completion · Esc clear")}
+      end
     end
 
     defp altgr_character?(code, modifiers) when is_binary(code) and is_list(modifiers) do
@@ -555,12 +603,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec edited(TUI.t()) :: TUI.t()
     def edited(state) do
       typed = typed_value(state)
-      state = state |> Suggestions.clear() |> Pastes.sync(typed)
+      state = state |> Suggestions.clear() |> Pastes.sync(typed) |> ApprovalReview.track(typed)
       model_tab = if String.starts_with?(typed, "/model "), do: state.model_tab, else: "Automatic"
       # The chosen slash tab holds while the name is still being typed, so
       # narrowing within it works; a completed command, or anything else,
       # puts the next menu back on the default tab.
-      command_tab = if command_prefix?(typed), do: state.command_tab, else: "Commands"
+      command_tab = if command_prefix?(typed), do: state.command_tab, else: "Quick"
 
       path =
         if state.references.cwd || (state.session && !state.conversation.busy?),
@@ -576,7 +624,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
       |> listed(path)
       |> refreshed(path)
+      |> select_current(typed)
     end
+
+    defp select_current(state, typed)
+         when typed in ["/model ", "/provider ", "/effort ", "/theme ", "/color ", "/colour "] do
+      %{state | command_index: CommandCatalog.current_index(state, typed, completions(state))}
+    end
+
+    defp select_current(state, _typed), do: state
 
     @doc false
     @spec typed_value(TUI.t()) :: String.t()
@@ -705,43 +761,58 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # Query matching remains in this app, which owns the editor and session.
     # The bounded menu is a rendering adapter over those prepared choices.
-    @doc false
-    @spec autocomplete(TUI.t(), map()) :: list()
-    def autocomplete(state, panes) do
-      matches = completions(state)
-
-      CompletionMenu.render(
-        matches,
-        panes,
-        tab_options(state) ++
-          [
-            selected: state.command_index,
-            gap_after: model_completion_gap_after(state, matches),
-            accent: Screen.accent(state),
-            theme: Screen.theme(state)
-          ]
-      )
+    @doc "A render-only projection while the appearance picker owns focus."
+    @spec preview(state :: TUI.t()) :: TUI.t()
+    def preview(
+          %{
+            command_menu?: true,
+            modal: nil,
+            overlay: nil,
+            tools: %{question_flow: nil, mcp_flow: nil}
+          } = state
+        ) do
+      if String.starts_with?(typed_value(state), ["/theme ", "/color ", "/colour "]),
+        do: Appearance.preview(state, selected_completion(state, completions(state))),
+        else: state
     end
 
-    # The tab row the menu draws, if any: the model picker's routes while
-    # `/model ` is typed, the slash menu's sources while a bare `/NAME` is.
-    defp tab_options(state) do
-      case {model_picker_tabs(state), command_tabs(state)} do
-        {[_ | _] = tabs, _commands} ->
-          [tabs: tabs, tab: state.model_tab, tab_rows: state.catalog.model_tab_rows]
+    def preview(state), do: state
 
-        {[], %{tabs: tabs, tab: tab, rows: rows}} ->
-          [
-            tabs: tabs,
-            tab: tab,
-            tab_rows: rows,
-            tab_label: & &1,
-            noun: if(tab == "Commands", do: "commands", else: "skills"),
-            tab_hint: "shift-tab switches tabs"
-          ]
+    @doc false
+    @spec autocomplete(TUI.t(), map()) :: list()
+    def autocomplete(%{command_menu?: false}, _panes), do: []
 
-        {[], nil} ->
-          [tabs: [], tab: nil, tab_rows: 0]
+    def autocomplete(state, panes) do
+      value = typed_value(state)
+
+      if command_prefix?(value) do
+        menu = CompletionSources.command_menu(completion_context(state), value)
+        CommandPalette.render(state, menu, panes)
+      else
+        argument_menu(state, value, panes)
+      end
+    end
+
+    defp argument_menu(state, value, panes) do
+      matches = completions(state)
+      tabs = model_picker_tabs(state)
+
+      if matches == [] and tabs == [] and Regex.match?(~r/^\/\S+ (?:\S+ )?$/, value) do
+        case CommandCatalog.field(command_definitions(state), value) do
+          nil -> []
+          item -> CommandPalette.field(state, item, panes)
+        end
+      else
+        CompletionMenu.render(matches, panes,
+          title: CommandPalette.value_title(state, selected_completion(state, matches), tabs),
+          tabs: tabs,
+          tab: state.model_tab,
+          tab_rows: state.catalog.model_tab_rows,
+          selected: state.command_index,
+          gap_after: model_completion_gap_after(state, matches),
+          accent: Screen.accent(state),
+          theme: Screen.theme(state)
+        )
       end
     end
 
@@ -776,9 +847,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp model_picker_tabs(%TUI{command_menu?: false}), do: []
 
     defp model_picker_tabs(state) do
-      if String.starts_with?(ExRatatui.textarea_get_value(state.input), "/model "),
-        do: state.catalog.model_tabs,
-        else: []
+      if String.starts_with?(typed_value(state), "/model ") and
+           Command.find(state.conversation.commands, "model") == Command.Model and
+           Conversation.command_decision(Choices.command_policy(state), :model_status) ==
+             :allow,
+         do: state.catalog.model_tabs,
+         else: []
     end
 
     defp command_tabs(%TUI{command_menu?: false}), do: nil
@@ -810,13 +884,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
             {:ok, :model_tab | :command_tab, String.t()} | nil
     def tab_at(state, %ExRatatui.Event.Mouse{x: x, y: y}, widgets \\ nil) do
       Enum.find_value(widgets || autocomplete(state, Screen.panes(state)), fn
-        {%Tabs{}, %Rect{} = area} when y == area.y and x >= area.x ->
+        {%Tabs{titles: titles}, %Rect{} = area}
+        when y == area.y and x >= area.x and x < area.x + area.width ->
           case {model_picker_tabs(state), command_tabs(state)} do
             {[_ | _] = tabs, _commands} ->
               tab_at_x(tabs, &ModelChoices.tab_label/1, x - area.x, :model_tab)
 
-            {[], %{tabs: tabs}} ->
-              tab_at_x(tabs, & &1, x - area.x, :command_tab)
+            {[], %{}} ->
+              tab_at_x(titles, & &1, x - area.x, :command_tab)
 
             {[], nil} ->
               nil
@@ -829,7 +904,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp tab_at_x(tabs, label, x, field) do
       Enum.reduce_while(tabs, {0, nil}, fn tab, {offset, _selected} ->
-        width = String.length(label.(tab)) + 2
+        width = Width.of(label.(tab)) + 2
 
         if x >= offset and x < offset + width,
           do: {:halt, {offset, tab}},

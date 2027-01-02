@@ -712,7 +712,7 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     selected = menu |> UI.press("down") |> UI.press("up") |> UI.press("tab")
     assert UI.typed(selected) == "/agent-memory status project"
     pending = UI.press(selected, "enter")
-    assert_receive {:said, status} = response
+    assert_receive {:command_answer, {{^s, _id} = origin, "/agent-memory", status}} = response
     assert status =~ "1 of 1 indexed"
     refute status =~ c.dir
     refute status =~ @decision
@@ -728,10 +728,13 @@ defmodule Lemieux.CLI.ProjectMemorySearchTest do
     cancel = stage |> UI.press("down") |> UI.press("tab")
     assert UI.typed(cancel) == "/agent-memory reindex cancel"
     waiting = UI.press(cancel, "enter")
-    assert_receive {:said, "No manual rebuild" <> _} = stopped
+
+    assert_receive {:command_answer, {^origin, "/agent-memory", "No manual rebuild" <> _}} =
+                     stopped
+
     assert {:noreply, next} = TUI.handle_info(stopped, waiting)
     next |> UI.type("/agent-memory wh") |> UI.press("enter")
-    assert_receive {:said, "No recall attempted." <> _}
+    assert_receive {:command_answer, {^origin, "/agent-memory", "No recall attempted." <> _}}
     refute_received {:document, _}
     refute_received {:query, _}
     assert [] == Scripted.requests(p)

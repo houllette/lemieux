@@ -141,14 +141,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Boot
     alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.CatalogState
+    alias Lemieux.TUI.CheckpointPicker
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Chrome
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.DiffPanel
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Events
+    alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Hover
+    alias Lemieux.TUI.Inspector
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
@@ -161,6 +164,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.Renderer
     alias Lemieux.TUI.Replies
+    alias Lemieux.TUI.Reports
     alias Lemieux.TUI.ResumePicker
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
@@ -189,6 +193,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     commands are omitted from help and completion and checked again when the
     parsed action is dispatched. The action is an effect such as
     `{:mcp_add, path}` or `{:attach, target}`, never terminal text.
+    A server added without writing a file uses `{:mcp_add, :session}`.
 
     `:hover_pointer`, off by default for embedders, declares OSC 22 pointer
     support on a local terminal. The CLI selects it automatically for direct
@@ -242,6 +247,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     `:home` optionally supplies the home directory used to abbreviate the
     header's working directory. It defaults to the local home at setup, then
     stays cached so rendering never makes a synchronous VM lookup for it.
+
+    `:personal_dir` supplies the directory containing the personal `MEMORY.md`
+    read at startup. It defaults to `~/.lmx`. Pass `:disabled` when personal
+    files are excluded from workspace discovery, so `/memory` cannot write
+    instructions that the host would ignore.
 
     On the local terminal the screen also adapts to the terminal it is on.
     With no theme chosen it asks the terminal whether its background is
@@ -485,6 +495,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             references: %{
               cwd: Path.t() | nil,
               home: Path.t() | nil,
+              personal_dir: Path.t() | nil | :disabled,
               mcp_config: Path.t() | nil,
               environment: Environment.t() | nil,
               directory: String.t() | nil,
@@ -608,6 +619,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                 calls: %{},
                 outputs: %{},
                 approvals: %{},
+                denial_target: nil,
                 permissions: %{},
                 question_flow: nil,
                 mcp_flow: nil,
@@ -620,6 +632,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               references: %{
                 cwd: nil,
                 home: nil,
+                personal_dir: nil,
                 mcp_config: nil,
                 environment: nil,
                 directory: nil,
@@ -661,7 +674,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               },
               command_index: 0,
               model_tab: "Automatic",
-              command_tab: "Commands",
+              command_tab: "Quick",
               command_menu?: true,
               # Input history, where you are in it, and the staged queue. One
               # field: `draft` exists only while `index` does, and the queue is
@@ -736,8 +749,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # Between frames, use `Lemieux.TUI.Screen.panes/1` for the current layout.
     @impl ExRatatui.App
-    def render(state, frame),
-      do: Screen.render(state, frame, fn panes -> Composer.autocomplete(state, panes) end)
+    def render(state, frame) do
+      visible = Composer.preview(state)
+      Screen.render(visible, frame, fn panes -> Composer.autocomplete(visible, panes) end)
+    end
 
     @doc """
     The accent colours `/color` offers, as `/color` spells them.
@@ -812,12 +827,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(%ExRatatui.Event.Key{} = event, %{tools: %{mcp_flow: flow}} = state)
          when not is_nil(flow) do
-      MCPInteraction.key(event, state, %{
-        edit: &Composer.edit/2,
-        interrupt: &Composer.interrupt/1,
-        continue: &Submission.continue_queued/1,
-        policy: Choices.command_policy(state)
-      })
+      MCPInteraction.key(event, state, mcp_context(state))
     end
 
     # Cmd-Z takes back a pending steer where the terminal reports the Command
@@ -854,7 +864,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when not is_nil(flow), do: QuestionInteraction.mouse(event, state, flow)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{tools: %{mcp_flow: flow}} = state)
-         when not is_nil(flow), do: MCPInteraction.mouse(event, state)
+         when not is_nil(flow), do: MCPInteraction.mouse(event, state, mcp_context(state))
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, state), do: Pointer.mouse(event, state)
 
@@ -880,6 +890,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(_event, state), do: {:noreply, state}
 
+    defp mcp_context(state) do
+      %{
+        edit: &Composer.edit/2,
+        interrupt: &Composer.interrupt/1,
+        continue: &Submission.continue_queued/1,
+        policy: Choices.command_policy(state)
+      }
+    end
+
     # See `Lemieux.TUI.Replies`, which routes each to its module.
     @replies [
       :file_index,
@@ -897,14 +916,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @answers [
       :reflection_result,
       :retry_result,
-      :feedback_anchors,
-      :feedback_result,
       :opportunities_result,
       :refresh_result,
       :clear_result,
       :diff_result,
       :export_result,
       :copy_result,
+      :command_answer,
       :doctor_result,
       :extension_result,
       :team_result,
@@ -1011,13 +1029,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
            %{history: %{dispatch: %{waiting: {:workflow, %Task{ref: ref}}} = dispatch}} = state
          ) do
       Process.demonitor(ref, [:flush])
-      state = %{state | history: Map.delete(state.history, :dispatch)}
-
-      if state.session == dispatch.session and not state.resume.busy? do
-        workflow_result(state, result)
-      else
-        {:noreply, state}
-      end
+      dispatch_result(state, dispatch, result)
     end
 
     defp route_info(
@@ -1028,6 +1040,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
+
+    defp route_info({:inspector_result, token, result}, state),
+      do: {:noreply, Reports.loaded(state, token, result)}
+
+    defp route_info({:inspector_copied, token, result}, state),
+      do: {:noreply, Inspector.copied(state, token, result)}
 
     defp route_info({:browser_panel_result, session, token, result}, state),
       do: {:noreply, BrowserPanel.answer(state, session, token, result)}
@@ -1121,8 +1139,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:mcp_result, _action, _result, _statuses} = message, state),
       do: {:noreply, Effects.answer(state, message)}
 
-    defp route_info({:mcp_inspection, session, name, result}, state),
-      do: MCPInteraction.inspection_result(state, session, name, result)
+    defp route_info({:mcp_inspection, session, name, token, result}, state),
+      do: MCPInteraction.inspection_result(state, session, name, token, result)
 
     defp route_info({:mcp_authorize, url}, %{tools: %{mcp_flow: flow}} = state)
          when not is_nil(flow),
@@ -1219,13 +1237,42 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:config_reload_notice, session, kind, texts}, %{session: session} = state),
       do: {:noreply, Notices.replace(state, :config_reload, kind, texts)}
 
-    defp route_info(message, %{history: %{dispatch: %{}}} = state),
-      do: {:noreply, PromptDispatch.receive_reply(state, message)}
+    defp route_info(message, %{history: %{dispatch: %{} = dispatch}} = state) do
+      case PromptDispatch.receive_reply(state, message) do
+        {:retry_result, _} = result -> dispatch_result(state, dispatch, result)
+        next -> {:noreply, next}
+      end
+    end
 
     defp route_info(_message, state), do: {:noreply, state}
 
+    defp dispatch_result(state, dispatch, result) do
+      state = %{state | history: Map.delete(state.history, :dispatch)}
+
+      if state.session == dispatch.session and not state.resume.busy? do
+        workflow_result(state, result)
+      else
+        {:noreply, state}
+      end
+    end
+
     defp workflow_result(state, {:team_review, session, result}),
       do: TeamReview.answer(state, session, result)
+
+    defp workflow_result(state, {:checkpoint, token, result}),
+      do: state |> CheckpointPicker.answer(token, result) |> Submission.continue_queued()
+
+    defp workflow_result(%{modal: %{kind: :checkpoints}} = state, {:said, _} = result),
+      do: state |> Modal.close() |> Effects.answer(result) |> Submission.continue_queued()
+
+    defp workflow_result(%{modal: %{kind: :feedback}} = state, {:said, text}),
+      do: state |> FeedbackWizard.failed(text) |> Submission.continue_queued()
+
+    defp workflow_result(%{conversation: %{bug_report: %{phase: phase}}} = state, {:said, text})
+         when phase in [:preparing, :submitting] do
+      tag = if phase == :submitting, do: :bug_submit_result, else: :bug_report_result
+      state |> Effects.answer({tag, {:error, text}}) |> Submission.continue_queued()
+    end
 
     defp workflow_result(%{conversation: %{busy?: true}} = state, {:send_prompt, _, _}),
       do: {:noreply, Effects.answer(state, {:said, "Busy · retry the command when idle"})}

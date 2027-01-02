@@ -20,6 +20,15 @@ defmodule Lemieux.Conversation.Command.Verify do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Check edits automatically",
+        group: "Changes",
+        intent: :inspect,
+        note:
+          "Inspect the configured check and its last result. Automatic checks run after edits.",
+        syntax: "[on | off]",
+        example: "on"
+      },
       name: "verify",
       description: "check the project after the agent edits files (on/off)",
       accepts_arguments?: true,
@@ -53,36 +62,66 @@ defmodule Lemieux.Conversation.Command.Verify do
     session = host.session
 
     Dispatch.run(acc, host, fn ->
-      {:said,
-       if applied?(Session.snapshot(session, 10_000)) do
-         case Verify.set_enabled(session, enabled?) do
-           {:ok, _document} -> switched(enabled?)
-           {:error, reason} -> "could not change verify: #{inspect(reason)}"
-         end
-       else
-         not_applied()
-       end}
+      with %{} <- settings(Session.snapshot(session, 10_000)),
+           {:ok, _document} <- Verify.set_enabled(session, enabled?) do
+        switched(host, enabled?)
+      else
+        nil -> {:said, not_applied()}
+        {:error, reason} -> {:said, "could not change verify: #{inspect(reason)}"}
+      end
     end)
   end
 
-  defp switched(true), do: "verify on · the project's check runs after the agent edits files"
-  defp switched(false), do: "verify off · the agent's edits are not checked automatically"
+  defp switched(host, enabled?) do
+    {value, hint} =
+      if enabled?,
+        do: {"on", "the project's check runs after the agent edits files"},
+        else: {"off", "the agent's edits are not checked automatically"}
+
+    Dispatch.said(host, "verify #{value} · #{hint}", String.capitalize(value), hint)
+  end
 
   defp status(session) do
+    case report(session) do
+      {:ok, data} -> format(data)
+      {:error, message} -> message
+    end
+  end
+
+  @type report :: %{
+          enabled: boolean(),
+          command: String.t(),
+          last: map() | nil,
+          previous: map() | nil
+        }
+
+  @doc "The actual session override or configured default, and the latest check evidence."
+  @spec report(session :: Session.session()) :: {:ok, report()} | {:error, String.t()}
+  def report(session) do
     snapshot = Session.snapshot(session, 10_000)
 
-    if applied?(snapshot) do
-      case Verify.status(session) do
-        {:ok, %{enabled: enabled, last: last}} ->
-          "verify: #{state(enabled)}" <>
-            last_check(last) <> previous_unavailable(last, snapshot.entries)
+    with %{} = options <- settings(snapshot),
+         {:ok, %{enabled: override, last: last}} <- Verify.status(session) do
+      enabled = if is_boolean(override), do: override, else: options["enabled"] != false
 
-        {:error, reason} ->
-          "could not read verify: #{inspect(reason)}"
-      end
+      {:ok,
+       %{
+         enabled: enabled,
+         command: options["command"] || "auto",
+         last: last,
+         previous: previous_check(last, snapshot.entries)
+       }}
     else
-      not_applied()
+      nil -> {:error, not_applied()}
+      {:error, reason} -> {:error, "could not read verify: #{inspect(reason)}"}
     end
+  end
+
+  @doc "Plain text for the same verification status and evidence."
+  @spec format(report :: report()) :: String.t()
+  def format(report) do
+    "verify: #{state(report.enabled)}" <>
+      last_check(report.last) <> previous_unavailable(report.previous)
   end
 
   defp state(false), do: "off"
@@ -106,39 +145,37 @@ defmodule Lemieux.Conversation.Command.Verify do
 
   defp browser_evidence(_), do: ""
 
-  defp previous_unavailable_browser(%{"browser" => _} = last) do
+  defp previous_unavailable(%{"status" => "unavailable", "reason" => reason}),
+    do: " · last unavailable: " <> reason
+
+  defp previous_unavailable(%{"browser" => _} = last) do
     "\nLast browser check" <> last_check(last)
   end
 
+  defp previous_unavailable(_), do: ""
+
   # A text-only turn records its own skipped receipt. Keep the reason the
   # workspace could not be checked available to someone asking for status.
-  defp previous_unavailable(%{"status" => "skipped"}, entries) do
-    last =
-      entries
-      |> Enum.reverse()
-      |> Enum.find_value(fn
-        %{
-          type: :extension_state,
-          payload: %{
-            "namespace" => "lemieux.verify",
-            "value" => %{"last" => %{"status" => status} = result}
-          }
+  defp previous_check(%{"status" => "skipped"}, entries) do
+    entries
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      %{
+        type: :extension_state,
+        payload: %{
+          "namespace" => "lemieux.verify",
+          "value" => %{"last" => %{"status" => status} = result}
         }
-        when status != "skipped" ->
-          result
+      }
+      when status != "skipped" ->
+        result
 
-        _other ->
-          nil
-      end)
-
-    case last do
-      %{"status" => "unavailable", "reason" => reason} -> " · last unavailable: " <> reason
-      %{"browser" => _} -> previous_unavailable_browser(last)
-      _other -> ""
-    end
+      _other ->
+        nil
+    end)
   end
 
-  defp previous_unavailable(_last, _entries), do: ""
+  defp previous_check(_last, _entries), do: nil
 
   defp duration(ms) when is_integer(ms), do: " (#{Float.round(ms / 1000, 1)}s)"
   defp duration(_ms), do: ""
@@ -152,11 +189,14 @@ defmodule Lemieux.Conversation.Command.Verify do
   # account of which extensions shaped it, there from the first moment (the
   # per-request harness snapshot is not written until a request is). Reading
   # it copies the transcript, which is why this runs off the host's draw loop.
-  defp applied?(snapshot) do
+  defp settings(snapshot) do
     snapshot
     |> Map.get(:harness_context, %{})
     |> get_in(["extensions", "applied"])
     |> List.wrap()
-    |> Enum.any?(&(&1["module"] == "Lemieux.Extensions.Verify"))
+    |> Enum.find_value(fn
+      %{"module" => "Lemieux.Extensions.Verify"} = entry -> entry["options"] || %{}
+      _ -> nil
+    end)
   end
 end

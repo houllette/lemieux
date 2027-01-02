@@ -344,7 +344,7 @@ defmodule Lemieux.Context do
   def compacted(%__MODULE__{measured?: false}, _entries, _dropped, _summary), do: nil
 
   def compacted(%__MODULE__{tokens: tokens} = context, entries, dropped, summary) do
-    current = compatible_current(context)
+    current = current_request(context)
     sent = current.input + current.cached + current.cache_write
 
     case apportioned(sent, entries) do
@@ -391,7 +391,7 @@ defmodule Lemieux.Context do
   def composition(%__MODULE__{measured?: false}, _entries), do: []
 
   def composition(%__MODULE__{} = context, entries) do
-    current = compatible_current(context)
+    current = current_request(context)
     sent = current.input + current.cached + current.cache_write
     whole = whole(context)
 
@@ -799,7 +799,7 @@ defmodule Lemieux.Context do
   end
 
   defp current_lines(%__MODULE__{} = context) do
-    current = compatible_current(context)
+    current = current_request(context)
 
     [
       "Context window (last measured request)",
@@ -840,7 +840,9 @@ defmodule Lemieux.Context do
   # A caller may have constructed the public struct before `current` existed.
   # Preserve a truthful total in that case rather than displaying four zeroes
   # under a non-zero Used line; the provider-specific split is simply unknown.
-  defp compatible_current(%__MODULE__{tokens: tokens, current: current}) do
+  @doc "Counts for the last measured position, including older transcripts with no breakdown."
+  @spec current_request(context :: t()) :: %{atom() => non_neg_integer()}
+  def current_request(%__MODULE__{tokens: tokens, current: current}) do
     if token_total(current) == tokens,
       do: current,
       else: %{input: tokens, cached: 0, cache_write: 0, output: 0}

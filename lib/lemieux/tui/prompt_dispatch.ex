@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Conversation
     alias Lemieux.Session
     alias Lemieux.TUI
+    alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Turn
@@ -19,7 +20,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
             session: pid(),
             queued?: boolean(),
             notes: [String.t()],
-            waiting: {:workflow | :prepare, Task.t()} | {:reply, :gen_server.request_id()}
+            waiting:
+              {:workflow | :prepare, Task.t()} | {:reply | :retry, :gen_server.request_id()}
           }
 
     @doc "Reserves dispatch for a workflow command until it returns its prompt or status."
@@ -40,6 +42,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp async(%{resume: %{task_supervisor: nil}}, work), do: Task.async(work)
     defp async(state, work), do: Task.Supervisor.async_nolink(state.resume.task_supervisor, work)
+
+    @doc "Wait for retry admission before letting a queued command or prompt pass it."
+    @spec retry(state :: TUI.t()) :: TUI.t()
+    def retry(%{session: nil} = state),
+      do: CommandResult.put(state, "/retry", "No session is running", tone: :warning)
+
+    def retry(state) do
+      request = Session.prompt_request(state.session, :retry, [])
+      dispatch = %{session: state.session, queued?: false, notes: [], waiting: {:retry, request}}
+      put_in(state.history[:dispatch], dispatch)
+    end
 
     @doc "Starts prompt dispatch with any consumed context notes."
     @spec start(
@@ -92,8 +105,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       _kind, _reason -> {:error, "prompt preparation failed"}
     end
 
-    @doc "Incorporates a dispatch reply into the current terminal state."
-    @spec receive_reply(state :: TUI.t(), message :: term()) :: TUI.t()
+    @doc "Settle a prompt or return the retry result for the shared command dispatcher."
+    @spec receive_reply(state :: TUI.t(), message :: term()) :: TUI.t() | {:retry_result, term()}
     def receive_reply(%{history: %{dispatch: %{waiting: {:workflow, _}}}} = state, _message),
       do: state
 
@@ -104,18 +117,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
         do: prepared(state, dispatch, task.ref, message)
 
     def receive_reply(
-          %{history: %{dispatch: %{waiting: {:reply, request}} = dispatch}} = state,
+          %{history: %{dispatch: %{waiting: {kind, request}} = dispatch}} = state,
           message
-        ) do
+        )
+        when kind in [:reply, :retry] do
       case :gen_server.check_response(message, request) do
-        {:reply, result} -> finish(state, dispatch, result)
-        {:error, _gone} -> finish(state, dispatch, {:error, :not_running})
+        {:reply, result} -> received(state, dispatch, result)
+        {:error, _gone} -> received(state, dispatch, {:error, :not_running})
         :no_reply -> state
       end
     end
 
+    defp received(_, %{waiting: {:retry, _}}, result), do: {:retry_result, result}
+    defp received(state, dispatch, result), do: finish(state, dispatch, result)
+
     @doc "Cancels the pending prompt dispatch."
     @spec cancel(state :: TUI.t()) :: TUI.t()
+    def cancel(%{history: %{dispatch: %{waiting: {:retry, request}}}} = state) do
+      :gen_server.receive_response(request, 0)
+      %{state | history: Map.delete(state.history, :dispatch)}
+    end
+
     def cancel(%{history: %{dispatch: %{waiting: waiting} = dispatch}} = state) do
       case waiting do
         {kind, task} when kind in [:workflow, :prepare] -> Task.shutdown(task, :brutal_kill)

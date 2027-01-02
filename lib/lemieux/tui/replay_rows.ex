@@ -25,6 +25,13 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     def append(rows, []), do: rows
     def append(rows, chunk), do: %{rows | chunks: [chunk | rows.chunks]}
 
+    @doc "Transform only the latest ordinary chunk. Never update a tool or child slot."
+    @spec update_last(rows :: t(), project :: (list() -> list())) :: t()
+    def update_last(%{chunks: [chunk | older]} = rows, project) when is_list(chunk),
+      do: %{rows | chunks: [project.(chunk) | older]}
+
+    def update_last(rows, _project), do: rows
+
     @doc false
     @spec last(t()) :: term()
     def last(%{chunks: []}), do: nil

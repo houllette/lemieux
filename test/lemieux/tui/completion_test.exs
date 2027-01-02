@@ -22,8 +22,8 @@ defmodule Lemieux.TUI.CompletionTest do
       all = tui() |> type("/") |> suggestions()
       assert Enum.any?(all.items, &String.starts_with?(&1, "/help"))
       assert Enum.any?(all.items, &String.starts_with?(&1, "/model"))
-      assert Enum.any?(all.items, &String.starts_with?(&1, "/mcp"))
-      assert Enum.any?(all.items, &String.starts_with?(&1, "/copy"))
+      refute Enum.any?(all.items, &String.starts_with?(&1, "/mcp"))
+      assert names(suggestions(type(tui(), "/cop")).items) == ["/copy"]
 
       assert tui()
              |> type("/tools")
@@ -32,23 +32,18 @@ defmodule Lemieux.TUI.CompletionTest do
              |> Enum.any?(&String.starts_with?(&1, "/tools"))
 
       only = tui() |> type("/can") |> suggestions()
-      assert only.items == ["/cancel — stop the current turn"]
+      assert names(only.items) == ["/cancel"]
+      assert screen(type(tui(), "/can")) =~ "stop the current turn"
     end
 
-    # A menu nobody can see all of at once is a menu somebody scans, and the
-    # order `@commands` happens to be written in is not one anybody can
-    # predict. The skills that share a tab with the commands — lmx's own,
-    # bundled ones — sort in with the rest rather than after them: a skill is
-    # a command to whoever typed the slash, and a second alphabet starting
-    # halfway down is worse than no alphabet at all.
-    test "commands and the skills on their tab are one alphabetical list" do
+    test "All commands groups related actions and sorts the bundled skills together" do
       skills = [
         skill("zamboni", "resurface", {:bundled, "/lib/lemieux/priv/skills"}),
         skill("audit", "check", {:bundled, "/lib/lemieux/priv/skills"})
       ]
 
-      state = tui(skills: skills) |> type("/")
-      assert tab_row(state) == nil
+      state = tui(skills: skills) |> type("/") |> press("back_tab")
+      assert tab_row(state) == {["Quick", "All commands"], 1}
       [_, total] = Regex.run(~r/\/(\d+)/, suggestions(state).block.title)
 
       {items, _state} =
@@ -59,7 +54,8 @@ defmodule Lemieux.TUI.CompletionTest do
 
       names = names(items)
 
-      assert names == Enum.sort(names)
+      assert Enum.take(names, -2) == ["/audit", "/zamboni"]
+      assert Enum.chunk_every(names, 2, 1) |> Enum.member?(["/redo", "/review"])
       assert "/audit" in names
       assert "/zamboni" in names
       assert "/cancel" in names
@@ -80,13 +76,17 @@ defmodule Lemieux.TUI.CompletionTest do
         %{skill("review", "the plugin's", {:plugin, "quality"}) | namespace: "quality"}
       ]
 
-      titles = ["Commands", "Project", "Personal", "Claude", "Plugins"]
+      titles = ["Quick", "All commands", "Project", "Personal", "Claude", "Plugins"]
       state = tui(skills: skills) |> type("/")
       assert tab_row(state) == {titles, 0}
 
       names = names(suggestions(state).items)
       assert "/help" in names
-      assert "/create-extension" in names
+      refute "/create-extension" in names
+
+      assert names(suggestions(type(tui(skills: skills), "/create")).items) == [
+               "/create-extension"
+             ]
 
       refute Enum.any?(
                names,
@@ -94,10 +94,10 @@ defmodule Lemieux.TUI.CompletionTest do
              )
 
       assert suggestions(state).block.title =~ "commands"
-      assert suggestions(state).block.title =~ "shift-tab switches tabs"
+      assert screen(state) =~ "Shift-Tab switch"
 
-      project = press(state, "back_tab")
-      assert tab_row(project) == {titles, 1}
+      project = state |> press("back_tab") |> press("back_tab")
+      assert tab_row(project) == {titles, 2}
       assert names(suggestions(project).items) == ["/audit", "/zamboni"]
       assert suggestions(project).block.title =~ "skills"
       assert typed(project) == "/"
@@ -106,7 +106,7 @@ defmodule Lemieux.TUI.CompletionTest do
       assert names(suggestions(personal).items) == ["/notes"]
 
       claude = press(personal, "back_tab")
-      assert tab_row(claude) == {titles, 3}
+      assert tab_row(claude) == {titles, 4}
       assert names(suggestions(claude).items) == ["/aws-cdk", "/aws-iam"]
       # One menu height across tabs, as the model picker keeps.
       assert suggestion_rect(claude).height == suggestion_rect(state).height
@@ -122,14 +122,20 @@ defmodule Lemieux.TUI.CompletionTest do
         skill("audit", "check", {:personal, "/home/me/.claude/skills"})
       ]
 
-      titles = ["Commands", "Project", "Claude"]
+      titles = ["All commands", "Project", "Claude"]
       jumped = tui(skills: skills) |> type("/zam")
       assert tab_row(jumped) == {titles, 1}
       assert names(suggestions(jumped).items) == ["/zamboni"]
       assert jumped |> press("tab") |> typed() == "/zamboni "
 
-      claude = tui(skills: skills) |> type("/") |> press("back_tab") |> press("back_tab")
-      assert tab_row(claude) == {titles, 2}
+      claude =
+        tui(skills: skills)
+        |> type("/")
+        |> press("back_tab")
+        |> press("back_tab")
+        |> press("back_tab")
+
+      assert tab_row(claude) == {["Quick" | titles], 3}
 
       narrowed = type(claude, "au")
       assert tab_row(narrowed) == {titles, 2}
@@ -150,9 +156,9 @@ defmodule Lemieux.TUI.CompletionTest do
       {%Tabs{}, area} =
         Enum.find(TUI.render(state, @frame), fn {widget, _rect} -> match?(%Tabs{}, widget) end)
 
-      # "Commands" with a space each side, then the divider: Project starts at 11.
+      # Quick and All commands include cell padding and a divider each.
       {:noreply, clicked} =
-        TUI.handle_event(%Mouse{kind: "down", button: "left", x: area.x + 12, y: area.y}, state)
+        TUI.handle_event(%Mouse{kind: "down", button: "left", x: area.x + 24, y: area.y}, state)
 
       assert clicked.command_tab == "Project"
       assert names(suggestions(clicked).items) == ["/zamboni"]
@@ -160,12 +166,12 @@ defmodule Lemieux.TUI.CompletionTest do
 
       completed = clicked |> type("zam") |> press("tab")
       assert typed(completed) == "/zamboni "
-      assert completed.command_tab == "Commands"
+      assert completed.command_tab == "Quick"
 
       # A fresh screen, because the input box is one native widget: an Esc on
       # `clicked` would have emptied it under `completed` too.
       escaped = tui(skills: skills) |> type("/") |> press("back_tab") |> press("esc")
-      assert escaped.command_tab == "Commands"
+      assert escaped.command_tab == "Quick"
       assert typed(escaped) == ""
     end
 
@@ -178,7 +184,7 @@ defmodule Lemieux.TUI.CompletionTest do
         root: "."
       }
 
-    defp names(items), do: Enum.map(items, &(&1 |> String.split(" — ") |> hd()))
+    defp names(items), do: Enum.map(items, &(&1 |> String.split() |> hd()))
 
     # The tab row the menu drew, as its titles and the selected index, or nil.
     defp tab_row(state) do
@@ -190,26 +196,18 @@ defmodule Lemieux.TUI.CompletionTest do
 
     test "/mcp has one completion and no argument menu" do
       state = tui() |> type("/mcp")
-      assert suggestions(state).items == ["/mcp — list and manage MCP servers"]
+      assert names(suggestions(state).items) == ["/mcp"]
+      assert screen(state) =~ "list and manage MCP servers"
       assert suggestions(tui() |> type("/mcp ")) == nil
     end
 
-    # The regression this is here for: seven visible rows against seventeen
-    # commands put `/elixir` below a fold with nothing on screen admitting
-    # there was one, and it read as the command having been removed.
-    test "Elixir appears above the fold and the menu signals more commands below" do
-      state = tui(commands: Builtin.elixir()) |> type("/")
+    test "All commands signals more options and prefix search brings Elixir above the fold" do
+      state = tui(commands: Builtin.elixir()) |> type("/") |> press("back_tab")
       menu = suggestions(state)
-      items = menu.items
-      rect = suggestion_rect(state)
-
-      elixir = Enum.find_index(items, &String.starts_with?(&1, "/elixir"))
-      assert elixir, "/elixir is missing from the completion list"
-      assert elixir < rect.height - 2, "/elixir is below the visible fold"
-
-      assert menu.block.title =~ ~r/completions 1\/\d+/
+      assert menu.block.title =~ ~r/commands 1\/\d+/
       assert [%BlockTitle{content: content, position: :bottom}] = menu.block.titles
-      assert content =~ "more options below"
+      assert content =~ "↓"
+      assert names(suggestions(type(state, "el")).items) == ["/elixir"]
     end
 
     test "completion overflow markers track hidden options above and below" do
@@ -271,7 +269,7 @@ defmodule Lemieux.TUI.CompletionTest do
     end
 
     test "it is still offered when the profile allows the tool" do
-      state = tui(elixir_decision: :allow, commands: Builtin.elixir()) |> type("/")
+      state = tui(elixir_decision: :allow, commands: Builtin.elixir()) |> type("/el")
 
       assert Enum.any?(suggestions(state).items, &String.starts_with?(&1, "/elixir"))
     end
@@ -283,12 +281,16 @@ defmodule Lemieux.TUI.CompletionTest do
         _action -> :allow
       end
 
-      suggestions =
-        tui(command_policy: policy, commands: Builtin.elixir()) |> type("/") |> suggestions()
+      for prefix <- ~w(/mcp /attach) do
+        assert tui(command_policy: policy, commands: Builtin.elixir())
+               |> type(prefix)
+               |> suggestions() == nil
+      end
 
-      refute Enum.any?(suggestions.items, &String.starts_with?(&1, "/mcp"))
-      refute Enum.any?(suggestions.items, &String.starts_with?(&1, "/attach"))
-      assert Enum.any?(suggestions.items, &String.starts_with?(&1, "/elixir"))
+      suggestions =
+        tui(command_policy: policy, commands: Builtin.elixir()) |> type("/el") |> suggestions()
+
+      assert names(suggestions.items) == ["/elixir"]
     end
 
     test "a host command policy filters help and denies a typed command at dispatch" do
@@ -313,11 +315,9 @@ defmodule Lemieux.TUI.CompletionTest do
       end
 
       help = command(tui(command_policy: policy), "/help")
-      lines = for {:lmx, text} <- help.lines, do: text
-      assert Enum.any?(lines, &(&1 =~ "/model"))
-      refute Enum.any?(lines, &(&1 =~ "/mcp"))
-
-      denied = help |> command("/mcp add mcp.json")
+      assert Enum.any?(help.modal.rows, &(&1.label == "/model"))
+      refute Enum.any?(help.modal.rows, &(&1.label == "/mcp"))
+      denied = help |> press("esc") |> command("/mcp add mcp.json")
 
       refute_received {:command_policy, {:mcp_add, _path}}
       assert screen(denied) =~ "MCP is disabled by this host"
@@ -406,7 +406,8 @@ defmodule Lemieux.TUI.CompletionTest do
 
     test "tools completes directly to its panel command" do
       state = tui() |> type("/too")
-      assert suggestions(state).items == ["/tools — manage session tools"]
+      assert names(suggestions(state).items) == ["/tools"]
+      assert screen(state) =~ "manage session tools"
       assert state |> press("tab") |> typed() == "/tools"
       assert tui() |> type("/tools en") |> suggestions() == nil
     end

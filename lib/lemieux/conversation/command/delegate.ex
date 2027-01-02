@@ -22,6 +22,14 @@ defmodule Lemieux.Conversation.Command.Delegate do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Enable or disable scouts",
+        group: "Planning",
+        intent: :inspect,
+        note: "Check whether the agent can delegate work to a scout during this session.",
+        syntax: "[on | off]",
+        example: "off"
+      },
       name: "subagents",
       aliases: ["delegate"],
       description: "let the agent send work to subagents (on/off)",
@@ -48,22 +56,24 @@ defmodule Lemieux.Conversation.Command.Delegate do
     do: Dispatch.say(acc, host, "no session is running")
 
   def perform(acc, host, :delegate_status) do
-    message =
-      case delegate(host.session) do
-        nil ->
-          absent()
+    case delegate(host.session) do
+      nil ->
+        Dispatch.say(acc, host, absent())
 
-        %{enabled?: true, deferred_until: count} ->
-          "subagents on · shown after #{count} requests or when mentioned · /subagents on shows them now"
+      %{enabled?: true, deferred_until: count} ->
+        status(
+          acc,
+          host,
+          "on",
+          "shown after #{count} requests or when mentioned · /subagents on shows them now"
+        )
 
-        %{enabled?: true} ->
-          "subagents on · the agent may send read-only investigations"
+      %{enabled?: true} ->
+        status(acc, host, "on", "the agent may send read-only investigations")
 
-        %{enabled?: false} ->
-          "subagents off · /subagents on to allow it"
-      end
-
-    Dispatch.say(acc, host, message)
+      %{enabled?: false} ->
+        status(acc, host, "off", "/subagents on to allow it")
+    end
   end
 
   def perform(acc, host, {:set_delegate, enabled?}) do
@@ -76,13 +86,18 @@ defmodule Lemieux.Conversation.Command.Delegate do
     end
   end
 
+  defp status(acc, host, value, hint),
+    do: Dispatch.say(acc, host, "subagents #{value} · #{hint}", String.capitalize(value), hint)
+
   defp switch(session, name, true), do: Session.enable_tools(session, [name])
   defp switch(session, name, false), do: Session.disable_tools(session, [name])
 
   defp switched({:ok, _names}, acc, host, enabled?) do
+    value = if enabled?, do: "on", else: "off"
+
     acc
     |> Dispatch.react(host, :tools_changed)
-    |> Dispatch.say(host, if(enabled?, do: "subagents on", else: "subagents off"))
+    |> Dispatch.say(host, "subagents #{value}", String.capitalize(value))
   end
 
   defp switched({:error, reason}, acc, host, _enabled?),

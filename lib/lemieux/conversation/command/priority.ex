@@ -11,6 +11,14 @@ defmodule Lemieux.Conversation.Command.Priority do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Choose service tier",
+        group: "Model",
+        intent: :inspect,
+        note: "Compare service tiers for the next request. Faster service may cost more.",
+        syntax: "[TIER]",
+        example: "standard"
+      },
       name: "priority",
       description: "choose the service tier for the next request",
       accepts_arguments?: true,
@@ -32,12 +40,12 @@ defmodule Lemieux.Conversation.Command.Priority do
   def perform(acc, host, {:set_priority, tier}) do
     case Session.set_priority(host.session, tier) do
       {:ok, selected} ->
+        value = String.capitalize(selected)
+        hint = "applies to the next model request"
+
         acc
         |> Dispatch.react(host, {:priority_set, selected})
-        |> Dispatch.say(
-          host,
-          "Priority: #{String.capitalize(selected)} · applies to the next model request"
-        )
+        |> Dispatch.say(host, "Priority: #{value} · #{hint}", value, hint)
 
       {:error, {:priority_unsupported, model, requested, supported}} ->
         Dispatch.say(

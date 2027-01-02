@@ -7,6 +7,12 @@ defmodule Lemieux.Conversation.Command.Update do
   @impl Lemieux.Conversation.Command
   def spec,
     do: %{
+      guide: %{
+        label: "Update or restart lmx",
+        group: "Diagnostics",
+        intent: :act,
+        note: "Request an application update. A restart may be needed."
+      },
       name: "update",
       description: "update lmx or restart and resume to apply config changes",
       action: :update

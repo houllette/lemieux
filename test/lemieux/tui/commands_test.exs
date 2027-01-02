@@ -34,13 +34,41 @@ defmodule Lemieux.TUI.CommandsTest do
       block.border_style.fg
     end
 
+    test "highlighting previews the whole frame without writing state or history" do
+      state = tui(theme: "dark") |> type("/theme ") |> press("down")
+      assert rails(state) == Theme.light().accent
+      assert screen_at(state, @frame) =~ "Preview"
+      assert state.appearance.theme.name == "dark"
+      assert state.history.entries == []
+      filled = press(state, "tab")
+      assert typed(filled) == "/theme light"
+      assert rails(filled) == Theme.dark().accent
+
+      state = tui() |> type("/colour mag")
+      assert rails(state) == :magenta
+      assert rails(press(state, "esc")) == Theme.dark().accent
+    end
+
+    test "typed spaces and palette selection start at the current value" do
+      for line <- ["/theme", "/theme "] do
+        state = tui(theme: "light") |> type(line)
+        state = if line == "/theme", do: press(state, "enter"), else: state
+        assert state.command_index == 1
+        assert rails(state) == Theme.light().accent
+      end
+
+      state = tui() |> command("/color green") |> type("/color ")
+      picker = suggestions(state)
+      assert Enum.at(picker.items, picker.selected) == "green"
+      assert rails(state) == :green
+    end
+
     test "a bare /name says what the session is called and how to change it" do
       state = command(tui(), "/name") |> press("enter")
-      said(state, "name: #{Shorthand.of("01SESSION")}")
+      said(state, "Name  #{Shorthand.of("01SESSION")}")
       said(state, "/name TEXT")
       named = state |> command("/name Review") |> command("/name") |> press("enter")
-      assert [{:lmx, status} | _] = named.lines
-      assert status =~ "name: Review"
+      assert [{:command, %{label: "Name", value: "Review", hint: status}} | _] = named.lines
       assert status =~ Shorthand.of("01SESSION")
       assert status =~ "/name default"
     end
@@ -68,8 +96,7 @@ defmodule Lemieux.TUI.CommandsTest do
     test "a bare /color says what is on screen and what else it can draw" do
       for {initial, accent} <- [{tui(), "cyan"}, {command(tui(), "/color green"), "green"}] do
         state = %{type(initial, "/color") | command_menu?: false} |> press("enter")
-        assert [{:lmx, status} | _] = state.lines
-        assert status =~ "accent: #{accent}"
+        assert [{:command, %{label: "Accent", value: ^accent, hint: status}} | _] = state.lines
         assert status =~ "#{length(TUI.accents())} available"
         assert status =~ "/color COLOUR"
         assert status =~ "#rrggbb"
@@ -166,7 +193,7 @@ defmodule Lemieux.TUI.CommandsTest do
       state = command(tui(), "/color #FF8800")
 
       assert rails(state) == {:rgb, 255, 136, 0}
-      said(state, "accent: #ff8800")
+      said(state, "Accent  #ff8800")
     end
 
     test "anything else is refused with what would have worked" do
@@ -186,7 +213,7 @@ defmodule Lemieux.TUI.CommandsTest do
       # drifted from the parser would offer a colour that then reports itself
       # as not a colour.
       for name <- TUI.accents() do
-        said(command(tui(), "/color " <> name), "accent: #{name}")
+        said(command(tui(), "/color " <> name), "Accent  #{name}")
       end
     end
 
@@ -199,6 +226,15 @@ defmodule Lemieux.TUI.CommandsTest do
   end
 
   describe "/priority" do
+    test "the sole active tier is a status result with no redundant selection" do
+      session = fake_session(snapshot("01SESSION"))
+      state = command(tui(session: session), "/priority")
+      assert state.modal == nil
+      assert screen(state) =~ "Standard"
+      assert screen(state) =~ "only tier"
+      refute_received {:set_priority, _}
+    end
+
     test "highlights the current tier and applies the next selection without changing effort" do
       tiers = [{"flex", "Provider Flex description"}, {"fast", "Priority service"}]
       session = fake_session(snapshot("01SESSION"), priority_tiers: tiers)
@@ -225,7 +261,10 @@ defmodule Lemieux.TUI.CommandsTest do
       session = fake_session(snapshot("01SESSION"), fast_modes: ["fast", "ultrafast"])
       state = tui(session: session, fast_modes: ["fast", "ultrafast"])
       state = put_in(state.conversation.busy?, true)
-      enabled = state |> type("/fas") |> press("enter")
+      filled = state |> type("/fas") |> press("enter")
+      refute_received {:set_fast_mode, _}
+      assert typed(filled) == "/fast"
+      enabled = press(filled, "enter")
       assert_receive {:set_fast_mode, "toggle"}
       assert enabled.conversation.fast_mode == "fast"
       assert enabled.conversation.busy?
@@ -234,7 +273,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "unsupported models hide the command and deny explicit invocation" do
       state = tui(session: fake_session(snapshot("01SESSION")))
-      refute Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
+      refute Enum.any?(command(state, "/help").modal.rows, &(&1.label == "/fast"))
       assert suggestions(type(tui(), "/fast")) == nil
       assert screen(command(state, "/fast on")) =~ "not supported"
       refute_receive {:set_fast_mode, _}, 20
@@ -243,19 +282,19 @@ defmodule Lemieux.TUI.CommandsTest do
     test "supported modes complete and toggle through the Session API" do
       session = fake_session(snapshot("01SESSION"), fast_modes: ["fast", "ultrafast"])
       state = tui(session: session, fast_modes: ["fast", "ultrafast"])
-      assert Enum.any?(command(state, "/help").lines, &(inspect(&1) =~ "/fast"))
+      assert Enum.any?(command(state, "/help").modal.rows, &(&1.label == "/fast"))
 
       completing = tui(fast_modes: ["fast", "ultrafast"]) |> type("/fast ")
       assert suggestions(completing).items == ["on", "off", "fast", "ultrafast"]
 
       enabled = command(state, "/fast")
       assert_receive {:set_fast_mode, "toggle"}
-      assert screen(enabled) =~ "fast: fast"
+      assert screen(enabled) =~ "/fast  On"
       assert enabled.conversation.fast_mode == "fast"
-      assert screen(command(enabled, "/fast ultrafast")) =~ "fast: ultrafast"
+      assert screen(command(enabled, "/fast ultrafast")) =~ "/fast  Ultrafast"
       assert_receive {:set_fast_mode, "ultrafast"}
       disabled = command(enabled, "/fast off")
-      assert screen(disabled) =~ "fast: off"
+      assert screen(disabled) =~ "/fast  Off"
       assert disabled.conversation.fast_mode == "off"
       assert_receive {:set_fast_mode, "off"}
     end
@@ -693,7 +732,7 @@ defmodule Lemieux.TUI.CommandsTest do
       assert switched.appearance.theme.name == "sepia"
       assert switched.appearance.theme.accent == {:rgb, 192, 128, 64}
       assert rails(switched) == {:rgb, 192, 128, 64}
-      said(switched, "theme: sepia")
+      said(switched, "Theme  sepia")
     end
 
     test "a bare /theme lists a registered theme with the shipped three" do
@@ -785,11 +824,13 @@ defmodule Lemieux.TUI.CommandsTest do
         tui(session: session)
         |> info({:context, context})
         |> command("/context")
+        |> report_reply()
 
       rendered = screen(state)
 
-      assert rendered =~ "Context window · 18.1k/200.0k tokens (9%)"
-      assert rendered =~ "session · 18.1k tok · 1 request · $0.0000"
+      assert rendered =~ "Context  18,112 of 200,000 tokens · 9%"
+      assert rendered =~ "18,112 tokens · 1 request · $0.0000"
+      assert rendered =~ "estimated by byte share"
       assert rendered =~ "system prompt"
       assert rendered =~ "tools & MCP"
       assert rendered =~ "conversation"
@@ -799,8 +840,11 @@ defmodule Lemieux.TUI.CommandsTest do
       assert bar in String.split(rendered, "\n")
 
       # The per-request split the status line gave up, with its halves named.
-      assert rendered =~ "8.0k cache read"
+      assert rendered =~ "8,000 cache read"
       assert rendered =~ "600 cache write"
+      assert Enum.count(state.lines, &match?({:context_bar, _}, &1)) == 1
+      refute Enum.any?(state.lines, &match?({:model_art, _, _}, &1))
+      refute Enum.any?(state.lines, &match?({:you, _}, &1))
     end
 
     test "names the delegated share of what the session was billed" do
@@ -812,13 +856,26 @@ defmodule Lemieux.TUI.CommandsTest do
 
       state = tui() |> info({:context, context}) |> command("/context")
 
-      assert screen(state) =~ "90.6k delegated"
+      assert screen(state) =~ "90,600 delegated"
+      assert screen(state) =~ "window unknown"
+      refute screen(state) =~ "free"
+    end
+
+    test "an unmeasured request can still have a known context limit" do
+      context = Context.position([Entry.new(:assistant, %{})], window: 32_768)
+      state = tui() |> info({:context, context}) |> command("/context")
+      assert screen(state) =~ "Limit    32,768 tokens"
+      assert screen(state) =~ "No token usage reported"
+      refute screen(state) =~ "$0.0000"
     end
 
     test "says the window is unmeasured rather than drawing an empty one" do
       state = command(tui(), "/context")
 
-      assert screen(state) =~ "context unmeasured"
+      assert screen(state) =~ "Context  Unmeasured"
+      assert screen(state) =~ "No token usage reported"
+      refute screen(state) =~ "0 requests"
+      refute screen(state) =~ "first model request"
       refute screen(state) =~ "█"
     end
   end
@@ -872,7 +929,8 @@ defmodule Lemieux.TUI.CommandsTest do
       assert {:noreply, done} =
                TUI.handle_info({:compaction_result, {:error, :nothing_to_do}}, tui())
 
-      assert Enum.any?(done.lines, fn {_who, line} -> line =~ "nothing worth summarising" end)
+      assert [{:command, %{label: "/compact", value: message, tone: :normal}}] = done.lines
+      assert message =~ "nothing worth summarising"
     end
   end
 
@@ -880,7 +938,7 @@ defmodule Lemieux.TUI.CommandsTest do
     test "a bare /theme says which palette is showing and which others exist" do
       state = %{type(tui(), "/theme") | command_menu?: false} |> press("enter")
 
-      said(state, "theme: dark")
+      said(state, "Theme  dark")
       said(state, "dark, light, mono")
     end
 
@@ -889,7 +947,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
       assert rails(state) == Theme.light().accent
       refute rails(state) == Theme.dark().accent
-      said(state, "theme: light")
+      said(state, "Theme  light")
     end
 
     test "mono has no accent to paint the cursor with, so the cursor is reversed" do
@@ -911,14 +969,15 @@ defmodule Lemieux.TUI.CommandsTest do
       state = command(tui(), "/theme sepia")
 
       assert rails(state) == :cyan
-      said(state, "sepia is not a theme I know · dark, light, mono")
+      said(state, "sepia is not a theme I know")
+      said(state, "Choose from dark, light, mono")
     end
 
     test "the menu offers every palette, and each one it offers is accepted" do
       assert (tui() |> type("/theme ") |> suggestions()).items == Theme.names()
 
       for name <- Theme.names() do
-        said(command(tui(), "/theme " <> name), "theme: #{name}")
+        said(command(tui(), "/theme " <> name), "Theme  #{name}")
       end
     end
 
@@ -941,7 +1000,8 @@ defmodule Lemieux.TUI.CommandsTest do
   describe "a host's own slash command" do
     test "is completed with the built-ins, and its argument through its own completions" do
       offered = tui(commands: [Wave]) |> type("/wa") |> suggestions()
-      assert offered.items == ["/wave — wave at the room"]
+      assert ["/wave " <> group] = offered.items
+      assert String.trim(group) == "Host"
 
       names = tui(commands: [Wave]) |> type("/wave a") |> suggestions()
       assert names.items == ["alice"]
@@ -950,14 +1010,9 @@ defmodule Lemieux.TUI.CommandsTest do
     test "is listed by /help, parsed, and performed through the dispatcher" do
       session = fake_session(snapshot("01SESSION"))
 
-      # The host's command leads the list, which a 24-row screen has scrolled
-      # past by the time the footer of the help is drawn; the rows say it.
-      helped = command(tui(session: session, commands: [Wave]), "/help")
-
-      assert Enum.any?(helped.lines, fn
-               {:lmx, text} -> text =~ ~r"/wave +wave at the room"
-               _row -> false
-             end)
+      helped = command(tui(session: session, commands: [Wave]), "/help wave")
+      assert screen(helped) =~ "/wave"
+      assert screen(helped) =~ "wave at the room"
 
       waved = command(tui(session: session, commands: [Wave]), "/wave alice")
       assert screen(waved) =~ "waved at alice"
@@ -1008,7 +1063,8 @@ defmodule Lemieux.TUI.CommandsTest do
 
       offered = tui(commands: [Wave], skills: [skill]) |> type("/wa") |> suggestions()
 
-      assert offered.items == ["/wave — wave at the room"]
+      assert ["/wave " <> group] = offered.items
+      assert String.trim(group) == "Host"
     end
   end
 end

@@ -49,13 +49,27 @@ defmodule Lemieux.Extensions.Workflow do
   @spec enter(session :: Session.session(), phase :: String.t(), details :: map()) ::
           {:ok, map()} | {:error, term()}
   def enter(session, phase, details \\ %{}) when phase in ~w(planning review idle) do
+    enter_if(session, phase, details, :any)
+  end
+
+  @doc "Exit only the named workflow, checking the revision used to make that decision."
+  @spec leave(session :: Session.session(), workflow :: :plan | :review) ::
+          {:ok, map()} | {:error, term()}
+  def leave(session, :plan), do: enter_if(session, "idle", %{}, ~w(planning approved))
+  def leave(session, :review), do: enter_if(session, "idle", %{}, ["review"])
+
+  defp enter_if(session, phase, details, allowed) do
     with :ok <- installed(session),
          :ok <- idle(session),
          {:ok, document} <- read(session),
+         :ok <- check_phase(allowed, document.value["phase"]),
          {:ok, next} <- transition(session, document.value, Map.put(details, "phase", phase)) do
       Session.put_document(session, @namespace, document.revision, next)
     end
   end
+
+  defp check_phase(:any, _), do: :ok
+  defp check_phase(allowed, phase), do: if(phase in allowed, do: :ok, else: {:error, :inactive})
 
   # Capture the revision before asking for changes. If the model never
   # writes the revision it promised, the old plan must stay unapprovable.

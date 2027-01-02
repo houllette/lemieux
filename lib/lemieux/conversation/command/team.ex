@@ -31,6 +31,16 @@ defmodule Lemieux.Conversation.Command.Team do
   @impl true
   def spec do
     %{
+      guide: %{
+        label: "Set up or inspect a team",
+        group: "Planning",
+        intent: :inspect,
+        note:
+          "Set up a team or inspect work already in progress. Multiple agents can make model requests.",
+        syntax:
+          "[orchestrate | swarm | members | tasks | board | message NAME TEXT | pause | resume | stop]",
+        example: "members"
+      },
       name: "team",
       description: "set up a team or swarm, inspect tasks and messages, or direct the lead",
       accepts_arguments?: true,

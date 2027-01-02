@@ -26,6 +26,21 @@ defmodule Lemieux.Conversation.CommandTest do
     def perform(acc, _host, _effect), do: acc
   end
 
+  defmodule BadGuide do
+    @moduledoc false
+    def spec do
+      %{
+        name: "notes",
+        description: "view notes",
+        action: :notes,
+        guide: %{group: "Notes", intent: :inspect, note: "List notes", example: [:bad]}
+      }
+    end
+
+    def parse(_, _), do: [:notes]
+    def perform(acc, _, _), do: acc
+  end
+
   defmodule Halfway do
     @moduledoc false
     def spec, do: %{name: "halfway", description: "no parse or perform", action: :halfway}
@@ -59,6 +74,14 @@ defmodule Lemieux.Conversation.CommandTest do
 
       assert Enum.map(Builtin.elixir(), &Command.spec!(&1).name) == ~w(elixir attach detach)
       assert Enum.all?(~w(elixir attach detach), &(&1 not in names))
+    end
+
+    test "the registry checks discovery metadata before a host can open the menu" do
+      assert {:error, [error]} = Command.registry([BadGuide])
+      assert error =~ "BadGuide.spec/0"
+      assert error =~ ":guide"
+      assert {:ok, _} = Command.registry(Builtin.all() ++ Builtin.elixir())
+      assert %{module: Wave, guide: nil} = Command.spec!(Wave)
     end
 
     test "host modules go ahead of the built-ins" do

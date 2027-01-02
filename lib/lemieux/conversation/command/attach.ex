@@ -18,6 +18,13 @@ defmodule Lemieux.Conversation.Command.Attach do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Select an evaluation node",
+        group: "Tools",
+        intent: :inspect,
+        note: "Show connection options for evaluating in a running application.",
+        syntax: "[TARGET]"
+      },
       name: "attach",
       description: "evaluate inside a running app",
       accepts_arguments?: true,

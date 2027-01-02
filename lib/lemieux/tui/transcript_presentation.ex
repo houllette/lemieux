@@ -14,6 +14,7 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
     alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.Handoff
     alias Lemieux.TUI.ReplayRows
+    alias Lemieux.TUI.ReviewReport
     alias Lemieux.TUI.Snippets
     alias Lemieux.TUI.ToolText
     alias Lemieux.TUI.TranscriptSpacing
@@ -250,6 +251,17 @@ if Code.ensure_loaded?(ExRatatui.CodeBlock) do
          ) do
       rows = verification_rows(entry, replay.checks)
       append(%{replay | checks: rows ++ replay.checks}, Handoff.boundary(entry) ++ rows)
+    end
+
+    defp transcript_entry(
+           %{
+             type: :extension_state,
+             payload: %{"namespace" => "lemieux.review_result", "value" => report}
+           },
+           replay,
+           _view
+         ) do
+      %{replay | rows: ReplayRows.update_last(replay.rows, &ReviewReport.project(&1, report))}
     end
 
     defp transcript_entry(entry, replay, _view), do: append(replay, entry_lines(entry))

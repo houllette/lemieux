@@ -233,8 +233,8 @@ defmodule Lemieux.Conversation.Events do
        [{:say, "  · could not summarise the conversation: #{Messages.describe(reason)}"}]}
 
   # Command.Reflect.perform/3 sends this before starting the model request.
-  def event(conversation, {:reflection_started, _mode}),
-    do: {%{conversation | busy?: true}, []}
+  def event(conversation, {:reflection_started, mode}),
+    do: {%{conversation | busy?: true, reflecting: mode}, []}
 
   def event(conversation, {:entry, %{type: :user, payload: %{"source" => "notification"}}}),
     do: {%{conversation | busy?: true}, []}
@@ -622,10 +622,8 @@ defmodule Lemieux.Conversation.Events do
     {earlier, [last]} = Enum.split(reports, -1)
 
     said =
-      earlier
-      |> Enum.map(&Map.merge(&1, %{next: nil, last?: false}))
-      |> Kernel.++([last])
-      |> Enum.map(&{:say, Command.Undo.describe(&1)})
+      Enum.map(earlier, &{:say, Command.Undo.describe(&1, :earlier)}) ++
+        [{:say, Command.Undo.describe(last)}]
 
     conversation =
       case Command.Undo.note(reports) do

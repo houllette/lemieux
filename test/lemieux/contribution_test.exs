@@ -128,6 +128,19 @@ defmodule Lemieux.ContributionTest do
     assert_receive {:DOWN, ^ref, :process, ^observer, _reason}
   end
 
+  test "an extension overview lists declared actions with one status refresh", ctx do
+    {session, provider} = start(ctx, [source()])
+
+    assert %{
+             statuses: [%{"namespace" => "sample", "state" => "ready"}],
+             commands: [{"sample", "approve", :observe}, {"sample", "cancel", :cancel}]
+           } = Session.extension_overview(session)
+
+    assert_receive {:status_context, _}
+    refute_received {:status_context, _}
+    assert Scripted.requests(provider) == []
+  end
+
   test "namespaces reject collisions and authority-bearing command kinds" do
     assert_raise ArgumentError, ~r/duplicate/, fn ->
       Contribution.registry!([source(), source()])

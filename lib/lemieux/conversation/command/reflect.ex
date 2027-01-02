@@ -24,6 +24,14 @@ defmodule Lemieux.Conversation.Command.Reflect do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Ask for session insights",
+        group: "Feedback",
+        intent: :review,
+        note: "Ask the model to assess this session. Opportunities can also write feedback.",
+        syntax: "[opportunities]",
+        example: "opportunities"
+      },
       name: "reflect",
       description: "review this session and suggest harness improvements",
       accepts_arguments?: true,

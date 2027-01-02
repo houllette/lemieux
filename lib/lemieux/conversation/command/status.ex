@@ -8,6 +8,13 @@ defmodule Lemieux.Conversation.Command.Status do
   @impl true
   def spec,
     do: %{
+      guide: %{
+        label: "Inspect extensions",
+        group: "Diagnostics",
+        intent: :inspect,
+        note: "Inspect extension readiness and discover available local actions.",
+        syntax: "[NAMESPACE COMMAND]"
+      },
       name: "status",
       description: "inspect extension readiness or run a local command",
       action: :extension_status,

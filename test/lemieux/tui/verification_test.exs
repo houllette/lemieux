@@ -288,9 +288,8 @@ defmodule Lemieux.TUI.VerificationTest do
       live
     end)
 
-    command(mount.(), "/verify status")
-    assert_receive {:said, status}
-    assert status =~ "no verification command configured or discovered"
+    status = mount.() |> command("/verify status") |> report_reply()
+    assert screen(status) =~ "no verification command configured or discovered"
   end
 
   test "unavailability is reported again after a different verification outcome" do

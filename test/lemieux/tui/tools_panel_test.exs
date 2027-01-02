@@ -47,10 +47,120 @@ defmodule Lemieux.TUI.ToolsPanelTest do
 
       for {_widget, rect} <- ToolsPanel.render(state, panes) do
         assert rect.y >= panes.transcript.y
-        assert rect.y + rect.height <= panes.input.y
+        bottom = if height >= 24, do: panes.input.y, else: panes.input.y + panes.input.height
+        assert rect.y + rect.height <= bottom
         assert rect.x + rect.width <= width
       end
     end
+  end
+
+  test "the focused tool survives a resize and a hidden target can never be toggled", ctx do
+    tools = ctx.state |> command("/tools") |> loaded() |> type("read")
+
+    for {width, height} <- [{80, 16}, {48, 16}, {32, 12}] do
+      assert {:noreply, sized} =
+               TUI.handle_event(%ExRatatui.Event.Resize{width: width, height: height}, tools)
+
+      cells = painted_cells(sized, %ExRatatui.Frame{width: width, height: height})
+      text = Enum.map_join(cells, & &1.symbol)
+      assert text =~ "› read · ✓ Active"
+      assert text =~ "Deactivate"
+    end
+
+    for {width, height} <- [{12, 16}, {48, 5}] do
+      assert {:noreply, tiny} =
+               TUI.handle_event(%ExRatatui.Event.Resize{width: width, height: height}, tools)
+
+      refute screen_at(tiny, %ExRatatui.Frame{width: width, height: height}) =~ "Deactivate"
+      assert press(tiny, "enter").modal.token == nil
+      assert press(tiny, " ").modal.token == nil
+    end
+
+    assert Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+  end
+
+  test "page keys use the actual list height and a long name is never selected invisibly" do
+    statuses = for n <- 10..70, do: %{name: "host__tool_#{n}", source: :local, enabled?: true}
+    session = fake_session(snapshot("01TOOLS"), tool_statuses: statuses)
+    state = tui(session: session) |> command("/tools") |> loaded()
+    {:noreply, sized} = TUI.handle_event(%ExRatatui.Event.Resize{width: 48, height: 16}, state)
+
+    count =
+      length(
+        Regex.scan(~r/host__tool_\d+/, screen_at(sized, %ExRatatui.Frame{width: 48, height: 16}))
+      )
+
+    assert count > 0
+    assert press(sized, "page_down").modal.selected == "host__tool_#{10 + count}"
+    {:noreply, narrow} = TUI.handle_event(%ExRatatui.Event.Resize{width: 15, height: 24}, state)
+    assert press(narrow, "enter").modal.token == nil
+    refute_received {:set_tool_access, _, _}
+  end
+
+  test "short descriptions open a scrollable detail with no implicit tool change" do
+    long = "Inspect staged files without publishing. " <> String.duplicate("More detail. ", 95)
+
+    tool = %{
+      name: "inspect",
+      source: {:mcp, "sample"},
+      enabled?: true,
+      description: long <> "Last sentence."
+    }
+
+    session = fake_session(snapshot("01DETAILS"), tool_statuses: [tool])
+    tools = tui(session: session) |> command("/tools") |> loaded() |> type("insp")
+    frame = %ExRatatui.Frame{width: 48, height: 16}
+    {:noreply, tools} = TUI.handle_event(%ExRatatui.Event.Resize{width: 48, height: 16}, tools)
+    text = screen_at(tools, frame)
+    assert text =~ "Inspect staged files without publishing."
+    assert text =~ "→ Details"
+    assert text =~ "Session permissions still apply."
+    detail = press(tools, "right")
+    assert screen_at(detail, frame) =~ "MCP sample"
+    refute screen_at(detail, frame) =~ "Deactivate"
+    assert press(detail, " ").modal == detail.modal
+    last = press(detail, "end")
+    assert screen_at(last, frame) =~ "Last sentence."
+    assert press(last, "left").modal == tools.modal
+    assert press(last, "enter").modal == tools.modal
+    refute_received {:set_tool_access, _, _}
+  end
+
+  test "the click target ends at the visible button and uses the Wizard submit binding", ctx do
+    tools =
+      tui(session: ctx.session, keys: %{"f2" => "submit", "enter" => "newline"})
+      |> type("/tools")
+      |> press("f2")
+      |> loaded()
+      |> type("read")
+
+    assert screen(tools) =~ "[f2 Deactivate]"
+    assert press(tools, "enter").modal == tools.modal
+
+    {%Paragraph{}, rect} =
+      Enum.find(ToolsPanel.render(tools, Screen.panes(tools)), fn
+        {%Paragraph{text: "[f2 Deactivate]"}, _} -> true
+        _ -> false
+      end)
+
+    outside = %Mouse{kind: "down", button: "left", x: rect.x + 18, y: rect.y}
+    assert {:noreply, same} = TUI.handle_event(outside, tools)
+    assert same.modal == tools.modal
+    changed = press(same, "f2") |> loaded()
+    assert screen(changed) =~ "[f2 Activate]"
+    refute Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+  end
+
+  test "a refresh that removes the selection waits for another explicit choice", ctx do
+    tools = ctx.state |> command("/tools") |> loaded() |> press("end")
+    refresh = ToolsPanel.refresh(tools)
+    assert_receive {:tools_panel_result, _, token, {:ok, statuses}}
+    remaining = Enum.reject(statuses, &(&1.name == tools.modal.selected))
+    lost = ToolsPanel.answer(refresh, ctx.session, token, {:ok, remaining})
+    assert is_nil(lost.modal.selected)
+    assert screen(lost) =~ "Choose another tool"
+    assert press(lost, "enter").modal == lost.modal
+    assert press(lost, "down").modal.selected == hd(lost.modal.rows).name
   end
 
   test "paste filters tools, refreshing holds the selection and control-C closes the tray", ctx do

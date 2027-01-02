@@ -2,12 +2,12 @@
 
 **Experimental.** Not part of the stable public API.
 
-`/reflect` reviews how Lemieux could have served the current task better. Use it
-in the TUI after a useful, confusing or interrupted session.
-It produces a written assessment with evidence references, a few prioritized
-improvements, and tests or experiments that could validate them.
-`/reflect opportunities` asks the same review for records instead of prose and
-writes each one to the feedback ledger.
+Open `/reflect` in an idle terminal session. **Assessment** asks the
+current model how Lemieux could have served the task better, with
+references, priorities and checks to try. **Opportunities** asks for
+individual records and saves them to the feedback ledger. Review the
+choice before starting the request. `/reflect opportunities` runs the
+second option directly.
 
 This is feedback for harness development. It does not modify files, install a
 skill, change a profile or claim independently confirmed improvement.
@@ -256,10 +256,9 @@ last stored entry after resolving the session. `--sessions-dir` and
 raw prose and interpretation revisions outside the transcript used for
 resume/replay.
 
-`/feedback` does the same thing without leaving the session: it offers the
-moments a person can point at, takes the prose, asks at most three questions
-that change where the record goes, and writes to the same ledger through the
-same `Lemieux.CLI.Feedback.capture/2`. The answers are recorded as one
+In the terminal, `/feedback` opens a wizard for the note, cited event,
+classification, scope and duration. Check the summary and edit any field
+before saving to the same ledger through `Lemieux.CLI.Feedback.capture/2`. The answers are recorded as one
 interpretation revision beside the untouched prose, so the ledger says the
 routing was asked for rather than inferred. See [the CLI
 guide](cli.md#capture-feedback-without-leaving-the-session).

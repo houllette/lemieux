@@ -211,7 +211,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # Preparation can finish after a resize, version notice, or local-model
       # discovery. Keep those while installing the resolved harness and session.
       previous_lines = state.lines
-      opts = ready_opts |> Setup.with_harness() |> Keyword.put_new(:home, state.references.home)
+
+      opts =
+        ready_opts
+        |> Setup.with_harness()
+        |> Keyword.put_new(:home, state.references.home)
+        |> Keyword.put_new(:personal_dir, state.references.personal_dir)
 
       ready =
         opts

@@ -21,6 +21,15 @@ defmodule Lemieux.Conversation.Command.Rewind do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Review changes by turn",
+        group: "Changes",
+        intent: :review,
+        note:
+          "Inspect checkpoints across recent turns. Only recorded file operations can be restored.",
+        syntax: "N [--force]",
+        example: "2"
+      },
       name: "rewind",
       description: "put back the files the agent changed in its last N turns",
       accepts_arguments?: true,

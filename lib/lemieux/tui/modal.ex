@@ -45,7 +45,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc "The visible modal has the same priority for mouse, keyboard and paste."
     @spec mouse(event :: ExRatatui.Event.Mouse.t(), state :: TUI.t()) :: reply()
     def mouse(event, %TUI{modal: %{kind: kind}} = state)
-        when kind in [:tasks, :team_setup, :team_review, :tools, :browser, :plan],
+        when kind in [
+               :tasks,
+               :team_setup,
+               :team_review,
+               :tools,
+               :diff,
+               :browser,
+               :plan,
+               :approval_review,
+               :checkpoints,
+               :feedback,
+               :inspector,
+               :resume_picker,
+               :priority_picker
+             ],
         do: module(kind).mouse(event, state)
 
     def mouse(_, state), do: {:noreply, state}
@@ -86,13 +100,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # A history search can own the keyboard when discovery finishes.
       # Let its last edit land before the wizard copies the draft. Trust
       # and provider questions already resume startup through History.
-      if state.resume.startup_status == :ready and not is_nil(state.resume.team_request) and
+      if state.resume.startup_status in [:idle, :ready] and resumes_queue?(state) and
            not History.held?(state.history),
          do: send(self(), :continue_queued)
 
       Notices.resume(%{state | modal: nil})
     end
 
+    defp resumes_queue?(state),
+      do: not is_nil(state.resume.team_request) or state.history.queued != []
+
+    defp module(:inspector), do: Lemieux.TUI.Inspector
+    defp module(:checkpoints), do: Lemieux.TUI.CheckpointPicker
+    defp module(:feedback), do: Lemieux.TUI.FeedbackWizard
+    defp module(:approval_review), do: Lemieux.TUI.ApprovalReview
     defp module(:plan), do: Lemieux.TUI.PlanInspector
     defp module(:pager), do: Pager
     defp module(:tasks), do: Lemieux.TUI.TaskPanel
@@ -103,7 +124,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp module(:diff), do: Lemieux.TUI.DiffPanel
     defp module(:history_search), do: HistorySearch
     defp module(:resume_picker), do: Lemieux.TUI.ResumePicker
-    defp module(:prompt_picker), do: Lemieux.TUI.PromptPicker
     defp module(:priority_picker), do: Lemieux.TUI.PriorityPicker
     defp module(:trust), do: Trust
     defp module(:first_run), do: FirstRun

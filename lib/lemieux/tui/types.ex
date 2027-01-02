@@ -328,6 +328,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             calls: %{optional(String.t()) => map()},
             outputs: %{optional(String.t()) => String.t() | ToolText.preview()},
             approvals: %{optional(String.t()) => [ToolText.row()]},
+            denial_target: Lemieux.Conversation.approval() | nil,
             permissions: %{optional(String.t()) => map() | nil},
             question_flow: QuestionFlow.t() | nil,
             mcp_flow: map() | nil,

@@ -316,6 +316,16 @@ defmodule Lemieux.TUI.InputTest do
       assert screen(queued) =~ "1. one more thing"
     end
 
+    test "a busy command palette keeps the queue count without advertising a steer" do
+      state = working() |> type("after this") |> press("tab") |> type("/")
+      assert status_row(state) =~ "1 queued for next turn"
+      refute status_row(state) =~ "Enter steer"
+      refute status_row(state) =~ "Tab queue"
+
+      message = state |> press("esc") |> type("continue")
+      assert status_row(message) =~ "Enter steer · Tab queue (1/9)"
+    end
+
     test "a slash command can be queued and runs only after the active turn" do
       queued = working() |> type("/compact") |> press("tab") |> press("tab")
 
@@ -653,7 +663,12 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, sent} = TUI.handle_event(key("enter"), state)
 
       assert sent.conversation.reflecting == :opportunities
-      assert Enum.any?(sent.lines, &match?({:lmx, "Mining opportunities" <> _rest}, &1))
+      refute {:you, "/reflect opportunities"} in sent.lines
+
+      assert [{:command, %{label: "/reflect", value: "Looking for opportunities", hint: hint}}] =
+               sent.lines
+
+      assert hint =~ "feedback"
       assert_receive {:reflection_result, :ok}
       id = Lemieux.Session.id(session)
       assert_receive {:lemieux, ^id, {:finished, :stop}}
@@ -674,15 +689,49 @@ defmodule Lemieux.TUI.InputTest do
         |> type("/feedback the formatter never ran")
 
       assert {:noreply, asking} = TUI.handle_event(key("enter"), state)
-      assert_receive {:feedback_anchors, anchors}
-      assert anchors == []
+      assert {{:feedback_anchors, []}, closed} = workflow_reply(asking)
 
       # An empty session has nothing to point at, and says so rather than
       # inventing an anchor or sending the words to the model.
-      assert {:noreply, closed} = TUI.handle_info({:feedback_anchors, anchors}, asking)
       assert Enum.any?(closed.lines, &match?({:lmx, "nothing to anchor" <> _rest}, &1))
       refute closed.conversation.busy?
       assert Scripted.requests(provider) == []
+    end
+
+    test "blank feedback replies take defaults ahead of a failed queue and never echo empty chat",
+         ctx do
+      ledger = Lemieux.Feedback.Store.JSONL.new(Path.join(ctx.tmp, "ledger"))
+
+      state =
+        tui(
+          session: ctx.session,
+          id: Lemieux.Session.id(ctx.session),
+          feedback_opts: [feedback_store: ledger]
+        )
+
+      exchange = state |> command("say hi") |> settle()
+      asking = command(exchange, "/feedback add a test")
+      assert {{:feedback_anchors, [_ | _]}, state} = workflow_reply(asking)
+      state = put_in(state.history[:queue_failed?], true)
+
+      done =
+        Enum.reduce([:anchor, :type, :scope, :durability], state, fn step, state ->
+          assert TUI.Wizard.current(state.modal).id == step
+          press(state, "enter")
+        end)
+
+      assert done.conversation.feedback == nil
+      refute {:you, ""} in done.lines
+      assert done.modal.review?
+      assert done.lines == exchange.lines
+      assert screen(done) =~ "add a test"
+      assert {{:feedback_result, {:ok, id}}, saved} = done |> press("enter") |> workflow_reply()
+      assert saved.modal == nil
+      assert {:ok, [record | _]} = Lemieux.Feedback.Store.read(ledger, id)
+      assert record.type == :unknown
+      assert record.scope == :project
+      assert record.durability == :one_off
+      assert length(Scripted.requests(ctx.provider)) == 1
     end
 
     test "/feedback writes the answers a person gave to the ledger", %{
@@ -700,12 +749,8 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, state} = TUI.handle_event(key("enter"), type(state, "say hi"))
       state = settle(state)
 
-      # The first enter takes the completion the menu is offering; the second
-      # submits, exactly as it does for `/reflect`.
-      {:noreply, state} = TUI.handle_event(key("enter"), press(type(state, "/feedback"), "enter"))
-      assert_receive {:feedback_anchors, anchors}
-      refute anchors == []
-      {:noreply, state} = TUI.handle_info({:feedback_anchors, anchors}, state)
+      assert {{:feedback_anchors, [_ | _]}, state} =
+               state |> command("/feedback") |> workflow_reply()
 
       state =
         Enum.reduce(["it should have run the formatter", "1", "bug", "task", "always"], state, fn
@@ -714,8 +759,12 @@ defmodule Lemieux.TUI.InputTest do
             next
         end)
 
-      assert_receive {:feedback_result, {:ok, feedback_id}}
-      {:noreply, _state} = TUI.handle_info({:feedback_result, {:ok, feedback_id}}, state)
+      assert state.modal.review?
+
+      assert {{:feedback_result, {:ok, feedback_id}}, saved} =
+               state |> press("enter") |> workflow_reply()
+
+      assert screen(saved) =~ "captured"
 
       assert {:ok, revisions} = Lemieux.Feedback.Store.read(ledger, feedback_id)
       assert [captured, interpreted] = revisions
@@ -793,14 +842,10 @@ defmodule Lemieux.TUI.InputTest do
 
       state = tui(session: session, skills: [skill]) |> type("/help")
       assert {:noreply, completed} = TUI.handle_event(key("enter"), state)
-      assert {:noreply, sent} = TUI.handle_event(key("enter"), completed)
-
-      # The trailer rather than a command line: the built-in help is longer
-      # than the pane, so which commands are still on screen depends on how
-      # many there are, and this assertion is about which help ran. The key
-      # bindings close it, so they are what the bottom of the pane shows.
-      assert screen(sent) =~ "@path attach a file"
-      refute screen(sent) =~ "COLLIDING SKILL"
+      assert completed.modal.title == "Help"
+      assert screen(completed) =~ "/model"
+      refute Enum.any?(completed.modal.sections, fn {tab, _} -> tab == "Skills" end)
+      refute screen(completed) =~ "COLLIDING SKILL"
     end
 
     test "leaves one blank row between the previous answer and the next prompt", %{
@@ -885,6 +930,7 @@ defmodule Lemieux.TUI.InputTest do
         Map.merge(state.tools.mcp_flow, %{
           mode: :tools,
           inspection_name: "target",
+          inspection_token: make_ref(),
           tool_selected: 0,
           detail_scroll: 5,
           inspection: %{tools: [%{}, %{}]}
@@ -899,11 +945,19 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, ^moved} = MCPInteraction.mouse(%{scroll | kind: "move"}, moved)
       assert {:noreply, ^moved} = MCPInteraction.key(key("z"), moved, %{})
 
+      token = moved.tools.mcp_flow.inspection_token
+
       assert {:noreply, ^moved} =
-               MCPInteraction.inspection_result(moved, session, "old", {:error, :closed})
+               MCPInteraction.inspection_result(moved, session, "old", token, {:error, :closed})
 
       assert {:noreply, failed} =
-               MCPInteraction.inspection_result(moved, session, "target", {:error, :closed})
+               MCPInteraction.inspection_result(
+                 moved,
+                 session,
+                 "target",
+                 token,
+                 {:error, :closed}
+               )
 
       assert %{tools: [], server: %{status: :failed, error: reason}} =
                failed.tools.mcp_flow.inspection
@@ -919,6 +973,8 @@ defmodule Lemieux.TUI.InputTest do
       for {status, on_add, on_retry} <- [
             {%{error: "offline"}, "connection failed: offline", "local: offline"},
             {%{tool_count: 0}, "no tools", "no tools"},
+            {%{tool_count: 1}, "1 tool available", "connected with 1 tool."},
+            {%{tool_count: 0, enabled?: false}, "off for this session", "off for this session"},
             {%{tool_count: 3}, "3 tools available", "connected with 3 tools"}
           ] do
         statuses = [%{name: "other", tool_count: 5}, Map.put(status, :name, "local")]
@@ -929,9 +985,14 @@ defmodule Lemieux.TUI.InputTest do
       assert MCPInteraction.result_notice(reconnect, :ok, [%{name: "local", enabled?: false}]) =~
                "off"
 
-      assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
+      disabled = [%{name: "local", enabled?: false, tool_count: 0}]
+
+      assert MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, disabled) =~
+               "Press o"
+
+      refute MCPInteraction.result_notice(reconnect, {:error, :server_disabled}, []) =~ "Press o"
       assert MCPInteraction.result_notice({:mcp_toggle, "local", true}, :ok, []) =~ "local is on"
-      assert MCPInteraction.result_notice(add, :ok, []) == "Server saved."
+      assert MCPInteraction.result_notice(add, :ok, []) == "Saved local to project."
       assert MCPInteraction.result_notice(reconnect, :ok, []) == "MCP status refreshed."
     end
 
@@ -986,7 +1047,7 @@ defmodule Lemieux.TUI.InputTest do
 
       state = tui(session: session) |> command("/mcp") |> press("down") |> press("enter")
       assert state.tools.mcp_flow.mode == :tools
-      assert_receive {:mcp_inspection, ^session, "two", _} = result
+      assert_receive {:mcp_inspection, ^session, "two", _, _} = result
       assert {:noreply, state} = TUI.handle_info(result, state)
       assert screen(state) =~ "read"
       assert screen(state) =~ "Request 7 · awaiting reply after progress"
@@ -1128,8 +1189,9 @@ defmodule Lemieux.TUI.InputTest do
       assert_receive {:mcp_enabled, "default", false}
       assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _} = result
       assert {:noreply, off} = TUI.handle_info(result, state)
-      assert screen(off) =~ "Off for this session"
       assert screen(off) =~ "default is off for this session"
+      refute screen(off) =~ "Off for this session"
+      assert screen(press(off, "down")) =~ "Off for this session"
       refute Enum.any?(off.lines, &match?({:lmx, "MCP" <> _}, &1))
     end
 
@@ -1229,7 +1291,7 @@ defmodule Lemieux.TUI.InputTest do
                TUI.handle_event(%Paste{content: ~s({"TOKEN":"${MCP_TOKEN}"})}, state)
 
       # The environment, then "This repository" rather than the default
-      # personal settings, then the review.
+      # session-only connection, then the review.
       state = state |> press("enter") |> press("down") |> press("enter") |> press("enter")
       assert_receive {:added_mcp, [%{"name" => "local", "args" => ["-m", "server"]}]}
       assert_receive {:mcp_ui_result, ^session, _, _, :ok, _, _}

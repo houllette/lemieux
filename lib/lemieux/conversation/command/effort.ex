@@ -16,6 +16,13 @@ defmodule Lemieux.Conversation.Command.Effort do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Set reasoning effort",
+        group: "Model",
+        intent: :choose,
+        note: "Available reasoning levels depend on the current model and route.",
+        syntax: "[LEVEL]"
+      },
       name: "effort",
       description: "set reasoning effort",
       accepts_arguments?: true,

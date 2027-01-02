@@ -799,6 +799,11 @@ defmodule Lemieux.CLI.Runtime do
   @spec credential_policy(options :: Options.t(), opts :: keyword()) :: Credentials.policy()
   defdelegate credential_policy(options, opts), to: RuntimeEnvironment
 
+  @doc false
+  @spec personal_workspace?(options :: Options.t(), opts :: keyword()) :: boolean()
+  def personal_workspace?(options, opts),
+    do: Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
+
   @doc """
   Discovers the workspace the terminal UI applies: persona, repository
   instructions, memory, Agent Skills and the selected plugins.
@@ -818,7 +823,7 @@ defmodule Lemieux.CLI.Runtime do
   @spec discover_workspace(options :: Options.t(), opts :: keyword()) ::
           {:ok, Discovery.t()} | {:error, String.t()}
   def discover_workspace(%Options{} = options, opts) do
-    personal? = Keyword.get(opts, :personal?, is_binary(options.host.state_dir))
+    personal? = personal_workspace?(options, opts)
 
     directories =
       opts

@@ -7,10 +7,11 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Paragraph
-    alias Lemieux.TUI.Takeover
+    alias Lemieux.TUI.MCPPanel.Servers
+    alias Lemieux.TUI.{Responsive, RichText, Screen, Takeover}
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.Window
-    alias Lemieux.TUI.Wizard.View
+    alias Lemieux.TUI.Wizard.{Input, View}
     alias Lemieux.TUI.WizardStyle
 
     @doc "Draws the server panel above the transcript and input."
@@ -21,72 +22,16 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
     def render(%{mode: mode} = flow, panes, accent, theme) when mode in [:tools, :tool] do
       look = WizardStyle.new(theme, accent)
-      area = Takeover.area(panes, 24)
-
-      body = %Rect{
-        x: area.x + 2,
-        y: area.y + 2,
-        width: max(area.width - 4, 1),
-        height: max(area.height - 4, 1)
-      }
-
-      rows = inspection_rows(flow, body.width, accent)
-      offset = inspection_offset(flow, length(rows), body.height)
-      footer = %Rect{x: body.x, y: area.y + area.height - 2, width: body.width, height: 1}
-
-      Takeover.frame(area, WizardStyle.block(" MCP · #{flow.inspection_name} ", look)) ++
-        [
-          {%Paragraph{text: Enum.slice(rows, offset, body.height)}, body},
-          {%Paragraph{
-             style: look.hint,
-             text:
-               if(mode == :tool,
-                 do: "↑↓ / PgUp/PgDn scroll · Esc tools",
-                 else: "↑↓ tools · Enter inspect · Esc servers"
-               )
-           }, footer}
-        ]
+      {area, items} = inspector(flow, panes, look, flow[:submit_label] || "Enter")
+      View.render(area, " MCP · #{Screen.printable(flow.inspection_name)} ", look, items)
     end
 
     def render(flow, panes, accent, theme) do
       look = WizardStyle.new(theme, accent)
-      height = min(max(length(flow.statuses) + 11, 15), 18)
-      area = Takeover.area(panes, height)
-
-      body = %Rect{
-        x: area.x + 2,
-        y: area.y + 2,
-        width: max(area.width - 4, 1),
-        height: max(area.height - 5, 1)
-      }
-
-      footer = %Rect{x: area.x + 2, y: area.y + area.height - 2, width: body.width, height: 1}
-
-      {body, notice} = server_notice(flow, body, footer, look)
-
-      Takeover.frame(area, WizardStyle.block(" MCP servers ", look)) ++
-        notice ++
-        [
-          {%Paragraph{text: body(flow, look, body.height), wrap: true}, body},
-          {%Paragraph{
-             style: look.hint,
-             text:
-               "↑↓ · Enter tools · r reconnect · o on/off · a add · d remove · Shift+D delete · Esc close"
-           }, footer}
-        ]
-    end
-
-    # A result can include both a path and export instructions. Reserve
-    # wrapped lines before laying out the list so its last rows cannot hide them.
-    defp server_notice(%{notice: nil}, body, _, _), do: {body, []}
-
-    defp server_notice(flow, body, footer, look) do
-      style = if flow.confirm_delete || flow.confirm_remove, do: look.warning, else: look.activity
-      lines = text_rows(flow.notice, body.width)
-      height = min(length(lines), max(body.height - 2, 1))
-      rect = %{footer | y: max(footer.y - height, 0), height: height}
-      body = %{body | height: max(rect.y - body.y, 0)}
-      {body, [{%Paragraph{text: flow.notice, wrap: true, style: style}, rect}]}
+      view = Servers.layout(flow, panes, look, flow[:submit_label] || "Enter")
+      count = length(flow.statuses)
+      position = if count > 1, do: " · #{flow.selected + 1}/#{count}", else: ""
+      View.render(view.area, " MCP servers#{position} ", look, view.items)
     end
 
     @doc false
@@ -105,48 +50,116 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       |> Enum.join("\n")
     end
 
-    @doc false
-    @spec scroll(flow :: map(), panes :: map(), by :: integer()) :: map()
-    def scroll(flow, panes, by) do
+    defp geometry(panes) do
       area = Takeover.area(panes, 24)
-      count = length(inspection_rows(flow, max(area.width - 4, 1), :white))
-      offset = min(max(flow.detail_scroll + by, 0), max(count - max(area.height - 4, 1), 0))
-      %{flow | detail_scroll: offset}
+      inner = Takeover.tray_inner(area)
+      body = Takeover.rows(inner, 0, max(inner.height - 1, 0))
+      {area, body, Takeover.rows(inner, body.height, 1)}
     end
 
-    defp inspection_offset(%{mode: :tool} = flow, count, height),
-      do: min(flow.detail_scroll, max(count - height, 0))
+    @doc false
+    @spec visible?(panes :: map()) :: boolean()
+    def visible?(panes) do
+      {_, body, _} = geometry(panes)
+      body.width >= 20 and body.height > 0
+    end
 
-    defp inspection_offset(flow, _count, height), do: max(flow.tool_selected - height + 3, 0)
+    @doc false
+    @spec page(panes :: map()) :: pos_integer()
+    def page(panes), do: max(1, elem(geometry(panes), 1).height)
 
-    defp inspection_rows(%{inspection: nil}, _width, _accent),
-      do: [Line.new([Span.new("Loading cached tool catalog…")])]
+    @doc false
+    @spec hit(state :: Lemieux.TUI.t(), event :: map()) :: term()
+    def hit(state, event) do
+      {_, items} =
+        inspector(
+          state.tools.mcp_flow,
+          Screen.panes(state),
+          WizardStyle.for_state(state),
+          Input.submit_label(state)
+        )
 
-    defp inspection_rows(%{mode: :tool} = flow, width, _accent) do
-      case Enum.at(flow.inspection.tools, flow.tool_selected) do
-        nil -> text_rows("Tool no longer available; Esc returns to tools.", width)
-        tool -> text_rows(tool.detail_text, width)
+      View.hit(items, event)
+    end
+
+    defp inspector(flow, panes, look, key) do
+      {area, body, footer} = geometry(panes)
+
+      if visible?(panes) do
+        rows = inspection_rows(flow, body.width, look.focus)
+        offset = offset(flow, rows, body.height)
+
+        items =
+          rows
+          |> Enum.slice(offset, body.height)
+          |> Enum.with_index()
+          |> Enum.map(fn {{action, line}, y} ->
+            {action, %Paragraph{text: [line]}, Takeover.rows(body, y, 1)}
+          end)
+
+        {area, items ++ controls(flow, footer, look, key)}
+      else
+        {area, [{nil, %Paragraph{text: "Enlarge · Esc close", style: look.warning}, body}]}
       end
     end
 
-    defp inspection_rows(flow, width, accent) do
+    defp controls(flow, footer, look, key) do
+      buttons =
+        if flow.mode == :tools and match?(%{tools: [_ | _]}, flow.inspection),
+          do: [enter: "[#{key} Inspect]", cancel: "[Esc Servers]"],
+          else: [cancel: "[Esc Back]"]
+
+      for {action, label, rect} <- View.place_buttons(buttons, footer, 0) do
+        {action, %Paragraph{text: label, style: look.primary}, rect}
+      end
+    end
+
+    @doc false
+    @spec scroll(flow :: map(), panes :: map(), by :: integer()) :: map()
+    def scroll(flow, panes, by) do
+      {_, body, _} = geometry(panes)
+      count = length(inspection_rows(flow, max(body.width, 1), %Style{}))
+      last = max(count - body.height, 0)
+      offset = min(max(min(flow.detail_scroll, last) + by, 0), last)
+      %{flow | detail_scroll: offset}
+    end
+
+    defp offset(flow, rows, height) do
+      case Enum.find_index(rows, fn {action, _} -> action == {:tool, flow.tool_selected} end) do
+        nil -> min(flow.detail_scroll, max(length(rows) - height, 0))
+        index -> max(index - height + 1, 0)
+      end
+    end
+
+    defp inspection_rows(%{inspection: nil}, width, _style),
+      do: text_rows("Loading cached tool catalog…", width)
+
+    defp inspection_rows(%{mode: :tool} = flow, width, _style) do
+      case Enum.at(flow.inspection.tools, flow.tool_selected) do
+        nil ->
+          text_rows("Tool no longer available. Esc returns to tools.", width)
+
+        tool ->
+          tool.detail_text
+          |> String.split("\n")
+          |> Enum.flat_map(&RichText.literal(Screen.printable(&1), width, %Style{}))
+          |> Enum.map(&{nil, &1})
+      end
+    end
+
+    defp inspection_rows(flow, width, focus) do
       inspection = flow.inspection
-      header = text_rows("#{flow.inspection_name}: #{inspection.server.status}", width)
+      header = text_rows("#{flow.inspection_name} · #{inspection.server.status}", width)
 
       tools =
-        inspection.tools
-        |> Enum.with_index()
-        |> Enum.map(fn {tool, index} ->
+        for {tool, index} <- Enum.with_index(inspection.tools) do
           selected? = flow.tool_selected == index
-          style = if selected?, do: %Style{fg: accent, modifiers: [:bold]}, else: %Style{}
-
-          Line.new([
-            Span.new(
-              "#{if selected?, do: "›", else: " "} #{tool.name} · #{tool.reason || "enabled"}",
-              style: style
-            )
-          ])
-        end)
+          marker = if selected?, do: "› ", else: "  "
+          name = Responsive.fit_tail(Screen.printable(tool.name), width - 2)
+          text = marker <> name <> " · " <> Screen.printable(tool.reason || "enabled")
+          style = if selected?, do: focus, else: %Style{}
+          {{:tool, index}, Line.new([Span.new(Responsive.fit(text, width), style: style)])}
+        end
 
       empty = if tools == [], do: text_rows(empty_reason(inspection.server), width), else: []
       notices = Enum.flat_map(inspection.notices, &text_rows(&1, width))
@@ -207,63 +220,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       text
       |> String.split("\n")
       |> Enum.flat_map(&Window.wrap(&1, width))
-      |> Enum.map(&Line.new([Span.new(&1)]))
-    end
-
-    defp body(%{statuses: []}, _look, _height),
-      do: "No MCP servers configured.\n\nPress a to add a server."
-
-    defp body(flow, look, height) do
-      heading = [Line.new([Span.new("Configured servers", style: look.prompt)]), Line.new([])]
-
-      servers =
-        flow.statuses
-        |> View.visible(flow.selected, max(height - 6, 1))
-        |> Enum.map(fn {status, index} ->
-          {marker, style} = WizardStyle.selection(flow.selected == index, look)
-          state = condition(status)
-
-          Line.new([
-            Span.new("#{marker}#{status.name}", style: style),
-            Span.new("  ·  #{status.transport}  ·  #{status.tool_count} tools#{state}")
-          ])
-        end)
-
-      heading ++ servers ++ status_lines(flow)
-    end
-
-    # What the session last said about the server: a connection still
-    # running, one waiting for somebody to sign in, one that failed, or off.
-    defp condition(%{status: :connecting}), do: " · connecting…"
-    defp condition(%{status: :needs_auth}), do: " · needs sign-in (r)"
-    defp condition(%{status: :failed}), do: " · failed"
-    defp condition(%{enabled?: false}), do: " · off"
-    defp condition(_status), do: ""
-
-    defp status_lines(flow) do
-      selected = Enum.at(flow.statuses, flow.selected)
-
-      case selected do
-        nil ->
-          []
-
-        %{enabled?: false} ->
-          [Line.new([]), Line.new([Span.new("Off for this session")])]
-
-        %{status: :needs_auth} ->
-          [
-            Line.new([]),
-            Line.new([
-              Span.new("Waiting for you to sign in. Press r to open the authorization page.")
-            ])
-          ]
-
-        %{error: error} when is_binary(error) ->
-          [Line.new([]), Line.new([Span.new("Connection error: #{error}")])]
-
-        _server ->
-          []
-      end
+      |> Enum.map(&{nil, Line.new([Span.new(Screen.printable(&1))])})
     end
   end
 end

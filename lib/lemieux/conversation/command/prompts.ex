@@ -39,6 +39,12 @@ defmodule Lemieux.Conversation.Command.Prompts do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Browse MCP prompts",
+        group: "Tools",
+        intent: :inspect,
+        note: "Browse MCP prompts by server. Insert a reference to edit before sending."
+      },
       name: "prompts",
       description: "list the prompts MCP servers offer",
       action: :mcp_prompts,

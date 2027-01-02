@@ -9,6 +9,30 @@ API.
 
 ## Unreleased
 
+- Open `/` for a short Quick list, Shift-Tab for the full command catalog
+  and `/help TOPIC` for searchable examples, keys and skills. Preview
+  theme and accent changes before applying them. Existing names and
+  aliases still work. [Host commands](docs/terminal-ui.md#adding-a-slash-command)
+  can supply a guide. Resolved specs add `module` and `guide` fields.
+  Hosts comparing whole specs should match on the fields they use.
+- Read [command results](docs/cli.md#slash-commands) with labeled values
+  and inspect longer reports in searchable panels. `/review`, `/reflect`
+  and `/export` now preview the target or destination. Empty reviews and
+  incomplete plan edit or export commands no longer start a model turn.
+  Commands can pass a value and hint to `Conversation.Dispatch.say/5`
+  or return `Dispatch.said/4` from a worker. The new `:result` callback
+  is optional. Existing text hosts keep their plain messages.
+- Compare instruction destinations with `/memory`. A host that skips
+  personal files, including `--config none` without `LMX_HOME`, now declines
+  personal appends. Use `/memory --project TEXT` for repository instructions.
+- Review files before `/undo`, `/redo` and `/rewind`. Confirm batch tool
+  decisions against the displayed calls. Keep queued prompts and the
+  current draft intact while navigating panels. Later queued commands
+  wait for the session to answer `/retry`.
+- Review [feedback](docs/cli.md#capture-feedback-without-leaving-the-session)
+  in an editable wizard. Typed MCP commands now perform the requested
+  action. Adding a server without personal settings defaults to this
+  session and requires an explicit choice to write repository config.
 - Keep the latest edits when moving through questions, MCP setup and team
   setup. Review restores the chosen answer and flags invalid fields. A
   held Enter or a hidden confirmation can no longer submit a form.

@@ -3,6 +3,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Handles mouse input and the transcript viewport for a `Lemieux.TUI`."
 
     alias Lemieux.TUI
+    alias Lemieux.TUI.CompletionMenu
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Flash
@@ -40,23 +41,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec mouse(ExRatatui.Event.Mouse.t(), TUI.t()) :: reply()
-    def mouse(
-          %ExRatatui.Event.Mouse{kind: "scroll_up"},
-          %{terminal: %{scroll_coalesce?: true}} = state
-        ),
-        do: defer_scroll(state, @scroll_step)
+    def mouse(%ExRatatui.Event.Mouse{kind: kind}, state)
+        when kind in ["scroll_up", "scroll_down"] do
+      by = if kind == "scroll_up", do: @scroll_step, else: -@scroll_step
 
-    def mouse(
-          %ExRatatui.Event.Mouse{kind: "scroll_down"},
-          %{terminal: %{scroll_coalesce?: true}} = state
-        ),
-        do: defer_scroll(state, -@scroll_step)
+      case Composer.move_menu(state, -by, :row) do
+        :none ->
+          if state.terminal.scroll_coalesce?,
+            do: defer_scroll(state, by),
+            else: {:noreply, scroll(state, by)}
 
-    def mouse(%ExRatatui.Event.Mouse{kind: "scroll_up"}, state),
-      do: {:noreply, scroll(state, @scroll_step)}
-
-    def mouse(%ExRatatui.Event.Mouse{kind: "scroll_down"}, state),
-      do: {:noreply, scroll(state, -@scroll_step)}
+        moved ->
+          {:noreply, moved}
+      end
+    end
 
     # Dragging in the transcript selects it. The screen has to do this itself:
     # capturing the mouse for the wheel takes the terminal's own drag
@@ -127,6 +125,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     def mouse(_event, state), do: {:noreply, state}
 
+    defp click(state, _event, {:completion, index}, _panes),
+      do: {:noreply, %{state | command_index: index}}
+
+    defp click(state, _event, :accept_completion, _panes), do: Composer.accept_choice(state)
+
     defp click(state, _event, :plan, _panes), do: {:noreply, PlanPanel.open(state)}
     defp click(state, _event, :tasks, _panes), do: {:noreply, TaskPanel.open(state)}
 
@@ -177,10 +180,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         autocomplete = Composer.autocomplete(state, panes)
         tab = Composer.tab_at(state, event, autocomplete)
 
-        if is_nil(tab) and in_widgets?(autocomplete, event) do
-          :covered
-        else
-          {:target, visible_target(state, event, panes, tab)}
+        cond do
+          hit = CompletionMenu.target(autocomplete, event, state.command_index) -> {:target, hit}
+          is_nil(tab) and in_widgets?(autocomplete, event) -> :covered
+          true -> {:target, visible_target(state, event, panes, tab)}
         end
       end
     end

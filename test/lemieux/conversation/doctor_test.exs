@@ -42,6 +42,11 @@ defmodule Lemieux.Conversation.DoctorTest do
     refute report =~ "0 tools"
     measured = Doctor.format(%{info: Map.put(info, :spent_usd, 1.5)})
     assert measured =~ "$1.50 of $10.00"
+    one = %{name: "local", status: :connected, tool_count: 1}
+    single = Doctor.format(%{info: %{info | requests: 1, max_requests: nil, mcp: [one]}})
+    assert single =~ "1 request, no cap"
+    assert single =~ "connected · 1 tool"
+    refute single =~ "1 tools"
   end
 
   test "platform and sandbox rows describe unavailable commands and credential exceptions" do

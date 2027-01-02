@@ -6,11 +6,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Sends what was typed into a `Lemieux.TUI` to its conversation and session."
 
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.Conversation.Command.Unsteer
     alias Lemieux.Extensions.Workspace.Skill
     alias Lemieux.Session
     alias Lemieux.TUI
+    alias Lemieux.TUI.ApprovalReview
     alias Lemieux.TUI.Choices
+    alias Lemieux.TUI.CommandOutput
+    alias Lemieux.TUI.CommandPreview
+    alias Lemieux.TUI.CommandResult
+    alias Lemieux.TUI.CompletionSources
     alias Lemieux.TUI.Composer
     alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Effects
@@ -18,8 +24,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Lifecycle
-    alias Lemieux.TUI.MCPInteraction
-    alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.SkillLoading
@@ -48,6 +52,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
            {:noreply,
             Flash.show(state, "the session stopped · Enter on an empty line resumes it")}
     end
+
+    defp sending("", %{conversation: %{feedback: %Lemieux.Feedback.Dialogue{}}} = state),
+      do: send_input("", state)
 
     defp sending("", %{history: %{queue_failed?: true}, conversation: %{busy?: false}} = state),
       do: continue_queued(%{state | history: Map.delete(state.history, :queue_failed?)})
@@ -89,34 +96,32 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp sending_ordinary(typed, state), do: send_input(typed, state)
 
-    defp send_input(typed, state, parsed \\ nil)
+    defp send_input(typed, state),
+      do: send_input(typed, state, conversation_input(state, typed), false)
 
-    defp send_input("/mcp", state, _parsed) do
-      :ok = Editor.replace(state.input, "")
-
-      case Conversation.command_decision(Choices.command_policy(state), :mcp_status) do
-        :allow ->
-          statuses = mcp_statuses(state)
-          flow = MCPInteraction.initial_flow(statuses)
-
-          {:noreply,
-           state
-           |> Choices.put_mcp_names(statuses)
-           |> put_in([Access.key!(:tools), :mcp_flow], flow)}
-
-        {:deny, reason} ->
-          {:noreply, Flash.show(state, reason)}
-      end
-    end
-
-    defp send_input("/mcp " <> _arguments, state, _parsed), do: send_input("/mcp", state)
-
-    defp send_input(typed, state, parsed) do
-      {conversation, effects} = parsed || conversation_input(state, typed)
-      effects = command_effects(typed, effects)
+    defp send_input(typed, state, {conversation, effects}, queued?) do
+      effects = command_effects(state.conversation, typed, effects)
       notes = state.conversation.pending_context -- conversation.pending_context
 
       cond do
+        not queued? and ApprovalReview.stale?(state, typed) ->
+          :ok = Editor.replace(state.input, "")
+
+          {:noreply,
+           state
+           |> Composer.edited()
+           |> Flash.show("That call is no longer waiting. No decision sent.")}
+
+        ApprovalReview.bulk?(effects, typed) ->
+          {:noreply,
+           state |> record_input(conversation, typed, queued?) |> ApprovalReview.open(effects)}
+
+        preview = CommandPreview.detect(state, typed, effects) ->
+          {:noreply,
+           state
+           |> record_input(state.conversation, typed, queued?)
+           |> CommandPreview.open(preview)}
+
         :update in effects and state.history.draft not in [nil, ""] ->
           {:noreply, Flash.show(state, "Save or clear your history draft before /update.")}
 
@@ -126,7 +131,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         true ->
           state
-          |> record_input(conversation, typed)
+          |> record_input(conversation, typed, queued?)
           |> echo_input(typed, effects)
           |> Effects.run(effects, {:direct, Pastes.authored(typed), notes})
       end
@@ -135,7 +140,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp queue_steer(state, conversation, typed, text) do
       case enqueue_steer(state.session, text) do
         {:ok, id} ->
-          state = record_input(state, conversation, typed)
+          state = record_input(state, conversation, typed, false)
           {:noreply, put_in(state.tools.pending_steer, %{id: id, text: typed})}
 
         {:error, :idle} ->
@@ -152,9 +157,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       :exit, _gone -> {:error, :not_running}
     end
 
-    defp record_input(state, conversation, typed) do
+    # A command staged earlier owns its history entry, never the native
+    # editor. Replacing its text after dispatch would lose the caret, undo
+    # history and exact ranges of any collapsed pastes typed in the meantime.
+    defp record_input(state, conversation, typed, true),
+      do: %{state | conversation: conversation, history: History.record(state.history, typed)}
+
+    defp record_input(state, conversation, typed, false) do
       :ok = ExRatatui.textarea_set_value(state.input, "")
-      state = Pastes.clear(state)
+      state = state |> Pastes.clear() |> ApprovalReview.track("")
 
       %{
         state
@@ -163,19 +174,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
           command_menu?: true,
           command_index: 0,
           model_tab: "Automatic",
-          command_tab: "Commands",
+          command_tab: "Quick",
           history: state.history |> History.record(typed) |> History.browsing(nil)
       }
     end
-
-    # While startup connections run, asking the session waits for the
-    # slowest server; what the screen was told stands in, and the manager
-    # lists the servers as connecting. Once they have settled the session
-    # answers at once.
-    defp mcp_statuses(%TUI{session_view: %{mcp_ready?: false}} = state),
-      do: MCPStatus.statuses(state)
-
-    defp mcp_statuses(state), do: Session.mcp_status(state.session)
 
     defp conversation_input(state, typed) do
       case invoked_skill(state, typed) do
@@ -216,12 +218,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp invoked_skill(_state, _typed), do: :error
 
     defp find_invoked_skill(state, name, arguments) do
-      reserved =
-        state.conversation
-        |> Conversation.commands(Choices.command_policy(state))
-        |> Enum.flat_map(&[&1.name | &1.aliases])
-
-      if name in reserved do
+      if MapSet.member?(CompletionSources.reserved_names(state.conversation), name) do
         :error
       else
         case Enum.find(state.skills, &(Skill.qualified_name(&1) == name)) do
@@ -231,8 +228,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    defp echo_input(state, "", _effects), do: state
+
+    defp echo_input(%{resume: %{team_setup: %{}}} = state, typed, [{:team, action, _}] = effects)
+         when action in [:status, :mode] do
+      if TeamLaunch.ordinary?(state), do: state, else: echo_chat_input(state, typed, effects)
+    end
+
     defp echo_input(state, typed, effects) do
-      if Enum.any?(effects, &panel_effect?/1),
+      local? =
+        String.starts_with?(String.trim_leading(typed), "/") and
+          Enum.any?(
+            effects,
+            &(local_result?(&1) or CommandOutput.local?(state.conversation.commands, &1))
+          )
+
+      if local?,
         do: state,
         else: echo_chat_input(state, typed, effects)
     end
@@ -256,30 +267,89 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp panel_effect?(action) when action in [:tools_status, :mcp_prompts, :browser_settings],
-      do: true
+    # An inspector, a wizard or a short labeled answer already identifies
+    # the command. Keep the source for prompt-producing actions and skills.
+    defp local_result?(action)
+         when action in [
+                :help,
+                :feedback,
+                :context_status,
+                :doctor,
+                :extension_status,
+                :verify_status,
+                :permissions_status,
+                :model_status,
+                :provider_status,
+                :reasoning_effort_status,
+                :name_status,
+                :theme_status,
+                :colour_status,
+                :priority_status,
+                :resume_status,
+                :tools_status,
+                :mcp_status,
+                :mcp_prompts,
+                :browser_settings
+              ],
+         do: true
 
-    defp panel_effect?({action, _names}) when action in [:enable_tools, :disable_tools], do: true
-    defp panel_effect?(_effect), do: false
+    defp local_result?({:command_reply, _, _}), do: true
+    defp local_result?({:account_usage, _, _}), do: true
+    defp local_result?({:extension_command, _, _, _}), do: true
+    defp local_result?({:bug_report, _, _}), do: true
+    defp local_result?({:bug_submit, _}), do: true
+
+    defp local_result?({action, _names})
+         when action in [
+                :help,
+                :set_name,
+                :set_theme,
+                :set_colour,
+                :resume_list,
+                :enable_tools,
+                :disable_tools,
+                :mcp_add,
+                :mcp_remove,
+                :mcp_reconnect
+              ],
+         do: true
+
+    defp local_result?(_effect), do: false
 
     # Conversation stays the shared pure parser available to hosts. These
-    # two commands normally become already-rendered `:say` effects; the
+    # commands normally become already-rendered `:say` effects; the
     # TUI keeps their parsed action until dispatch so its host policy can both
     # filter their contents and deny a command typed by hand.
-    defp command_effects(typed, effects) do
-      case String.trim(typed) do
-        "/help" -> replace_said(effects, :help)
-        "/context" -> replace_said(effects, :context_status)
-        _other -> effects
+    defp command_effects(%{asking: id, question: %{questionnaire: true}}, _, effects)
+         when is_binary(id), do: effects
+
+    defp command_effects(%{feedback: %Lemieux.Feedback.Dialogue{}}, _, effects), do: effects
+
+    defp command_effects(conversation, typed, [{:say, text} | rest] = effects) do
+      case String.split(String.trim(typed), ~r/\s+/, parts: 2) do
+        ["/" <> name | args] ->
+          module = Command.find(conversation.commands, name)
+          [local_reply(module, args, conversation, text) | rest]
+
+        _ ->
+          effects
       end
     end
 
-    defp replace_said(effects, action),
-      do:
-        Enum.map(effects, fn
-          {:say, _text} -> action
-          effect -> effect
-        end)
+    defp command_effects(_, _, effects), do: effects
+
+    defp local_reply(Command.Help, args, _, _), do: {:help, List.first(args, "")}
+    defp local_reply(Command.Context, [], _, _), do: :context_status
+    defp local_reply(Command.Rewind, [], %{busy?: false}, _), do: {:rewind, 1, false}
+
+    defp local_reply(Command.Usage, [], %{usage_request_id: nil, account_usage: cached}, _)
+         when is_map(cached), do: {:account_usage, nil, cached}
+
+    defp local_reply(module, _, _, text) do
+      if CommandOutput.shipped?(module),
+        do: {:command_reply, "/" <> Command.spec!(module).name, text},
+        else: {:say, text}
+    end
 
     # A request already in the mailbox may predate the steer. The request
     # snapshot identifies the exact entries the parent was given.
@@ -319,11 +389,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def unsteer(state) do
       case state.tools.pending_steer do
         nil ->
-          Transcript.say(state, :lmx, Unsteer.nothing_waiting())
+          CommandResult.put(state, "/unsteer", Unsteer.nothing_waiting())
 
         steer ->
           {state, said} = take_back(state, steer)
-          Transcript.say(state, :lmx, said)
+          CommandResult.put(state, "/unsteer", said)
       end
     end
 
@@ -354,8 +424,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def continue_queued(%{resume: %{team_request: {_, _}}} = state),
       do: {:noreply, TeamLaunch.offer(state)}
 
-    def continue_queued(%{modal: %{kind: kind}} = state) when kind in [:team_setup, :team_review],
-      do: {:noreply, state}
+    def continue_queued(%{modal: %{}} = state), do: {:noreply, state}
 
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
     def continue_queued(%{history: %{queue_failed?: true}} = state), do: {:noreply, state}
@@ -396,6 +465,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # A queued command predates the draft it would approve. Team approval
     # already opens a separate review and confirmation for that revision.
+    defp submit_queued_command(state, _next, {_, [{:bug_submit, _}]}) do
+      state = %{state | history: History.advance(state.history)}
+
+      {:noreply,
+       Transcript.say(state, :lmx, "Review the draft, then enter /feedback bug submit directly.")}
+    end
+
     defp submit_queued_command(
            %{session_view: %{team_review: nil}} = state,
            _next,
@@ -408,26 +484,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp submit_queued_command(state, next, command) do
-      draft = Pastes.text(state)
       state = %{state | history: History.advance(state.history)}
 
-      # Sending a queued command temporarily clears the editor. A restart
-      # accepted in that gap would discard the restored text on shutdown.
-      if match?({_, [:update]}, command) and draft != "" do
+      if match?({_, [:update]}, command) and Pastes.text(state) != "" do
         {:noreply, Flash.show(state, "Skipped queued /update. Save or clear your draft first.")}
       else
-        dispatch_command(state, next, command, draft)
-      end
-    end
-
-    defp dispatch_command(state, next, command, draft) do
-      case send_input(next, state, command) do
-        {:noreply, sent} ->
-          :ok = Editor.replace(sent.input, draft)
-          continue_queued(sent)
-
-        {:stop, stopped} ->
-          {:stop, stopped}
+        case send_input(next, state, command, true) do
+          {:noreply, sent} -> continue_queued(sent)
+          {:stop, stopped} -> {:stop, stopped}
+        end
       end
     end
   end

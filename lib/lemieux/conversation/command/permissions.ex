@@ -27,6 +27,15 @@ defmodule Lemieux.Conversation.Command.Permissions do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Manage approval rules",
+        group: "Tools",
+        intent: :inspect,
+        note:
+          "Check approval mode and remembered rules. The operating system sandbox is separate.",
+        syntax: "[MODE | allow RULE | forget RULE]",
+        example: "ask"
+      },
       name: "permissions",
       description: "show or change what the agent may do without asking",
       accepts_arguments?: true,
@@ -88,7 +97,8 @@ defmodule Lemieux.Conversation.Command.Permissions do
             do: "OS sandbox remains active",
             else: "commands are not sandboxed"
 
-        Dispatch.say(acc, host, "permissions: #{label}, from the next tool call · #{boundary}")
+        value = "#{label}, from the next tool call"
+        Dispatch.say(acc, host, "permissions: #{value} · #{boundary}", "#{value}\n#{boundary}")
 
       {:error, reason} ->
         Dispatch.say(acc, host, reason <> " · " <> @usage)

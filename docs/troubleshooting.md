@@ -529,8 +529,8 @@ was set in whatever launched `lmx`: a desktop entry or launcher script, a
 shell profile, or a coding agent's own shell when it opened the window for
 you (agents often set it for their own output). `lmx` keeps the
 [convention](https://no-color.org) rather than overriding it, so the fix is
-to unset it there and start again. `/theme` shows `(NO_COLOR is set)` after
-the theme's name while it is in effect, and `lmx explain` reports `TERM`,
+to unset it there and start again. `/theme` labels the preview
+`NO_COLOR` while it is in effect, and `lmx explain` reports `TERM`,
 `COLORTERM` and `NO_COLOR` under `diagnostics.terminal`. Setting `"theme"`
 does not bring colour back while the variable is set, because the terminal
 layer writes no colour at all then; the notice says so.

@@ -4,12 +4,13 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
   import Lemieux.TUI.TestSupport,
     only: [command: 2, key: 1, screen: 1, through_finish: 1, tui: 1, typed: 1]
 
-  alias Lemieux.CLI.{Options, Runtime}
+  alias Lemieux.CLI.{Feedback, Options, Runtime}
   alias Lemieux.CLI.TUI, as: Host
   alias Lemieux.Extensions.{Planning, Workflow}
   alias Lemieux.Harness
   alias Lemieux.Providers.Scripted
-  alias Lemieux.{Session, Tool, TUI}
+  alias Lemieux.{Session, Tool, Transcript, TUI}
+  alias Lemieux.TUI.{Screen, TranscriptPresentation}
   alias LemieuxTest.{GitFixture, SessionFixtures, Sync}
 
   @moduletag :tmp_dir
@@ -121,8 +122,10 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
 
     assert {:ok, _} = Planning.new(session, [%{"title" => "Old task", "status" => "pending"}])
     enter(app, "/plan show")
-    :ok = Sync.state(app, &({:lmx, "plan: idle"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "/plan  Idle"))
     assert Scripted.requests(provider) == []
+    assert [{:command, %{label: "/plan"}} | _] = state(app).lines
+    refute {:you, "/plan show"} in state(app).lines
     enter(app, "/plan")
     await_turn(app, session, 1)
     enter(app, "/plan approve")
@@ -137,7 +140,7 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     {app, session, provider} = launch(ctx, [Scripted.complete("What should I check first?")])
     assert {:ok, _} = Workflow.enter(session, "planning", %{"topic" => "Improve the search UI"})
     enter(app, "/plan show")
-    :ok = Sync.state(app, &({:lmx, "plan: planning"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "/plan  Read-only planning"))
     assert screen(state(app)) =~ "Improve the search UI"
     assert screen(state(app)) =~ "/plan edit TOPIC"
     assert Scripted.requests(provider) == []
@@ -191,7 +194,7 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     refute Enum.any?(draft.tools, &(Tool.name(&1) == "write"))
 
     enter(app, "/plan")
-    :ok = Sync.state(app, &({:lmx, "plan: planning"} in &1.user_state.lines))
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "/plan  Read-only planning"))
     assert screen(state(app)) =~ "Plan revision 1"
     assert length(Scripted.requests(provider)) == 2
 
@@ -208,6 +211,77 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     assert Enum.any?(execute.tools, &(Tool.name(&1) == "write"))
   end
 
+  test "a missing edit or export argument is never a new plan topic", ctx do
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+    before = Workflow.read(session)
+
+    for {verb, usage} <- [{"edit", "/plan edit TEXT"}, {"export", "/plan export PATH"}] do
+      enter(app, "/plan #{verb}")
+
+      :ok =
+        Sync.state(
+          app,
+          &(screen(&1.user_state) =~ usage or &1.user_state.session_view.requests > 0)
+        )
+
+      assert Scripted.requests(provider) == []
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ usage
+    end
+  end
+
+  test "end only exits the requested workflow and leaves other restrictions in place", ctx do
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+
+    for {phase, line, explanation} <- [
+          {"planning", "/review end", "No active review"},
+          {"review", "/plan end", "No active plan"}
+        ] do
+      assert {:ok, _} = Workflow.enter(session, phase)
+      before = Workflow.read(session)
+      enter(app, line)
+      :ok = Sync.state(app, &(not Map.has_key?(&1.user_state.history, :dispatch)))
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ explanation
+    end
+
+    enter(app, "/review end")
+    :ok = Sync.state(app, &(screen(&1.user_state) =~ "/review  Ended"))
+    assert {:ok, %{value: %{"phase" => "idle"}}} = Workflow.read(session)
+    assert Scripted.requests(provider) == []
+  end
+
+  test "an empty review leaves the workflow and provider alone and explains the available targets",
+       ctx do
+    GitFixture.git(ctx.tmp_dir, ["init", "-q"])
+    GitFixture.git(ctx.tmp_dir, ["commit", "--allow-empty", "-qm", "seed"])
+    File.write!(Path.join(ctx.tmp_dir, "new.txt"), "untracked")
+    {app, session, provider} = launch(ctx, [Scripted.complete("unexpected")])
+    before = Workflow.read(session)
+
+    for {target, message} <- [
+          {"working", "No working changes"},
+          {"staged", "No staged changes"},
+          {"range HEAD..HEAD", "No changes in range"},
+          {"range bad", "/review range BASE..HEAD"},
+          {"commit absent", "Unknown commit"},
+          {"oops", "/review working"},
+          {"report", "No review report"}
+        ] do
+      enter(app, "/review #{target}")
+
+      :ok =
+        Sync.state(
+          app,
+          &(screen(&1.user_state) =~ message or &1.user_state.session_view.requests > 0)
+        )
+
+      assert Scripted.requests(provider) == []
+      assert Workflow.read(session) == before
+      assert screen(state(app)) =~ message
+    end
+  end
+
   test "review uses the same deferred prompt path with literal diff content", ctx do
     GitFixture.git(ctx.tmp_dir, ["init", "-q"])
     path = Path.join(ctx.tmp_dir, "file")
@@ -218,12 +292,45 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     File.write!(Path.join(ctx.tmp_dir, "private.txt"), "unrequested file contents")
     answer = JSON.encode!(%{"summary" => "Looks good", "findings" => []})
     {app, session, provider} = launch(ctx, [Scripted.complete(answer)])
-    enter(app, "/review working")
+    enter(app, "/review")
+    assert %{kind: :inspector} = state(app).modal
+    assert Scripted.requests(provider) == []
+    assert {:ok, %{value: phase}} = Workflow.read(session)
+    refute phase["phase"] == "review"
+    enter(app, "")
     await_turn(app, session, 1)
     assert [request] = Scripted.requests(provider)
     assert input(request) =~ "+after @private.txt"
     refute input(request) =~ "unrequested file contents"
     assert request.system =~ "Review only"
+
+    live = state(app)
+    assert screen(live) =~ "0 findings"
+    assert screen(live) =~ "/review report"
+    refute screen(live) =~ ~s("findings":)
+    entries = Session.snapshot(session).entries
+    assert {:ok, ^answer} = Transcript.latest_assistant_text(entries)
+    replay = TranscriptPresentation.lines(entries, %{theme: Screen.theme(live), width: 80})
+
+    assert {:command, %{label: "Review", value: value} = receipt} =
+             List.keyfind(replay, :command, 0)
+
+    assert value =~ "0 findings"
+    assert {:command, receipt} in live.lines
+    refute {:model, answer} in replay
+    [anchor | _] = Feedback.anchors(%{entries: entries})
+    assert anchor.id == Enum.find(entries, &(&1.type == :assistant)).id
+    assert anchor.label =~ "Review · Looks good"
+    refute anchor.label =~ "findings"
+    raw_entries = Enum.reject(entries, &(&1.type == :extension_state))
+    assert hd(Feedback.anchors(%{entries: raw_entries})).label =~ ~s("findings":)
+
+    enter(app, "/review report")
+    :ok = Sync.state(app, &match?(%{kind: :inspector}, &1.user_state.modal))
+    assert screen(state(app)) =~ "Looks good"
+    assert screen(state(app)) =~ "Model reported"
+    assert screen(state(app)) =~ "0 findings"
+    assert [^request] = Scripted.requests(provider)
   end
 
   test "queued approval cannot execute a solo plan the person has not seen", ctx do

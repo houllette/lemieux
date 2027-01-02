@@ -17,7 +17,17 @@ defmodule Lemieux.Conversation.Command.Compact do
 
   @impl Lemieux.Conversation.Command
   def spec,
-    do: %{name: "compact", description: "summarise earlier conversation", action: :compact}
+    do: %{
+      guide: %{
+        label: "Summarize earlier messages",
+        group: "Context",
+        intent: :act,
+        note: "Summarize earlier messages to free context. This can use the model."
+      },
+      name: "compact",
+      description: "summarise earlier conversation",
+      action: :compact
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, %Conversation{busy?: true}), do: Command.wait()

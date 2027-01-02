@@ -10,7 +10,18 @@ defmodule Lemieux.Conversation.Command.Quit do
 
   @impl Lemieux.Conversation.Command
   def spec,
-    do: %{name: "quit", aliases: ["exit"], description: "leave the session", action: :quit}
+    do: %{
+      guide: %{
+        label: "Leave this session",
+        group: "Session",
+        intent: :act,
+        note: "Leave the terminal session, including any active turn."
+      },
+      name: "quit",
+      aliases: ["exit"],
+      description: "leave the session",
+      action: :quit
+    }
 
   @impl Lemieux.Conversation.Command
   def parse(_arguments, _conversation), do: [:quit]

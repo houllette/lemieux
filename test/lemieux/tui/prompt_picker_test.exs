@@ -3,11 +3,12 @@ defmodule Lemieux.TUI.PromptPickerTest do
 
   import Lemieux.TUI.TestSupport
 
-  alias ExRatatui.Event.Paste
+  alias ExRatatui.Event.{Mouse, Paste}
+  alias ExRatatui.Frame
   alias Lemieux.Conversation.Command.Prompts
   alias Lemieux.Providers.Scripted
   alias Lemieux.{Session, TUI}
-  alias Lemieux.TUI.{Modal, Screen, Width}
+  alias Lemieux.TUI.{Modal, Screen}
   alias LemieuxTest.SessionFixtures
 
   @moduletag :tmp_dir
@@ -35,7 +36,7 @@ defmodule Lemieux.TUI.PromptPickerTest do
 
   defp open(state) do
     state = command(state, "/prompts")
-    assert %{kind: :prompt_picker, token: token} = state.modal
+    assert %{kind: :inspector, token: token, loading: _} = state.modal
     assert screen(state) =~ "Loading"
     session = state.session
     assert_receive {:prompt_picker_result, ^session, ^token, result}
@@ -54,7 +55,7 @@ defmodule Lemieux.TUI.PromptPickerTest do
     {state, result} = open(ctx.state)
     state = loaded(state, result)
     assert state.lines == ctx.state.lines
-    assert screen(state) =~ "› /mcp__docs__review"
+    assert screen(state) =~ "/mcp__docs__review"
     assert screen(state) =~ "Asks for a review of a file."
     assert screen(state) =~ "Required  path"
     assert typed(state) == ""
@@ -98,18 +99,18 @@ defmodule Lemieux.TUI.PromptPickerTest do
     assert press(last, "home").modal.index == 0
 
     filtered = type(last, "NONE")
-    assert screen(filtered) =~ "No matching prompts"
+    assert screen(filtered) =~ "No matches"
     assert press(filtered, "enter").modal
     assert typed(filtered) == ""
     filtered = Enum.reduce(1..4, filtered, fn _, s -> press(s, "backspace") end)
     assert {:noreply, state} = TUI.handle_event(%Paste{content: "CHECK 123"}, filtered)
-    assert screen(state) =~ "1/1"
+    assert screen_at(state, %Frame{width: 80, height: 24}) =~ "1/1"
     assert typed(press(state, "enter")) == "/mcp__docs__item123 "
     assert Scripted.requests(ctx.provider) == []
   end
 
   test "Escape during loading discards old replies, including ones for another session", ctx do
-    {loading, _} = open(ctx.state)
+    {loading, _} = open(%{ctx.state | clock: fn -> 0 end})
     token = loading.modal.token
     state = press(loading, "esc")
     assert is_nil(state.modal)
@@ -132,14 +133,34 @@ defmodule Lemieux.TUI.PromptPickerTest do
       state = %{state | terminal: %{state.terminal | width: width, height: height}}
       panes = Screen.panes(state)
       widgets = Modal.render(state, panes)
-      {%{text: text}, body} = List.last(widgets)
-      assert body.x + body.width <= width
-      assert body.y + body.height <= height
-      lines = Enum.map(text, fn row -> Enum.map_join(row.spans, & &1.content) end)
-      assert length(lines) <= body.height
-      assert Enum.all?(lines, &(Width.of(&1) <= body.width))
-      if width >= 25, do: assert(Enum.join(lines) =~ "item23")
+
+      for {_, body} <- widgets do
+        assert body.x + body.width <= width
+        assert body.y + body.height <= height
+      end
+
+      if width >= 25 do
+        assert screen_at(state, %Frame{width: width, height: height}) =~ "item23"
+      else
+        assert press(state, "enter").modal
+        assert typed(state) == ""
+      end
     end
+  end
+
+  test "a click selects the painted prompt and filling never sends it", ctx do
+    {state, _} = open(ctx.state)
+    state = loaded(state, {:ok, for(i <- 1..34, do: prompt(i))})
+    frame = %Frame{width: 80, height: 24}
+    cell = label_cell(painted_cells(state, frame), "item3")
+    click = %Mouse{kind: "down", button: "left", x: cell.col, y: cell.row}
+    assert {:noreply, state} = TUI.handle_event(click, state)
+    assert screen_at(state, frame) =~ "Check 3 safely"
+    assert {:noreply, state} = TUI.handle_event(%{click | kind: "scroll_down"}, state)
+    assert screen_at(state, frame) =~ "Check 6 safely"
+    assert typed(state) == ""
+    assert typed(press(state, "enter")) == "/mcp__docs__item6 "
+    assert Scripted.requests(ctx.provider) == []
   end
 
   test "no prompt servers leaves a clear message and no selection", ctx do

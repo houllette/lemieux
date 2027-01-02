@@ -13,6 +13,14 @@ defmodule Lemieux.Conversation.Command.Theme do
   @impl Lemieux.Conversation.Command
   def spec do
     %{
+      guide: %{
+        label: "Preview screen themes",
+        group: "Appearance",
+        intent: :choose,
+        note: "Preview the terminal palette before applying it.",
+        syntax: "[NAME]",
+        example: "mono"
+      },
       name: "theme",
       description: "switch this screen's palette",
       accepts_arguments?: true,

@@ -1,7 +1,7 @@
 defmodule Lemieux.TUI.DiffPanelTest do
   use ExUnit.Case, async: true
   import Lemieux.TUI.TestSupport
-  alias ExRatatui.Event.Resize
+  alias ExRatatui.Event.{Mouse, Resize}
   alias ExRatatui.Frame
   alias Lemieux.Conversation.Command.Diff
   alias Lemieux.TUI
@@ -49,6 +49,10 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert state.modal.tree.options.walk == false
     refute Enum.any?(state.lines, &match?({:you, "/diff"}, &1))
     assert screen(state) =~ "a.ex"
+    assert {:noreply, narrow} = TUI.handle_event(%Resize{width: 48, height: 16}, state)
+    footer = screen_at(narrow, %Frame{width: 48, height: 16})
+    assert footer =~ "[Enter Patch]  Esc close · ↑↓ move"
+    refute footer =~ "←→ folde…"
     state = press(state, "enter")
     assert state.modal.view == :preview
     pending = state.modal.pending
@@ -81,7 +85,8 @@ defmodule Lemieux.TUI.DiffPanelTest do
 
     for {width, height} <- [{1, 1}, {20, 8}, {42, 17}, {100, 30}] do
       assert {:noreply, resized} = TUI.handle_event(%Resize{width: width, height: height}, state)
-      assert resized.modal.tree.rows == max(min(height - 6, 100), 4)
+      area = TUI.Takeover.area(TUI.Screen.panes(resized), 104)
+      assert resized.modal.tree.rows == max(min(area.height - 4, 100), 4)
 
       for {_widget, rect} <- DiffPanel.render(resized, TUI.Screen.panes(resized)) do
         assert rect.x >= 0 and rect.y >= 0
@@ -113,6 +118,56 @@ defmodule Lemieux.TUI.DiffPanelTest do
     assert press(fallback, "page_up").modal.selected == first.tree_path
     assert press(fallback, "home").modal.selected == first.tree_path
     assert press(fallback, "z").modal.selected == first.tree_path
+  end
+
+  test "a whitespace-sensitive Git path uses a literal list rather than a normalized cursor" do
+    {state, token} = waiting()
+    files = for name <- ["file", " file"], do: %{path: name, status: " M"}
+
+    state =
+      DiffPanel.answer(sized(state), {:diff_files, token, {:ok, %{files: files, omitted: 0}}})
+
+    assert is_nil(state.modal.tree)
+    assert state.modal.selected == "file [M]"
+    next = press(state, "down")
+    assert next.modal.selected == " file [M]"
+    assert screen_at(next, %Frame{width: 80, height: 24}) =~ "›  file [M]"
+  end
+
+  test "a painted tree row and the plain list select the same file, including after resize" do
+    {state, token} = waiting()
+    files = for n <- 101..145, do: %{path: "lib/foo#{n}.ex", status: " M"}
+
+    state =
+      DiffPanel.answer(sized(state), {:diff_files, token, {:ok, %{files: files, omitted: 0}}})
+
+    for candidate <- [state, put_in(state.modal.tree, nil)] do
+      frame = %Frame{width: 80, height: 24}
+      cell = label_cell(painted_cells(candidate, frame), "foo103.ex")
+      click = %Mouse{kind: "down", button: "left", x: cell.col, y: cell.row}
+      assert {:noreply, selected} = TUI.handle_event(click, candidate)
+      assert selected.modal.selected == "lib/foo103.ex [M]"
+      assert {:noreply, next} = TUI.handle_event(%{click | kind: "scroll_down"}, selected)
+      assert next.modal.selected == "lib/foo106.ex [M]"
+      assert {:noreply, narrow} = TUI.handle_event(%Resize{width: 36, height: 12}, next)
+      last = press(narrow, "end")
+      assert screen_at(last, %Frame{width: 36, height: 12}) =~ "foo145.ex"
+      assert last.modal.selected == "lib/foo145.ex [M]"
+      assert {:noreply, tiny} = TUI.handle_event(%Resize{width: 15, height: 5}, last)
+      assert press(tiny, "enter").modal.view == :tree
+    end
+  end
+
+  test "a scrolled patch returns to the selected file, ignoring any late patch" do
+    {state, token} = waiting()
+    result = %{files: [%{path: "lib/foo.ex", status: " M"}], omitted: 0}
+    state = DiffPanel.answer(sized(state), {:diff_files, token, {:ok, result}})
+    preview = %{state.modal | view: :preview, offset: 60, pending: token}
+    tree = press(%{state | modal: preview}, "left")
+    assert tree.modal.view == :tree
+    assert tree.modal.offset == 0
+    assert screen_at(tree, %Frame{width: 80, height: 24}) =~ "foo.ex"
+    assert DiffPanel.answer(tree, {:diff_preview, token, {:ok, "stale"}}) == tree
   end
 
   test "preview navigation clamps to the visible patch and ignores pasted input" do

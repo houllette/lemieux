@@ -59,6 +59,17 @@ defmodule Lemieux.Contribution.Runtime do
     end
   end
 
+  @doc "Only names and kinds of active local commands, without invoking any callback."
+  @spec commands(runtime :: pid() | nil) :: [Contribution.local_command()]
+  def commands(nil), do: []
+
+  def commands(runtime) do
+    case call(runtime, :commands) do
+      commands when is_list(commands) -> commands
+      {:error, _} -> []
+    end
+  end
+
   @doc "Routes a command to the named contribution in its namespace."
   @spec command(
           runtime :: pid() | nil,
@@ -129,6 +140,17 @@ defmodule Lemieux.Contribution.Runtime do
 
   @impl true
   def handle_call(:names, _from, state), do: {:reply, state.names, state}
+
+  def handle_call(:commands, _from, state) do
+    commands =
+      for name <- state.names,
+          %{phase: :ready, source: source} <- [state.entries[name]],
+          function_exported?(source.module, :command, 4),
+          {action, kind} <- Enum.sort(source.commands),
+          do: {name, action, kind}
+
+    {:reply, commands, state}
+  end
 
   def handle_call({:replace_status, source}, {owner, _}, %{owner: owner} = state) do
     name = source.namespace
