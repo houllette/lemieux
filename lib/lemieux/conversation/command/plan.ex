@@ -45,16 +45,16 @@ defmodule Lemieux.Conversation.Command.Plan do
     Dispatch.run(acc, host, fn -> action(host, arguments) end)
   end
 
-  defp action(%{session: session}, "") do
+  defp action(%{session: session} = host, "") do
     case TeamPlan.review(session) do
       {:ok, %{summary: ""}} -> waiting_for_draft()
       {:ok, _} -> {:team_review, session, :open}
-      :none -> start_or_inspect(session)
+      :none -> start_or_inspect(host)
       error -> failed(error)
     end
   end
 
-  defp action(%{session: session}, "show"), do: inspect_plan(session)
+  defp action(host, "show"), do: inspect_plan(host)
 
   # A command can be queued before the lead saves a draft or supplied as
   # a startup prompt on resume. Only the screen showing the actual draft
@@ -128,10 +128,10 @@ defmodule Lemieux.Conversation.Command.Plan do
     {:said, "No new team draft to approve. Use /plan edit with instructions for the lead."}
   end
 
-  defp start_or_inspect(session) do
+  defp start_or_inspect(%{session: session} = host) do
     case Workflow.read(session) do
-      {:ok, %{value: %{"required_plan" => _}}} -> inspect_plan(session)
-      {:ok, %{value: %{"phase" => "planning"} = workflow}} -> resume_or_inspect(session, workflow)
+      {:ok, %{value: %{"required_plan" => _}}} -> inspect_plan(host)
+      {:ok, %{value: %{"phase" => "planning"} = workflow}} -> resume_or_inspect(host, workflow)
       {:ok, _} -> draft(session, nil, :start)
       error -> failed(error)
     end
@@ -139,24 +139,34 @@ defmodule Lemieux.Conversation.Command.Plan do
 
   # Earlier terminal versions could save a topic without submitting its
   # prompt. A bare /plan lets those sessions pick up where they stopped.
-  defp resume_or_inspect(session, workflow) do
+  defp resume_or_inspect(%{session: session} = host, workflow) do
     case Planning.read(session) do
       {:ok, %{revision: 0}} -> draft(session, workflow["topic"], :start)
-      {:ok, plan} -> show(workflow, plan)
+      {:ok, plan} -> show(host, workflow, plan)
       error -> failed(error)
     end
   end
 
-  defp inspect_plan(session) do
+  defp inspect_plan(%{session: session} = host) do
     with {:ok, workflow} <- Workflow.read(session), {:ok, plan} <- Planning.read(session) do
-      show(workflow.value, plan)
+      show(host, workflow.value, plan)
     else
       error -> failed(error)
     end
   end
 
-  defp show(workflow, plan),
-    do: {:said, "plan: #{workflow["phase"]}\n" <> describe_plan(workflow, plan)}
+  defp show(host, %{"phase" => phase} = workflow, plan) do
+    body = describe_plan(workflow, plan)
+
+    title =
+      case phase do
+        "planning" -> "Read-only planning"
+        "review" -> "Reviewing changes"
+        other -> String.capitalize(other)
+      end
+
+    Dispatch.said(host, "plan: #{phase}\n" <> body, title <> "\n" <> body)
+  end
 
   defp describe_plan(%{"required_plan" => _}, plan), do: Planning.summary(plan)
 

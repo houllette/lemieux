@@ -63,8 +63,11 @@ defmodule Lemieux.TUI.PickerNavigationTest do
     tiny = resize(chosen, 16, 5)
     assert press(tiny, "f2").modal
     refute_received {:set_priority, _}
-    assert mouse(chosen, "f2").modal == nil
+    changed = mouse(chosen, "f2")
+    assert changed.modal == nil
     assert_receive {:set_priority, "flex"}
+    assert [{:command, %{label: "/priority", value: "Flex", hint: scope}}] = changed.lines
+    assert scope =~ "next model request"
   end
 
   test "resume pages the visible list, distinguishes duplicate names and binds clicks to IDs" do

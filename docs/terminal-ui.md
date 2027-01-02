@@ -1463,7 +1463,7 @@ defmodule MyApp.Commands.Ticket do
   @impl Lemieux.Conversation.Command
   def perform(acc, host, {:ticket, title}) do
     {:ok, url} = MyApp.Tracker.open(title, session: host.id)
-    Dispatch.say(acc, host, "opened #{url}")
+    Dispatch.say(acc, host, "opened #{url}", url, "Ticket opened")
   end
 
   @impl Lemieux.Conversation.Command
@@ -1472,6 +1472,15 @@ end
 
 Lemieux.TUI.start_link(commands: [MyApp.Commands.Ticket])
 ```
+
+The terminal labels the result above with `/ticket`. It wraps the URL and
+the hint separately. A text host still gets the complete “opened …” line.
+Use `Dispatch.say/4` to supply a value without a hint. For work that runs
+through `Dispatch.run/3`, return `Dispatch.said(host, text, value, hint)`
+from the worker. The terminal ignores the reply if the session has changed.
+A front end can supply a `:result` callback to `Dispatch.new/1` that accepts
+the state, value and optional hint and returns the updated state. Omitting
+it preserves the usual `:say` callback and `{:said, text}` replies.
 
 Existing hosts can omit `guide`. The palette groups such commands under
 Host and uses `accepts_arguments?` to decide whether to open an input
@@ -1493,8 +1502,9 @@ the prompt. It is where a command decides whether it may run mid-turn
 (`Lemieux.Conversation.Command.wait/1` is the stock refusal). `perform/3` is
 the shared half, with the shape of every per-effect function in
 `Lemieux.Conversation.Dispatch`: it receives the front end's state and the
-`Dispatch` host, and `Dispatch.say/3`, `fold/3`, `run/3` and `react/3` are how
-it reaches the screen and the session. The `action` in the spec is what a
+`Dispatch` host. It can use `Dispatch.say/3` for a plain message or
+`Dispatch.say/5` for a labeled result. Use `fold/3`, `run/3` and `react/3`
+to handle events, schedule work and update the screen. The `action` in the spec is what a
 host's `command_policy` is shown, so a host command is refused by policy the
 way a built-in is, and every command-shaped effect the parse can produce goes
 in `actions` so the dispatcher can route it.

@@ -118,7 +118,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # A host can take a name and reuse its effect shape. Only give lmx's
       # own actions the terminal-specific panel, even for identical effects.
       if decision == :allow and not is_nil(owner) and not CommandOutput.shipped?(owner) do
-        {:cont, {:noreply, Dispatch.perform(state, host(state), effect)}}
+        host = CommandOutput.host(host(state), effect)
+        {:cont, {:noreply, Dispatch.perform(state, host, effect)}}
       else
         apply_command_decision(state, effect, decision)
       end

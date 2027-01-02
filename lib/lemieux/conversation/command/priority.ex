@@ -40,12 +40,12 @@ defmodule Lemieux.Conversation.Command.Priority do
   def perform(acc, host, {:set_priority, tier}) do
     case Session.set_priority(host.session, tier) do
       {:ok, selected} ->
+        value = String.capitalize(selected)
+        hint = "applies to the next model request"
+
         acc
         |> Dispatch.react(host, {:priority_set, selected})
-        |> Dispatch.say(
-          host,
-          "Priority: #{String.capitalize(selected)} · applies to the next model request"
-        )
+        |> Dispatch.say(host, "Priority: #{value} · #{hint}", value, hint)
 
       {:error, {:priority_unsupported, model, requested, supported}} ->
         Dispatch.say(

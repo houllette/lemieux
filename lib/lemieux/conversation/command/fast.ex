@@ -42,12 +42,12 @@ defmodule Lemieux.Conversation.Command.Fast do
       {:ok, mode} ->
         acc = Dispatch.react(acc, host, {:fast_mode_set, mode})
 
-        Dispatch.say(
-          acc,
-          host,
-          "fast: #{mode} · applies to the next model request" <>
+        hint =
+          "applies to the next model request" <>
             if(mode == "off", do: "", else: " · faster service may cost more")
-        )
+
+        value = if mode == "fast", do: "On", else: String.capitalize(mode)
+        Dispatch.say(acc, host, "fast: #{mode} · #{hint}", value, hint)
 
       {:error, {:fast_mode_unsupported, model, _mode, supported}} ->
         Dispatch.say(

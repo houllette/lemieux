@@ -243,7 +243,11 @@ defmodule Lemieux.TUI.ReportsTest do
     assert screen(off) =~ "No check recorded"
     assert off.modal == nil
     assert [{:command, _}] = off.lines
-    assert {:ok, _} = Verify.set_enabled(session, true)
+    changed = command(state, "/verify on")
+    assert_receive {:command_answer, _} = reply
+    assert {:noreply, enabled} = TUI.handle_info(reply, changed)
+    assert [{:command, %{label: "/verify", value: "On", hint: hint}}] = enabled.lines
+    assert hint =~ "after the agent edits files"
     on = state |> command("/verify status") |> report_reply()
     assert screen(on) =~ "Verify  On"
     assert Scripted.requests(provider) == []
@@ -265,7 +269,8 @@ defmodule Lemieux.TUI.ReportsTest do
     assert Permissions.mode(handle) == :read_only
     changed = press(filled, "enter")
     assert Permissions.mode(handle) == :ask
-    assert screen(changed) =~ "next tool call"
+    assert screen(changed) =~ "/permissions  ask, from the next tool call"
+    assert screen(changed) =~ "commands are not sandboxed"
     assert Permissions.remembered(handle) == ["Bash(mix test)"]
   end
 

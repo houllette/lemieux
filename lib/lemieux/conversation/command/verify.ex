@@ -62,20 +62,24 @@ defmodule Lemieux.Conversation.Command.Verify do
     session = host.session
 
     Dispatch.run(acc, host, fn ->
-      {:said,
-       if settings(Session.snapshot(session, 10_000)) do
-         case Verify.set_enabled(session, enabled?) do
-           {:ok, _document} -> switched(enabled?)
-           {:error, reason} -> "could not change verify: #{inspect(reason)}"
-         end
-       else
-         not_applied()
-       end}
+      with %{} <- settings(Session.snapshot(session, 10_000)),
+           {:ok, _document} <- Verify.set_enabled(session, enabled?) do
+        switched(host, enabled?)
+      else
+        nil -> {:said, not_applied()}
+        {:error, reason} -> {:said, "could not change verify: #{inspect(reason)}"}
+      end
     end)
   end
 
-  defp switched(true), do: "verify on · the project's check runs after the agent edits files"
-  defp switched(false), do: "verify off · the agent's edits are not checked automatically"
+  defp switched(host, enabled?) do
+    {value, hint} =
+      if enabled?,
+        do: {"on", "the project's check runs after the agent edits files"},
+        else: {"off", "the agent's edits are not checked automatically"}
+
+    Dispatch.said(host, "verify #{value} · #{hint}", String.capitalize(value), hint)
+  end
 
   defp status(session) do
     case report(session) do

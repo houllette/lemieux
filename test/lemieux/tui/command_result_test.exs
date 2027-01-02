@@ -5,6 +5,56 @@ defmodule Lemieux.TUI.CommandResultTest do
 
   alias Lemieux.TUI.{Effects, RichText, Theme, Transcript, Width}
 
+  defmodule CustomVerify do
+    @moduledoc false
+    @behaviour Lemieux.Conversation.Command
+
+    alias Lemieux.Conversation.Dispatch
+
+    @impl true
+    def spec do
+      %{
+        name: "verify",
+        description: "verify a ticket",
+        accepts_arguments?: true,
+        action: {:ticket_check, nil}
+      }
+    end
+
+    @impl true
+    def parse(input, _conversation), do: [{:ticket_check, input}]
+
+    @impl true
+    def perform(acc, host, {:ticket_check, "later"}) do
+      Dispatch.run(acc, host, fn ->
+        Dispatch.said(host, "check finished", "verify on · Ticket 2", "Open the ticket")
+      end)
+    end
+
+    def perform(acc, host, {:ticket_check, ticket}),
+      do: Dispatch.say(acc, host, "check #{ticket}", ticket)
+  end
+
+  test "host replacements choose their value and hint without losing matching words in the data" do
+    session = fake_session(snapshot("01SESSION"))
+    state = tui(session: session, commands: [CustomVerify])
+    direct = command(state, "/verify Ticket 1")
+    assert [{:command, %{label: "/verify", value: "Ticket 1", hint: nil}} | _] = direct.lines
+
+    waiting = command(state, "/verify later")
+    assert_receive {:command_answer, _} = reply
+    assert {:noreply, result} = Lemieux.TUI.handle_info(reply, waiting)
+
+    assert [
+             {:command,
+              %{label: "/verify", value: "verify on · Ticket 2", hint: "Open the ticket"}}
+             | _
+           ] = result.lines
+
+    switched = %{waiting | session: self()}
+    assert {:noreply, ^switched} = Lemieux.TUI.handle_info(reply, switched)
+  end
+
   test "the result replaces command echoes but keeps history, with a single gap to ordinary chat" do
     state = tui() |> Transcript.say(:model, "First") |> command("/name Cleanup")
 
@@ -66,8 +116,9 @@ defmodule Lemieux.TUI.CommandResultTest do
     session = fake_session(snapshot("01SESSION"), fast_modes: ["fast"])
     state = tui(session: session, fast_modes: ["fast"]) |> command("/fast on")
     assert_receive {:set_fast_mode, "on"}
-    assert [{:command, %{label: "/fast", value: fast}}] = state.lines
-    assert fast =~ "next model request"
+    assert [{:command, %{label: "/fast", value: "On", hint: scope}}] = state.lines
+    assert scope =~ "next model request"
+    assert scope =~ "may cost more"
     assert ["/fast on"] = state.history.entries
 
     clipboard = command(tui(), "/copy")
@@ -186,6 +237,30 @@ defmodule Lemieux.TUI.CommandResultTest do
     failed = Effects.answer(tui(), {:opportunities_result, {:error, :eacces}})
     assert [{:command, %{label: "/reflect", tone: :warning, value: reason}}] = failed.lines
     assert reason =~ "could not record"
+  end
+
+  test "model and effort changes show exact values under one label" do
+    model = Effects.fold(tui(), {:model_changed, "test:model", "test:Other"})
+    assert [{:command, %{label: "Model", value: "test:Other"}}] = model.lines
+    assert model.conversation.model == "test:Other"
+
+    effort = Effects.fold(tui(), {:reasoning_effort_changed, "default", "high"})
+    assert [{:command, %{label: "Effort", value: "high"}}] = effort.lines
+    assert effort.conversation.reasoning_effort == "high"
+  end
+
+  test "a delegated tool keeps its availability note and a direct change reports only the switch" do
+    tool = %{name: "subagents", source: :local, enabled?: true, deferred_until: 5}
+    session = fake_session(snapshot("01SESSION"), tool_statuses: [tool])
+    state = tui(session: session)
+    status = command(state, "/subagents")
+    assert [{:command, %{label: "/subagents", value: "On", hint: note}}] = status.lines
+    assert note =~ "after 5 requests"
+    assert note =~ "/subagents on"
+
+    changed = command(state, "/delegate off")
+    assert_receive {:set_tool_access, ["subagents"], false}
+    assert [{:command, %{label: "/subagents", value: "Off", hint: nil}}] = changed.lines
   end
 
   test "an asynchronous command notice is bound to its original session" do

@@ -54,16 +54,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec host(host :: Dispatch.t(), effect :: term()) :: Dispatch.t()
     def host(host, effect) do
       case Command.owner(host.commands, effect) do
-        module when module in @local ->
-          label = "/" <> Command.spec!(module).name
-          host = labeled(host, label)
-
-          if module in [Command.Plan, Command.Review, Command.Verify, Command.AgentMemory],
-            do: scoped(host, label),
-            else: host
-
-        _ ->
+        nil ->
           host
+
+        module ->
+          label = "/" <> Command.spec!(module).name
+          host = if module in @local, do: labeled(host, label), else: host
+          with_result(host, label, module)
       end
     end
 
@@ -71,17 +68,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec labeled(host :: Dispatch.t(), label :: String.t()) :: Dispatch.t()
     def labeled(host, label), do: %{host | say: &CommandResult.put(&1, label, &2)}
 
-    defp scoped(host, label) do
+    # Install the result callback only for a resolved command. An extension
+    # keeps its existing :say and :run behavior unless it explicitly supplies
+    # a structured value. Deferred answers retain their original session.
+    defp with_result(host, label, module) do
       run = host.run
       origin = {host.session, host.id}
 
       %{
         host
-        | run: fn state, work ->
+        | result: &CommandResult.put(&1, label, &2, hint: &3),
+          run: fn state, work ->
             run.(state, fn ->
               case work.() do
-                {:said, text} -> {:command_answer, {origin, label, text}}
-                message -> message
+                {:said, text}
+                when module in [Command.Plan, Command.Review, Command.Verify, Command.AgentMemory] ->
+                  {:command_answer, {origin, label, text}}
+
+                {:command_result, _text, value, hint} ->
+                  {:command_answer, {origin, label, value, hint}}
+
+                message ->
+                  message
               end
             end)
           end
@@ -90,6 +98,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc "Show a completed command's reply only in the session that requested it."
     @spec answer(state :: TUI.t(), reply :: tuple()) :: TUI.t()
+    def answer(%{session: session, id: id} = state, {{session, id}, label, value, hint}),
+      do: CommandResult.put(state, label, value, hint: hint)
+
     def answer(%{session: session, id: id} = state, {{session, id}, label, text}),
       do: CommandResult.put(state, label, text)
 
@@ -126,6 +137,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp label({:reasoning_effort_changed, _, _}), do: "Effort"
     defp label({:priority_changed, _, _}), do: "Priority"
     defp label(_), do: nil
+
+    defp render(state, {kind, _, value}, label, _)
+         when kind in [:model_changed, :reasoning_effort_changed],
+         do: CommandResult.put(state, label, value)
 
     defp render(state, {:retry_result, :ok}, label, _),
       do: CommandResult.put(state, label, "Retrying the failed request")

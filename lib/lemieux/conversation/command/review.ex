@@ -44,27 +44,26 @@ defmodule Lemieux.Conversation.Command.Review do
     do: Dispatch.say(acc, host, "no session is running")
 
   def perform(acc, host, {:review, target}) do
-    session = host.session
     cwd = Dispatch.cwd(host)
-    Dispatch.run(acc, host, fn -> begin_review(session, cwd, target) end)
+    Dispatch.run(acc, host, fn -> begin_review(host, cwd, target) end)
   end
 
-  defp begin_review(session, _cwd, "end") do
-    case Workflow.leave(session, :review) do
-      {:ok, _document} -> {:said, "review ended"}
+  defp begin_review(host, _cwd, "end") do
+    case Workflow.leave(host.session, :review) do
+      {:ok, _document} -> Dispatch.said(host, "review ended", "Ended")
       {:error, :inactive} -> {:said, "No active review. Use /review to choose a target."}
       error -> {:said, "could not end review: #{inspect(error)}"}
     end
   end
 
-  defp begin_review(session, _cwd, "report") do
+  defp begin_review(%{session: session}, _cwd, "report") do
     case report(session) do
       {:ok, value} -> {:said, JSON.encode!(value)}
       {:error, reason} -> {:said, reason}
     end
   end
 
-  defp begin_review(session, cwd, target) do
+  defp begin_review(%{session: session}, cwd, target) do
     with {:ok, selected} <- capture(cwd, target),
          :ok <- check_changes(selected["diff"]),
          {:ok, _document} <- Workflow.enter(session, "review", Map.delete(selected, "diff")) do

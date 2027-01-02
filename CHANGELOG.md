@@ -19,6 +19,9 @@ API.
   and inspect longer reports in searchable panels. `/review`, `/reflect`
   and `/export` now preview the target or destination. Empty reviews and
   incomplete plan edit or export commands no longer start a model turn.
+  Commands can pass a value and hint to `Conversation.Dispatch.say/5`
+  or return `Dispatch.said/4` from a worker. The new `:result` callback
+  is optional. Existing text hosts keep their plain messages.
 - Compare instruction destinations with `/memory`. A host that skips
   personal files, including `--config none` without `LMX_HOME`, now declines
   personal appends. Use `/memory --project TEXT` for repository instructions.

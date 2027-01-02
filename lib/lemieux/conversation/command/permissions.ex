@@ -97,7 +97,8 @@ defmodule Lemieux.Conversation.Command.Permissions do
             do: "OS sandbox remains active",
             else: "commands are not sandboxed"
 
-        Dispatch.say(acc, host, "permissions: #{label}, from the next tool call · #{boundary}")
+        value = "#{label}, from the next tool call"
+        Dispatch.say(acc, host, "permissions: #{value} · #{boundary}", "#{value}\n#{boundary}")
 
       {:error, reason} ->
         Dispatch.say(acc, host, reason <> " · " <> @usage)

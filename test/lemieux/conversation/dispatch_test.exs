@@ -93,6 +93,7 @@ defmodule Lemieux.Conversation.DispatchTest do
       ] ++
         Keyword.take(opts, [
           :commands,
+          :result,
           :environment,
           :cwd,
           :permissions,
@@ -101,6 +102,19 @@ defmodule Lemieux.Conversation.DispatchTest do
           :personal_dir
         ])
     )
+  end
+
+  test "a structured command answer keeps the plain host contract and a deferred fallback" do
+    plain = host(nil)
+    rich = host(nil, result: fn acc, value, hint -> record(acc, {:result, value, hint}) end)
+    text = "verify on · run the check"
+    assert Dispatch.said(plain, text, "On", "run the check") == {:said, text}
+    assert calls(Dispatch.say(acc(), plain, text, "On")) == [{:say, text}]
+
+    reply = Dispatch.said(rich, text, "On", "run the check")
+    assert calls(Dispatch.answer(acc(), rich, reply)) == [{:result, "On", "run the check"}]
+    assert calls(Dispatch.answer(acc(), plain, reply)) == [{:say, text}]
+    assert calls(Dispatch.say(acc(), rich, text, "On")) == [{:result, "On", nil}]
   end
 
   # What every real host does with an answer: fold it through the conversation
