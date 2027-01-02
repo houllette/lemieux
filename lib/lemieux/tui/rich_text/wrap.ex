@@ -29,7 +29,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
           ) :: [Line.t()]
     def hanging(styled, first, rest, width) do
       {gutter_text, _style} = first
-      inner = width - String.length(gutter_text)
+      inner = width - Width.of(gutter_text)
 
       if inner < @hanging_minimum do
         wrap([first | styled], width)
@@ -38,6 +38,31 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
         |> wrap(inner)
         |> Enum.with_index()
         |> Enum.map(&guttered(&1, first, rest))
+      end
+    end
+
+    @doc "Keep explicit lines and indentation in a field, wrapping words under the value."
+    @spec field(
+            label :: {String.t(), Style.t()},
+            value :: {String.t(), Style.t()},
+            width :: pos_integer()
+          ) :: [Line.t()]
+    def field({label, _} = heading, {_, style} = value, width) do
+      gutter = Width.of(label)
+      inner = width - gutter
+
+      if inner < @hanging_minimum do
+        wrap([heading], width) ++ preserve([value], width)
+      else
+        [value]
+        |> chars()
+        |> segments()
+        |> Enum.flat_map(fn
+          [] -> [line([], style)]
+          chars -> Enum.map(wrapped(chars, inner, []), &line(&1, style))
+        end)
+        |> Enum.with_index()
+        |> Enum.map(&guttered(&1, heading, {String.duplicate(" ", gutter), style}))
       end
     end
 

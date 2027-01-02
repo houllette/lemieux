@@ -52,6 +52,15 @@ defmodule Lemieux.TUI.TestSupport do
   @spec command(state :: TUI.t(), line :: String.t()) :: TUI.t()
   def command(state, line), do: state |> type(line) |> press("enter")
 
+  @doc "Deliver one session-bound workflow answer exactly as the terminal runtime does."
+  @spec workflow_reply(state :: TUI.t()) :: {term(), TUI.t()}
+  def workflow_reply(%{history: %{dispatch: %{waiting: {:workflow, task}}}} = state) do
+    ref = task.ref
+    assert_receive {^ref, answer}
+    assert {:noreply, next} = TUI.handle_info({ref, answer}, state)
+    {answer, next}
+  end
+
   @spec first_run_panel(first_run :: map(), session :: pid() | nil) :: TUI.t()
   def first_run_panel(first_run, session \\ nil) do
     [

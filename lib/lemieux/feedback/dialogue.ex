@@ -81,6 +81,12 @@ defmodule Lemieux.Feedback.Dialogue do
 
   @defaults %{type: :unknown, scope: :project, durability: :one_off}
 
+  @doc "The available answers and default used by both numbered and interactive feedback."
+  @spec options(step :: :type | :scope | :durability) ::
+          {[{atom(), String.t(), String.t()}], atom()}
+  def options(step) when step in @questions,
+    do: {Map.fetch!(@choices, step), Map.fetch!(@defaults, step)}
+
   @typedoc "One transcript entry a person can point at."
   @type anchor :: %{id: String.t(), seq: non_neg_integer(), label: String.t()}
 

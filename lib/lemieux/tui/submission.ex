@@ -247,6 +247,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp panel_effect?(action)
          when action in [
                 :help,
+                :feedback,
                 :priority_status,
                 :resume_status,
                 :tools_status,
@@ -257,6 +258,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: true
 
     defp panel_effect?({:review, "report"}), do: true
+    defp panel_effect?({:bug_report, _, _}), do: true
+    defp panel_effect?({:bug_submit, _}), do: true
     defp panel_effect?({:rewind, _, false}), do: true
     defp panel_effect?({action, false}) when action in [:undo, :redo], do: true
 
@@ -383,7 +386,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: {:noreply, TeamLaunch.offer(state)}
 
     def continue_queued(%{modal: %{kind: kind}} = state)
-        when kind in [:team_setup, :team_review, :inspector, :approval_review, :checkpoints],
+        when kind in [
+               :team_setup,
+               :team_review,
+               :inspector,
+               :approval_review,
+               :checkpoints,
+               :feedback
+             ],
         do: {:noreply, state}
 
     def continue_queued(%{history: %{queued: [], revising: nil}} = state), do: {:noreply, state}
@@ -425,6 +435,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # A queued command predates the draft it would approve. Team approval
     # already opens a separate review and confirmation for that revision.
+    defp submit_queued_command(state, _next, {_, [{:bug_submit, _}]}) do
+      state = %{state | history: History.advance(state.history)}
+
+      {:noreply,
+       Transcript.say(state, :lmx, "Review the draft, then enter /feedback bug submit directly.")}
+    end
+
     defp submit_queued_command(
            %{session_view: %{team_review: nil}} = state,
            _next,

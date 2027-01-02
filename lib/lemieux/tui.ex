@@ -148,6 +148,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.DiffPanel
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Events
+    alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Hover
     alias Lemieux.TUI.Inspector
@@ -903,8 +904,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @answers [
       :reflection_result,
       :retry_result,
-      :feedback_anchors,
-      :feedback_result,
       :opportunities_result,
       :refresh_result,
       :clear_result,
@@ -1241,6 +1240,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp workflow_result(%{modal: %{kind: :checkpoints}} = state, {:said, _} = result),
       do: state |> Modal.close() |> Effects.answer(result) |> Submission.continue_queued()
+
+    defp workflow_result(%{modal: %{kind: :feedback}} = state, {:said, text}),
+      do: state |> FeedbackWizard.failed(text) |> Submission.continue_queued()
+
+    defp workflow_result(%{conversation: %{bug_report: %{phase: phase}}} = state, {:said, text})
+         when phase in [:preparing, :submitting] do
+      tag = if phase == :submitting, do: :bug_submit_result, else: :bug_report_result
+      state |> Effects.answer({tag, {:error, text}}) |> Submission.continue_queued()
+    end
 
     defp workflow_result(%{conversation: %{busy?: true}} = state, {:send_prompt, _, _}),
       do: {:noreply, Effects.answer(state, {:said, "Busy · retry the command when idle"})}

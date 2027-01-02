@@ -674,12 +674,10 @@ defmodule Lemieux.TUI.InputTest do
         |> type("/feedback the formatter never ran")
 
       assert {:noreply, asking} = TUI.handle_event(key("enter"), state)
-      assert_receive {:feedback_anchors, anchors}
-      assert anchors == []
+      assert {{:feedback_anchors, []}, closed} = workflow_reply(asking)
 
       # An empty session has nothing to point at, and says so rather than
       # inventing an anchor or sending the words to the model.
-      assert {:noreply, closed} = TUI.handle_info({:feedback_anchors, anchors}, asking)
       assert Enum.any?(closed.lines, &match?({:lmx, "nothing to anchor" <> _rest}, &1))
       refute closed.conversation.busy?
       assert Scripted.requests(provider) == []
@@ -698,19 +696,22 @@ defmodule Lemieux.TUI.InputTest do
 
       exchange = state |> command("say hi") |> settle()
       asking = command(exchange, "/feedback add a test")
-      assert_receive {:feedback_anchors, [_ | _] = anchors}
-      {:noreply, state} = TUI.handle_info({:feedback_anchors, anchors}, asking)
+      assert {{:feedback_anchors, [_ | _]}, state} = workflow_reply(asking)
       state = put_in(state.history[:queue_failed?], true)
 
       done =
         Enum.reduce([:anchor, :type, :scope, :durability], state, fn step, state ->
-          assert state.conversation.feedback.step == step
+          assert TUI.Wizard.current(state.modal).id == step
           press(state, "enter")
         end)
 
       assert done.conversation.feedback == nil
       refute {:you, ""} in done.lines
-      assert_receive {:feedback_result, {:ok, id}}
+      assert done.modal.review?
+      assert done.lines == exchange.lines
+      assert screen(done) =~ "add a test"
+      assert {{:feedback_result, {:ok, id}}, saved} = done |> press("enter") |> workflow_reply()
+      assert saved.modal == nil
       assert {:ok, [record | _]} = Lemieux.Feedback.Store.read(ledger, id)
       assert record.type == :unknown
       assert record.scope == :project
@@ -733,12 +734,8 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, state} = TUI.handle_event(key("enter"), type(state, "say hi"))
       state = settle(state)
 
-      # The first enter takes the completion the menu is offering; the second
-      # submits, exactly as it does for `/reflect`.
-      {:noreply, state} = TUI.handle_event(key("enter"), press(type(state, "/feedback"), "enter"))
-      assert_receive {:feedback_anchors, anchors}
-      refute anchors == []
-      {:noreply, state} = TUI.handle_info({:feedback_anchors, anchors}, state)
+      assert {{:feedback_anchors, [_ | _]}, state} =
+               state |> command("/feedback") |> workflow_reply()
 
       state =
         Enum.reduce(["it should have run the formatter", "1", "bug", "task", "always"], state, fn
@@ -747,8 +744,12 @@ defmodule Lemieux.TUI.InputTest do
             next
         end)
 
-      assert_receive {:feedback_result, {:ok, feedback_id}}
-      {:noreply, _state} = TUI.handle_info({:feedback_result, {:ok, feedback_id}}, state)
+      assert state.modal.review?
+
+      assert {{:feedback_result, {:ok, feedback_id}}, saved} =
+               state |> press("enter") |> workflow_reply()
+
+      assert screen(saved) =~ "captured"
 
       assert {:ok, revisions} = Lemieux.Feedback.Store.read(ledger, feedback_id)
       assert [captured, interpreted] = revisions

@@ -23,12 +23,7 @@ defmodule Lemieux.TUI.CheckpointPickerTest do
     command(state, line)
   end
 
-  defp result(%{history: %{dispatch: %{waiting: {:workflow, task}}}} = state) do
-    ref = task.ref
-    assert_receive {^ref, value}
-    assert {:noreply, next} = TUI.handle_info({ref, value}, state)
-    next
-  end
+  defp result(state), do: state |> workflow_reply() |> elem(1)
 
   defp resize(state, width, height) do
     assert {:noreply, sized} = TUI.handle_event(%Resize{width: width, height: height}, state)

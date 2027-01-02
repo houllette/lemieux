@@ -18,6 +18,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.CommandHelp
     alias Lemieux.TUI.DiffPanel
+    alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
@@ -127,14 +128,36 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when action in [:enable_tools, :disable_tools, :mcp_add, :mcp_remove, :mcp_reconnect],
          do: {:cont, {:noreply, Flash.show(state, message)}}
 
-    defp apply_command_decision(state, _effect, {:deny, message}),
-      do: {:cont, {:noreply, Transcript.say(state, :lmx, message)}}
+    defp apply_command_decision(state, effect, {:deny, message}) do
+      # Some parsers record a pending reply. A denied command has no worker
+      # that could ever finish that transition.
+      state =
+        case effect do
+          :feedback -> put_in(state.conversation.feedback, nil)
+          {:bug_report, _, _} -> put_in(state.conversation.bug_report, nil)
+          {:bug_submit, report} -> put_in(state.conversation.bug_report, report)
+          {:reflect, _} -> put_in(state.conversation.reflecting, nil)
+          _ -> state
+        end
+
+      {:cont, {:noreply, Transcript.say(state, :lmx, message)}}
+    end
 
     defp perform(state, {:load_skill, skill, arguments}),
       do: SkillLoading.start(state, skill, arguments)
 
     defp perform(state, :help), do: CommandHelp.open(state, "")
     defp perform(state, {:help, topic}), do: CommandHelp.open(state, topic)
+
+    defp perform(%{session: nil} = state, :feedback) do
+      state = put_in(state.conversation.feedback, nil)
+      Transcript.say(state, :lmx, "No session to give feedback on yet.")
+    end
+
+    defp perform(state, :feedback), do: workflow(FeedbackWizard.waiting(state), :feedback)
+    defp perform(state, {:feedback, _} = effect), do: workflow(state, effect)
+    defp perform(state, {:bug_report, _, _} = effect), do: workflow(state, effect)
+    defp perform(state, {:bug_submit, _} = effect), do: workflow(state, effect)
 
     defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
     defp perform(state, :diff), do: DiffPanel.open(state)
@@ -146,10 +169,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # finishing files the previous operation left alone. Serialize it with
     # new turns just like a reviewed restore.
     defp perform(state, {verb, true} = effect) when verb in [:undo, :redo],
-      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+      do: workflow(state, effect)
 
     defp perform(state, {:rewind, _, true} = effect),
-      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+      do: workflow(state, effect)
 
     defp perform(state, :mcp_status), do: MCPInteraction.open(state)
 
@@ -279,7 +302,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # These commands can change the session's permissions before returning
     # a prompt. Keep the next queued input behind that handoff.
     defp perform(state, {kind, _} = effect) when kind in [:plan, :review],
-      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+      do: workflow(state, effect)
 
     # A daemon can answer an earlier /provider long after the person has
     # selected another model. Only the current attempt may switch the session.
@@ -297,6 +320,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp perform(state, effect), do: Dispatch.perform(state, host(state), effect)
+
+    defp workflow(state, effect),
+      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
 
     # What this screen is to the shared dispatcher. Built per effect rather
     # than kept in the struct: it closes over `self()` and over this module's
@@ -445,6 +471,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:feedback_anchors, anchors}), do: FeedbackWizard.loaded(state, anchors)
+    def answer(state, {:feedback_result, result}), do: FeedbackWizard.saved(state, result)
+
+    def answer(state, {kind, _} = message) when kind in [:bug_report_result, :bug_submit_result],
+      do: FeedbackWizard.bug_report(state, message)
+
     def answer(state, {:review_report, {:ok, report}}), do: ReviewReport.open(state, report)
     def answer(state, {:review_report, {:error, why}}), do: Transcript.say(state, :lmx, why)
 
