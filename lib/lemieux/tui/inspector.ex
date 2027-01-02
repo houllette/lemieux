@@ -68,7 +68,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         title: title,
         sections: sections,
         tab: tab,
-        token: make_ref(),
+        copy_ref: nil,
         index: 0,
         offset: 0,
         query: "",
@@ -87,7 +87,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
       search = query |> String.trim() |> String.downcase()
       {_, entries} = List.keyfind(m.sections, m.tab, 0)
       rows = filter_rows(entries, search)
-      %{m | query: query, rows: rows, index: 0, offset: 0, detail?: false, notice: nil}
+
+      %{
+        m
+        | query: query,
+          rows: rows,
+          index: 0,
+          offset: 0,
+          detail?: false,
+          notice: nil,
+          copy_ref: nil
+      }
     end
 
     defp filter_rows(entries, ""), do: entries
@@ -167,7 +177,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp focus(%{modal: m} = state, value), do: %{state | modal: %{m | detail?: value, offset: 0}}
 
     defp select(%{modal: m} = state, index),
-      do: %{state | modal: %{m | index: index, offset: 0, detail?: false, notice: nil}}
+      do: %{
+        state
+        | modal: %{m | index: index, offset: 0, detail?: false, notice: nil, copy_ref: nil}
+      }
 
     defp move(%{modal: m} = state, by, unit) do
       view = geometry(state)
@@ -200,18 +213,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp apply_action(state, _), do: state
 
+    # Copying can outlive a row or tab. Ignore a second press until the
+    # writer replies and discard its notice when the selection has changed.
+    defp copy(%{modal: %{copy_ref: ref}} = state) when is_reference(ref), do: state
+
     defp copy(state) do
       entry = Enum.at(state.modal.rows, state.modal.index)
       writer = state.terminal.clipboard
 
       if entry && entry[:copy] && is_function(writer, 1) do
         app = self()
-        token = state.modal.token
+        token = make_ref()
         text = entry.copy
 
         Lifecycle.start_work(state, fn -> send(app, {:inspector_copied, token, writer.(text)}) end)
 
-        put_in(state.modal.notice, "Copying…")
+        put_in(state.modal, %{state.modal | copy_ref: token, notice: "Copying…"})
       else
         put_in(state.modal.notice, "No copy available here")
       end
@@ -219,11 +236,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec copied(state :: TUI.t(), token :: reference(), result :: term()) :: TUI.t()
-    def copied(%{modal: %{kind: :inspector, token: token}} = state, token, result) do
-      put_in(
-        state.modal.notice,
-        if(result == :ok, do: "Copied", else: "Could not copy to this terminal")
-      )
+    def copied(
+          %{
+            session: session,
+            id: id,
+            modal: %{kind: :inspector, copy_ref: token, origin: {session, id}} = m
+          } = state,
+          token,
+          result
+        )
+        when is_reference(token) do
+      notice = if result == :ok, do: "Copied", else: "Could not copy to this terminal"
+      %{state | modal: %{m | copy_ref: nil, notice: notice}}
     end
 
     def copied(state, _, _), do: state

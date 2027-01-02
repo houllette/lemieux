@@ -63,6 +63,66 @@ defmodule Lemieux.TUI.ReportsTest do
     assert press(raw, "esc").lines == []
   end
 
+  test "report copy is scoped to the displayed source even if results arrive after a tab change" do
+    parent = self()
+
+    copy = fn text ->
+      send(parent, {:copied_text, text})
+      :ok
+    end
+
+    report =
+      tui(session: fake_session(snapshot("01SESSION")), clock: fn -> 0 end, clipboard: copy)
+      |> command("/doctor")
+      |> report_reply()
+
+    raw = press(report, "tab")
+    text = hd(raw.modal.rows).copy
+    assert screen(raw) =~ "Enter Copy"
+    pending = press(raw, "enter")
+    assert_receive {:copied_text, ^text}
+    assert_receive {:inspector_copied, _, :ok} = reply
+    facts = press(pending, "tab")
+    assert {:noreply, late} = TUI.handle_info(reply, facts)
+    assert late.modal.notice == nil
+
+    active = press(raw, "c", ["ctrl", "shift"])
+    assert_receive {:copied_text, ^text}
+    assert_receive {:inspector_copied, _, :ok} = current
+    assert {:noreply, done} = TUI.handle_info(current, active)
+    assert done.modal.notice == "Copied"
+    assert done.lines == []
+    refute_received {:copied_text, _}
+  end
+
+  test "one outstanding copy at a time gives a retryable clipboard error" do
+    parent = self()
+
+    copy = fn text ->
+      send(parent, {:copy_attempt, text})
+      {:error, :unavailable}
+    end
+
+    raw =
+      tui(session: fake_session(snapshot("01SESSION")), clock: fn -> 0 end, clipboard: copy)
+      |> command("/doctor")
+      |> report_reply()
+      |> press("tab")
+
+    pending = press(raw, "enter")
+    assert_receive {:copy_attempt, _}
+    assert_receive {:inspector_copied, _, {:error, :unavailable}} = reply
+    assert press(pending, "enter").modal == pending.modal
+    assert {:noreply, failed} = TUI.handle_info(reply, pending)
+    assert failed.modal.notice =~ "Could not copy"
+    retried = press(failed, "enter")
+    assert retried.modal.notice == "Copying…"
+    assert_receive {:copy_attempt, _}
+    assert_receive {:inspector_copied, _, _} = retry
+    assert {:noreply, _} = TUI.handle_info(retry, retried)
+    refute_received {:copy_attempt, _}
+  end
+
   test "old results cannot replace a different panel, even for the same session" do
     waiting = command(tui(), "/doctor")
     token = waiting.modal.token
