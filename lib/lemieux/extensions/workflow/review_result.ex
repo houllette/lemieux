@@ -36,6 +36,19 @@ defmodule Lemieux.Extensions.Workflow.ReviewResult do
     }
   end
 
+  @doc "Does this validated report describe exactly this response?"
+  @spec matches?(report :: term(), answer :: String.t() | map()) :: boolean()
+  def matches?(report, %{"content" => blocks}) when is_list(blocks),
+    do: matches?(report, answer_text(blocks))
+
+  def matches?(%{"status" => "validated", "value" => value}, text)
+      when is_map(value) and is_binary(text),
+      do: JSON.decode(text) === {:ok, value}
+
+  def matches?(_report, _answer), do: false
+
+  defp answer_text(blocks), do: Enum.map_join(blocks, &Map.get(&1, "text", ""))
+
   @doc "Validates the last assistant response and persists the outcome with its review target."
   @spec record(session :: pid(), workflow :: map()) :: :ok | {:error, term()}
   def record(session, workflow) do
@@ -44,10 +57,7 @@ defmodule Lemieux.Extensions.Workflow.ReviewResult do
     assistant = Enum.find(entries, &(&1.type == :assistant))
     prompt = Enum.find(entries, &(&1.type == :user and &1.payload["stop_hook"] != true))
 
-    text =
-      if assistant,
-        do: Enum.map_join(assistant.payload["content"] || [], &Map.get(&1, "text", "")),
-        else: ""
+    text = if assistant, do: answer_text(assistant.payload["content"] || []), else: ""
 
     {:ok, contract} = StructuredResult.new(schema())
 

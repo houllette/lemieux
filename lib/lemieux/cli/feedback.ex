@@ -15,6 +15,7 @@ defmodule Lemieux.CLI.Feedback do
   alias Lemieux.CLI.Learning.Container
   alias Lemieux.CLI.Options
   alias Lemieux.CLI.Runtime
+  alias Lemieux.Extensions.Workflow.ReviewResult
   alias Lemieux.Feedback, as: FeedbackRecord
   alias Lemieux.Feedback.CaseDraft
   alias Lemieux.Feedback.Dialogue
@@ -398,12 +399,49 @@ defmodule Lemieux.CLI.Feedback do
   @doc """
   The entries a `/feedback` dialogue offers, from a session snapshot.
 
-  A thin pass-through to `Lemieux.Feedback.Dialogue.anchors/1`, here so an
-  interactive front end has one call to make and no opinion of its own about
-  which entries a person can point at.
+  The dialogue owns the choices and their order. Show the recognizable
+  summary of a validated review while preserving the assistant entry ID.
   """
   @spec anchors(snapshot :: map()) :: [Dialogue.anchor()]
-  def anchors(%{entries: entries}), do: Dialogue.anchors(entries)
+  def anchors(%{entries: entries}) do
+    anchors = Dialogue.anchors(entries)
+    ids = MapSet.new(anchors, & &1.id)
+
+    # Verification may write another document between an answer and its
+    # review. Only compare responses still eligible for the dialogue.
+    {_, summaries} =
+      Enum.reduce(entries, {nil, %{}}, fn
+        %{type: :assistant} = entry, {_, acc} ->
+          {if(MapSet.member?(ids, entry.id), do: entry), acc}
+
+        %{type: :user}, {_, acc} ->
+          {nil, acc}
+
+        %{
+          type: :extension_state,
+          payload: %{"namespace" => "lemieux.review_result", "value" => report}
+        },
+        {%{} = answer, acc} ->
+          {nil, review_summary(acc, answer, report)}
+
+        _other, state ->
+          state
+      end)
+
+    for anchor <- anchors, do: %{anchor | label: Map.get(summaries, anchor.id, anchor.label)}
+  end
+
+  defp review_summary(labels, answer, %{"value" => %{"summary" => summary}} = report)
+       when is_binary(summary) and summary != "" do
+    if ReviewResult.matches?(report, answer.payload) do
+      excerpt = summary |> String.replace(~r/\s+/u, " ") |> String.slice(0, 70)
+      Map.put(labels, answer.id, "##{answer.seq} Review · #{excerpt}")
+    else
+      labels
+    end
+  end
+
+  defp review_summary(labels, _, _), do: labels
 
   @doc """
   Records the opportunities in a finished `/reflect opportunities` answer.

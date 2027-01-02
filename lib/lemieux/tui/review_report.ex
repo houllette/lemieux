@@ -1,6 +1,7 @@
 if Code.ensure_loaded?(ExRatatui.App) do
   defmodule Lemieux.TUI.ReviewReport do
     @moduledoc "Browse the last model-reported findings without feeding them back into the session."
+    alias Lemieux.Extensions.Workflow.ReviewResult
     alias Lemieux.TUI
 
     alias Lemieux.TUI.{
@@ -37,12 +38,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
           answer,
           %{
             "status" => "validated",
-            "value" => %{"summary" => summary, "findings" => items} = value
+            "value" => %{"summary" => summary, "findings" => items}
           } = report
         )
         when is_binary(summary) and is_list(items) do
       with true <- Enum.all?(answer, &match?({:model, _}, &1)),
-           {:ok, ^value} <- JSON.decode(Enum.map_join(answer, "\n", &elem(&1, 1))),
+           true <- ReviewResult.matches?(report, Enum.map_join(answer, "\n", &elem(&1, 1))),
            {message, rows} <- findings(report),
            true <- length(rows) == length(items) do
         [receipt(report, message, rows)]

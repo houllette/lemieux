@@ -4,7 +4,7 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
   import Lemieux.TUI.TestSupport,
     only: [command: 2, key: 1, screen: 1, through_finish: 1, tui: 1, typed: 1]
 
-  alias Lemieux.CLI.{Options, Runtime}
+  alias Lemieux.CLI.{Feedback, Options, Runtime}
   alias Lemieux.CLI.TUI, as: Host
   alias Lemieux.Extensions.{Planning, Workflow}
   alias Lemieux.Harness
@@ -315,6 +315,12 @@ defmodule Lemieux.TUI.WorkflowCommandsTest do
     assert value =~ "0 findings"
     assert {:command, receipt} in live.lines
     refute {:model, answer} in replay
+    [anchor | _] = Feedback.anchors(%{entries: entries})
+    assert anchor.id == Enum.find(entries, &(&1.type == :assistant)).id
+    assert anchor.label =~ "Review · Looks good"
+    refute anchor.label =~ "findings"
+    raw_entries = Enum.reject(entries, &(&1.type == :extension_state))
+    assert hd(Feedback.anchors(%{entries: raw_entries})).label =~ ~s("findings":)
 
     enter(app, "/review report")
     :ok = Sync.state(app, &match?(%{kind: :inspector}, &1.user_state.modal))
