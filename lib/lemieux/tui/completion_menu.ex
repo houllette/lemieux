@@ -24,11 +24,18 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Widgets.Paragraph
     alias ExRatatui.Widgets.Tabs
     alias Lemieux.TUI.ModelChoices
+    alias Lemieux.TUI.Responsive
     alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.Width
     alias Lemieux.TUI.WizardStyle
 
     @completion_rows 20
+
+    @doc "Whether a menu can show a selectable row, its border and any tabs."
+    @spec fits?(pane :: Rect.t(), tabbed? :: boolean()) :: boolean()
+    def fits?(pane, tabbed?),
+      do: pane.width >= 14 and pane.height >= if(tabbed?, do: 4, else: 3)
 
     @doc "Count only selectable items. A divider can occupy a second line."
     @spec page(widgets :: list()) :: non_neg_integer()
@@ -81,7 +88,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       tab_rows = if tabs == [], do: 0, else: 1
       noun = Keyword.get(opts, :noun, "models")
 
-      if hidden?(matches, tabs, pane.height, tab_rows) do
+      if hidden?(matches, tabs, pane) do
         []
       else
         total = length(matches)
@@ -115,6 +122,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         list_area = %Rect{area | y: y + tab_rows, height: height - tab_rows}
         accent = Keyword.fetch!(opts, :accent)
 
+        markers = completion_overflow_titles(above, below, pane.width)
+
         list = %CommandList{
           items: items,
           selected: visible_selection,
@@ -125,7 +134,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
           scroll_padding: 0,
           block: %Block{
             title:
-              opts[:title] ||
+              picker_title(opts[:title], pane.width, markers) ||
                 completion_title(
                   selected,
                   length(items),
@@ -134,7 +143,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
                   noun,
                   Keyword.get(opts, :tab_hint, "shift-tab routes")
                 ),
-            titles: completion_overflow_titles(above, below),
+            titles: markers,
             borders: [:all],
             border_type: :rounded
           }
@@ -153,8 +162,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       end
     end
 
-    defp hidden?([], [], _, _), do: true
-    defp hidden?(_, _, height, tab_rows), do: height < 3 + tab_rows
+    defp hidden?([], [], _), do: true
+    defp hidden?(_, tabs, pane), do: not fits?(pane, tabs != [])
 
     defp completion_y(pane, input, height) do
       if pane.y >= input.y + input.height,
@@ -221,7 +230,24 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         else: 0
     end
 
-    defp completion_overflow_titles(above, below) do
+    defp picker_title(nil, _, _), do: nil
+
+    defp picker_title(title, width, markers) do
+      above =
+        Enum.find_value(markers, "", fn marker ->
+          if marker.position == :top, do: marker.content
+        end)
+
+      Responsive.fit(title, width - 2 - Width.of(above))
+    end
+
+    defp completion_overflow_titles(above, below, width) when width < 72 do
+      for {n, arrow, position} <- [{above, "↑", :top}, {below, "↓", :bottom}], n > 0 do
+        %Block.Title{content: " #{arrow} #{n} ", position: position, alignment: :right}
+      end
+    end
+
+    defp completion_overflow_titles(above, below, _) do
       completion_overflow_title(above, :above) ++ completion_overflow_title(below, :below)
     end
 

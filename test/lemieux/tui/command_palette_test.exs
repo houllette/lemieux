@@ -4,6 +4,7 @@ defmodule Lemieux.TUI.CommandPaletteTest do
 
   alias ExRatatui.Event.{Mouse, Resize}
   alias ExRatatui.Frame
+  alias Lemieux.CLI.SessionIndex
   alias Lemieux.Conversation.Command
   alias Lemieux.Conversation.Command.Builtin
   alias Lemieux.TUI
@@ -112,6 +113,115 @@ defmodule Lemieux.TUI.CommandPaletteTest do
 
     assert typed(command(tui(), "/shell")) == "/shell "
     assert screen(command(tui(), "/shell")) =~ "git status"
+  end
+
+  test "a menu clipped by resize cannot run an invisible completion or change the selected model" do
+    session = fake_session(snapshot("01SESSION"))
+
+    state =
+      tui(session: session, models: ["test:one", "test:two"])
+      |> sized()
+      |> type("/model ")
+      |> press("down")
+
+    tiny = resize(state, 34, 5)
+    assert TUI.Composer.autocomplete(tiny, TUI.Screen.panes(tiny)) == []
+    assert typed(press(tiny, "enter")) == "/model "
+    assert typed(press(tiny, "tab")) == "/model "
+    refute_received {:set_model, _}
+    assert typed(press(resize(tiny, 48, 16), "enter")) == "/effort "
+    assert_receive {:set_model, "test:two"}
+
+    draft = tui() |> resize(12, 5) |> type("/he")
+    refute press(draft, "enter").modal
+    assert typed(draft) == "/he"
+  end
+
+  test "a denied exact argument cannot accept a similarly named route or level" do
+    policy = fn
+      {:set_model, "test:fast"} -> {:deny, "Locked model"}
+      {:set_provider, "code"} -> {:deny, "Locked provider"}
+      {:set_reasoning_effort, "high"} -> {:deny, "Locked effort"}
+      _ -> :allow
+    end
+
+    for {line, word} <- [
+          {"/provider code", "provider"},
+          {"/model fast", "model"},
+          {"/effort high", "effort"}
+        ] do
+      state =
+        tui(
+          session: fake_session(snapshot("01SESSION")),
+          providers: ["code", "codex"],
+          models: ["test:fast", "test:faster"],
+          efforts: ["xhigh", "high"],
+          command_policy: policy
+        )
+
+      typed = type(state, line)
+      assert is_nil(suggestions(typed))
+      assert screen(press(typed, "enter")) =~ "Locked " <> word
+    end
+
+    refute_received {:set_model, _}
+    refute_received {:set_provider, _}
+    refute_received {:set_reasoning_effort, _}
+  end
+
+  test "duplicate resume names and matching preview text cannot replace a literal ID" do
+    sessions = [
+      %SessionIndex{id: "01ABC", shorthand: "daily", preview: "mentions 02DEF"},
+      %SessionIndex{id: "02DEF", shorthand: "daily", preview: "second"}
+    ]
+
+    draft = tui(sessions: sessions) |> type("/resume daily") |> press("down")
+    assert paint(draft) =~ "02DEF"
+    assert typed(press(draft, "tab")) == "/resume 02DEF"
+    owner = self()
+
+    resume = fn id, _ ->
+      send(owner, {:resume, id})
+      {:error, :already_open}
+    end
+
+    explicit = tui(sessions: sessions, resume_session: resume) |> type("/resume 02DEF")
+    refute suggestions(explicit)
+    press(explicit, "enter")
+    assert_receive {:resume, "02DEF"}
+    assert_receive {:resume_result, "02DEF", {:error, :already_open}}
+  end
+
+  test "literal session names and effort levels outrank matches in longer strings" do
+    sessions = [
+      %SessionIndex{id: "01ABC", shorthand: "work", preview: "mentions daily"},
+      %SessionIndex{id: "02DEF", shorthand: "daily", preview: "second"}
+    ]
+
+    assert typed(tui(sessions: sessions) |> type("/resume daily") |> press("tab")) ==
+             "/resume daily"
+
+    assert typed(tui(efforts: ["xhigh", "high"]) |> type("/effort high") |> press("tab")) ==
+             "/effort high"
+  end
+
+  test "a value picker names the action and its actual binding" do
+    state =
+      tui(models: ["test:one", "test:two"], keys: %{"f2" => "submit", "enter" => "newline"})
+      |> resize(48, 16)
+      |> type("/model ")
+
+    assert paint(state) =~ "Model · f2 select"
+    assert paint(state) =~ "Tab fill"
+    assert paint(resize(state, 20, 10)) =~ "Model"
+  end
+
+  test "a partial memory search cannot start a rebuild" do
+    state = tui(commands: [Command.AgentMemory]) |> type("/agent-memory rein")
+    filled = press(state, "enter")
+    assert typed(filled) == "/agent-memory reindex"
+    assert filled.lines == []
+    assert filled.history.entries == []
   end
 
   test "palette detail uses real state, binding labels, and keeps the active choice readable on resize" do

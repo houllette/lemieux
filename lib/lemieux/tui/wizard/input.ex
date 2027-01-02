@@ -32,18 +32,30 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc "Show the submit binding in hints, including when the host has rebound Enter."
     @spec submit_label(state :: TUI.t()) :: String.t()
-    def submit_label(%{status: %{keys: %Keys{} = keys}}) do
-      if Keys.action(keys, %{code: "enter", modifiers: []}) == :submit do
-        "Enter"
+    def submit_label(state), do: binding_label(state, :submit, "enter", "Enter")
+
+    @doc false
+    @spec complete_label(state :: TUI.t()) :: String.t()
+    def complete_label(state), do: binding_label(state, :complete, "tab", "Tab")
+
+    @doc false
+    @spec dismiss_label(state :: TUI.t()) :: String.t()
+    def dismiss_label(state), do: binding_label(state, :dismiss, "esc", "Esc")
+
+    defp binding_label(%{status: %{keys: %Keys{} = keys}}, action, code, label) do
+      if Keys.action(keys, %{code: code, modifiers: []}) == action do
+        label
       else
-        Enum.find_value(Keys.to_map(keys), "Submit", fn
-          {binding, "submit"} -> binding
+        name = Atom.to_string(action)
+
+        Enum.find_value(Keys.to_map(keys), String.capitalize(name), fn
+          {binding, ^name} -> binding
           _ -> nil
         end)
       end
     end
 
-    def submit_label(_), do: "Enter"
+    defp binding_label(_, _, _, label), do: label
 
     @doc "Give the form a separate undo history and keep the exact composer and pasted text."
     @spec open(state :: TUI.t(), flow :: map()) :: {TUI.t(), map()}

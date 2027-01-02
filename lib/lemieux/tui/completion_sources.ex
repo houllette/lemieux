@@ -56,10 +56,25 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       module = ConversationCommand.find(state.conversation.commands, name)
 
       cond do
-        is_nil(module) -> path_completions(state, value)
-        not permitted?(module, state) -> []
-        module in @dynamic -> argument_completions(state, value)
-        true -> custom_arguments(state, value)
+        is_nil(module) ->
+          path_completions(state, value)
+
+        not permitted?(module, state) ->
+          []
+
+        module in @dynamic ->
+          permitted(argument_completions(state, value), state, module, value)
+
+        module in [
+          ConversationCommand.AgentMemory,
+          ConversationCommand.Team,
+          ConversationCommand.Approve,
+          ConversationCommand.Deny
+        ] ->
+          permitted(command_completions_for(state, value), state, module, value)
+
+        true ->
+          custom_arguments(state, value)
       end
     end
 
@@ -67,6 +82,29 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp permitted?(module, state),
       do: Conversation.command_decision(state.command_policy, module.spec().action) == :allow
+
+    # Ask only shipped, pure parsers about the concrete value. Host callbacks
+    # need not be safe to invoke while drawing the editor. A denied exact
+    # value must never make a longer match the new default on Enter.
+    defp permitted(choices, state, module, value) do
+      conversation = %{state.conversation | busy?: false}
+
+      {allowed, denied} =
+        Enum.split_with(choices, fn choice ->
+          [_, args] = String.split(choice.value, " ", parts: 2)
+
+          case module.parse(args, conversation) do
+            [action] -> Conversation.command_decision(state.command_policy, action) == :allow
+            _ -> false
+          end
+        end)
+
+      query = value |> String.trim() |> String.downcase()
+
+      if Enum.any?(denied, &(String.downcase(String.trim(&1.value)) == query)),
+        do: [],
+        else: Enum.map(allowed, &Map.put(&1, :picker, module))
+    end
 
     defp argument_completions(state, "/provider " <> _rest = value),
       do: value_completions(state.catalog.providers, value, "/provider ")
@@ -99,12 +137,9 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp argument_completions(state, "/theme " <> _rest = value),
       do:
-        preview_choices(
-          state,
-          value_completions(Theme.names(state.themes), value, "/theme "),
-          :theme,
-          :set_theme
-        )
+        Theme.names(state.themes)
+        |> value_completions(value, "/theme ")
+        |> Enum.map(&Map.put(&1, :preview, :theme))
 
     defp argument_completions(_state, "/tools " <> _rest), do: []
 
@@ -166,6 +201,15 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
       end
     end
 
+    defp command_arguments(ConversationCommand.AgentMemory = module, state, name, typed, value) do
+      for item <-
+            value_completions(module.completions(typed, state.conversation), value, "/#{name} ") do
+        if String.starts_with?(item.label, "reindex"),
+          do: Map.put(item, :submit?, item.label == typed),
+          else: item
+      end
+    end
+
     defp command_arguments(module, state, name, typed, value),
       do: value_completions(module.completions(typed, state.conversation), value, "/#{name} ")
 
@@ -208,18 +252,9 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
     defp accent_completions(state, value, prefix),
       do:
-        preview_choices(
-          state,
-          value_completions(["default" | state.accent_names], value, prefix),
-          :accent,
-          :set_colour
-        )
-
-    defp preview_choices(state, choices, kind, action) do
-      for choice <- choices,
-          Conversation.command_decision(state.command_policy, {action, choice.label}) == :allow,
-          do: Map.put(choice, :preview, kind)
-    end
+        ["default" | state.accent_names]
+        |> value_completions(value, prefix)
+        |> Enum.map(&Map.put(&1, :preview, :accent))
 
     @commands_tab "All commands"
 
@@ -335,6 +370,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
 
       values
       |> Enum.filter(&String.contains?(String.downcase(&1), query))
+      |> Enum.sort_by(&(String.downcase(&1) != query))
       |> Enum.map(&%{label: &1, value: prefix <> &1})
     end
 
@@ -364,16 +400,34 @@ if Code.ensure_loaded?(ExRatatui.Widgets.SlashCommands) do
     defp resume_completions(state, "/resume " <> query) do
       query = query |> String.downcase() |> String.trim()
 
-      state.resume.sessions
-      |> Enum.reject(&(&1.id == state.id))
-      |> Enum.filter(fn session ->
-        String.contains?(String.downcase(SessionIndex.label(session)), query)
-      end)
-      # The shorthand rather than the id, so what Tab leaves on the line is
-      # also what a person can write down and type again next week.
-      |> Enum.map(
-        &%{label: SessionIndex.label(&1), value: "/resume #{SessionIndex.shorthand(&1)}"}
-      )
+      sessions = state.resume.sessions
+      names = Enum.frequencies_by(sessions, &SessionIndex.shorthand/1)
+
+      # Never turn a literal session ID into a match on another preview.
+      if Enum.any?(sessions, &(String.downcase(&1.id) == query)) do
+        []
+      else
+        candidates =
+          for session <- sessions,
+              session.id != state.id,
+              label = SessionIndex.label(session),
+              String.contains?(String.downcase(label), query),
+              do: {session, label}
+
+        candidates
+        |> Enum.sort_by(fn {session, _} ->
+          String.downcase(SessionIndex.shorthand(session)) != query
+        end)
+        |> Enum.map(fn {session, label} -> resume_choice(session, label, names) end)
+      end
+    end
+
+    defp resume_choice(session, label, names) do
+      name = SessionIndex.shorthand(session)
+
+      if names[name] > 1,
+        do: %{label: "#{session.id} · #{label}", value: "/resume #{session.id}"},
+        else: %{label: label, value: "/resume #{name}"}
     end
 
     # Relative to the session's working directory, because that is what the

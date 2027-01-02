@@ -7,6 +7,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.Tabs
     alias Lemieux.Conversation
+    alias Lemieux.Conversation.Command
     alias Lemieux.Environment
     alias Lemieux.Session
     alias Lemieux.TUI
@@ -43,7 +44,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Width
-    alias Lemieux.TUI.Wizard.Input
 
     # The textarea paints its own cursor cell, so the app's timer changes the
     # style of that cell instead of asking the terminal to blink its cursor.
@@ -500,25 +500,40 @@ if Code.ensure_loaded?(ExRatatui.App) do
     # an argument opens its next menu; a prompt reference only fills the draft.
     # Tab still fills a choice without running it.
     defp complete_and_maybe_submit(state, matches) do
-      completion = selected_completion(state, matches)
-      {:noreply, completed} = apply_completion(state, completion)
-
-      if Map.get(completion, :opens_arguments?, false) or
-           not Map.get(completion, :submit?, true),
-         do: {:noreply, completed},
-         else: Submission.submit(completed)
+      with {:noreply, completed, completion} <- choose(state, matches) do
+        if Map.get(completion, :opens_arguments?, false) or
+             not Map.get(completion, :submit?, true),
+           do: {:noreply, completed},
+           else: Submission.submit(completed)
+      end
     end
 
-    defp complete(state, matches),
-      do: apply_completion(state, selected_completion(state, matches))
+    defp complete(state, matches) do
+      with {:noreply, completed, _} <- choose(state, matches), do: {:noreply, completed}
+    end
 
     defp selected_completion(state, matches),
       do: Enum.at(matches, min(state.command_index, length(matches) - 1))
 
-    defp apply_completion(state, completion) do
-      :ok = Editor.replace(state.input, completion.value)
+    # A resize can hide the menu after navigation. Never substitute an
+    # unseen value for the line on screen. Exact typed commands still work.
+    defp choose(state, matches) do
+      completion = selected_completion(state, matches)
+      tabbed? = Map.has_key?(completion, :command) or model_picker_tabs(state) != []
 
-      {:noreply, %{edited(state) | command_menu?: Map.get(completion, :opens_arguments?, false)}}
+      if completion.value == typed_value(state) or
+           CompletionMenu.fits?(Screen.panes(state).transcript, tabbed?) do
+        :ok = Editor.replace(state.input, completion.value)
+
+        completed = %{
+          edited(state)
+          | command_menu?: Map.get(completion, :opens_arguments?, false)
+        }
+
+        {:noreply, completed, completion}
+      else
+        {:noreply, Flash.show(state, "Enlarge to select a completion · Esc clear")}
+      end
     end
 
     defp altgr_character?(code, modifiers) when is_binary(code) and is_list(modifiers) do
@@ -792,7 +807,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         end
       else
         CompletionMenu.render(matches, panes,
-          title: preview_title(state, matches),
+          title: CommandPalette.value_title(state, selected_completion(state, matches), tabs),
           tabs: tabs,
           tab: state.model_tab,
           tab_rows: state.catalog.model_tab_rows,
@@ -803,13 +818,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
         )
       end
     end
-
-    defp preview_title(state, [%{preview: _} | _]) do
-      label = if state.appearance.no_color, do: "NO_COLOR", else: "Preview"
-      " #{label} · #{Input.submit_label(state)} apply · Esc cancel "
-    end
-
-    defp preview_title(_, _), do: nil
 
     @doc false
     @spec command_definitions(TUI.t()) :: list()
@@ -842,9 +850,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp model_picker_tabs(%TUI{command_menu?: false}), do: []
 
     defp model_picker_tabs(state) do
-      if String.starts_with?(ExRatatui.textarea_get_value(state.input), "/model "),
-        do: state.catalog.model_tabs,
-        else: []
+      if String.starts_with?(typed_value(state), "/model ") and
+           Command.find(state.conversation.commands, "model") == Command.Model and
+           Conversation.command_decision(Choices.command_policy(state), :model_status) ==
+             :allow,
+         do: state.catalog.model_tabs,
+         else: []
     end
 
     defp command_tabs(%TUI{command_menu?: false}), do: nil

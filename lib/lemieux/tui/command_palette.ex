@@ -10,7 +10,7 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     alias ExRatatui.Widgets.List, as: Menu
     alias Lemieux.Conversation.Command
     alias Lemieux.TUI
-    alias Lemieux.TUI.{CommandCatalog, Responsive, Takeover, Width, WizardStyle}
+    alias Lemieux.TUI.{CommandCatalog, CompletionMenu, Responsive, Takeover, Width, WizardStyle}
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.Input
 
@@ -18,10 +18,11 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
     @spec render(state :: TUI.t(), menu :: map(), panes :: map()) :: list()
     def render(_, %{matches: [], tabs: [_]}, _), do: []
 
-    def render(_, _, %{transcript: %{height: height, width: width}})
-        when height < 4 or width < 14, do: []
-
     def render(state, menu, panes) do
+      if CompletionMenu.fits?(panes.transcript, true), do: widgets(state, menu, panes), else: []
+    end
+
+    defp widgets(state, menu, panes) do
       g = geometry(state, menu, panes)
       look = WizardStyle.for_state(state)
       area = g.area
@@ -228,13 +229,62 @@ if Code.ensure_loaded?(ExRatatui.Widgets.List) do
       button = %{g.footer | width: min(Width.of(label), g.footer.width)}
       tips = %{g.footer | x: button.x + button.width, width: g.footer.width - button.width}
       context = if g.detail.width == 0, do: fact(state, g.current.command)
-      hint = if context, do: "  " <> context, else: "  Tab fill · Shift-Tab switch · Esc clear"
+
+      hint =
+        if context,
+          do: "  " <> context,
+          else:
+            "  #{Input.complete_label(state)} fill · Shift-Tab switch · #{Input.dismiss_label(state)} clear"
 
       [
         {%Paragraph{text: label, style: look.primary}, button},
         {%Paragraph{text: Responsive.fit(hint, tips.width), style: look.hint}, tips}
       ]
     end
+
+    @picker_titles %{
+      Command.Model => "Model",
+      Command.Provider => "Provider",
+      Command.Effort => "Effort",
+      Command.Fast => "Faster service",
+      Command.AgentMemory => "Memory",
+      Command.Approve => "Approve",
+      Command.Deny => "Deny",
+      Command.Resume => "Session",
+      Command.Team => "Team"
+    }
+
+    @doc "Name the concrete action of the current argument, including fill-only choices."
+    @spec value_title(state :: TUI.t(), choice :: map() | nil, tabs :: list()) :: String.t() | nil
+    def value_title(state, %{preview: _}, _) do
+      label = if state.appearance.no_color, do: "NO_COLOR", else: "Preview"
+      " #{label} · #{Input.submit_label(state)} apply · #{Input.dismiss_label(state)} cancel "
+    end
+
+    def value_title(state, %{picker: module} = item, tabs)
+        when is_map_key(@picker_titles, module) do
+      action = "#{Input.submit_label(state)} #{verb(item)}"
+
+      hint =
+        cond do
+          tabs != [] -> "Shift-Tab routes"
+          Map.get(item, :submit?) == false -> "#{Input.dismiss_label(state)} clear"
+          true -> "#{Input.complete_label(state)} fill"
+        end
+
+      " #{@picker_titles[module]} · #{action} · #{hint} "
+    end
+
+    def value_title(_, _, _), do: nil
+
+    defp verb(%{submit?: false}), do: "fill only"
+    defp verb(%{opens_arguments?: true}), do: "choose"
+    defp verb(%{picker: Command.Resume}), do: "resume"
+    defp verb(%{picker: Command.Approve}), do: "approve"
+    defp verb(%{picker: Command.Deny}), do: "deny"
+    defp verb(%{picker: Command.AgentMemory, label: "reindex" <> _}), do: "run"
+    defp verb(%{picker: Command.AgentMemory}), do: "inspect"
+    defp verb(_), do: "select"
 
     @doc "An argument example stays visible while a required field is empty."
     @spec field(state :: TUI.t(), item :: map(), panes :: map()) :: list()
