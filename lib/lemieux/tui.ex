@@ -820,12 +820,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_event(%ExRatatui.Event.Key{} = event, %{tools: %{mcp_flow: flow}} = state)
          when not is_nil(flow) do
-      MCPInteraction.key(event, state, %{
-        edit: &Composer.edit/2,
-        interrupt: &Composer.interrupt/1,
-        continue: &Submission.continue_queued/1,
-        policy: Choices.command_policy(state)
-      })
+      MCPInteraction.key(event, state, mcp_context(state))
     end
 
     # Cmd-Z takes back a pending steer where the terminal reports the Command
@@ -862,7 +857,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when not is_nil(flow), do: QuestionInteraction.mouse(event, state, flow)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{tools: %{mcp_flow: flow}} = state)
-         when not is_nil(flow), do: MCPInteraction.mouse(event, state)
+         when not is_nil(flow), do: MCPInteraction.mouse(event, state, mcp_context(state))
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, state), do: Pointer.mouse(event, state)
 
@@ -887,6 +882,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
          |> DiffPanel.resize()}
 
     defp route_event(_event, state), do: {:noreply, state}
+
+    defp mcp_context(state) do
+      %{
+        edit: &Composer.edit/2,
+        interrupt: &Composer.interrupt/1,
+        continue: &Submission.continue_queued/1,
+        policy: Choices.command_policy(state)
+      }
+    end
 
     # See `Lemieux.TUI.Replies`, which routes each to its module.
     @replies [
@@ -1133,8 +1137,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_info({:mcp_result, _action, _result, _statuses} = message, state),
       do: {:noreply, Effects.answer(state, message)}
 
-    defp route_info({:mcp_inspection, session, name, result}, state),
-      do: MCPInteraction.inspection_result(state, session, name, result)
+    defp route_info({:mcp_inspection, session, name, token, result}, state),
+      do: MCPInteraction.inspection_result(state, session, name, token, result)
 
     defp route_info({:mcp_authorize, url}, %{tools: %{mcp_flow: flow}} = state)
          when not is_nil(flow),

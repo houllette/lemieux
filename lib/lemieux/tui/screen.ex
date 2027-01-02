@@ -87,6 +87,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
               base ++ question_panel(form, panes, state)
 
             {nil, flow} ->
+              flow = Map.put(flow, :submit_label, Input.submit_label(state))
               base ++ MCPPanel.render(flow, panes, accent(state), theme(state))
 
             {flow, _mcp_flow} ->

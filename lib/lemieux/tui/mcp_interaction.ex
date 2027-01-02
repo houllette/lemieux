@@ -8,14 +8,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.MCP.Config, as: MCPConfig
     alias Lemieux.Session
     alias Lemieux.TUI.Choices
-    alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPForm
     alias Lemieux.TUI.MCPPanel
+    alias Lemieux.TUI.MCPPanel.Servers
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.Screen
-    alias Lemieux.TUI.Wizard.Input
+    alias Lemieux.TUI.Wizard.{Input, View}
 
     @doc "While startup connections are pending, show their last reported progress immediately."
     @spec open(state :: Lemieux.TUI.t()) :: Lemieux.TUI.t()
@@ -55,6 +55,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         mode: :list,
         questionnaire: nil,
         notice: nil,
+        notice_offset: 0,
         busy?: false,
         confirm_remove: nil,
         confirm_delete: nil
@@ -66,113 +67,143 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def key(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state, _ctx),
       do: {:noreply, state}
 
-    def key(
-          %ExRatatui.Event.Key{kind: "repeat", code: code},
-          %{tools: %{mcp_flow: %{mode: :list}}} = state,
-          _ctx
-        )
-        when code in ["d", "D", "enter", "a", "o", "r"], do: {:noreply, state}
-
     def key(event, %{tools: %{mcp_flow: %{mode: :add}}} = state, ctx),
       do: mcp_add_key(event, state, ctx)
 
-    def key(event, %{tools: %{mcp_flow: %{mode: mode}}} = state, _ctx)
-        when mode in [:tools, :tool], do: inspect_key(event, state)
+    def key(event, state, ctx) do
+      action = control(Input.action(event, state), event)
 
-    def key(%ExRatatui.Event.Key{code: "esc"}, state, ctx),
-      do: ctx.continue.(put_in(state.tools.mcp_flow, nil))
-
-    def key(%ExRatatui.Event.Key{code: code}, state, _ctx) when code in ["up", "down", "tab"] do
-      flow = state.tools.mcp_flow
-      count = length(flow.statuses)
-      by = if(code == "up", do: -1, else: 1)
-      selected = if(count == 0, do: 0, else: Integer.mod(flow.selected + by, count))
-
-      updated =
-        flow
-        |> Map.put(:selected, selected)
-        |> Map.put(:confirm_remove, nil)
-        |> Map.put(:confirm_delete, nil)
-
-      {:noreply, put_in(state.tools.mcp_flow, updated)}
+      if state.tools.mcp_flow.mode == :list,
+        do: list(action, state, ctx),
+        else: inspect_key(action, state)
     end
 
-    def key(%ExRatatui.Event.Key{code: "a"}, state, _ctx) do
-      {state, questionnaire} = Input.open(state, MCPForm.new(destinations(state)))
+    defp control(:edit, %{code: "d", modifiers: ["shift"], kind: "press"}), do: :delete
 
-      flow =
-        state.tools.mcp_flow
-        |> Map.merge(%{
-          mode: :add,
-          questionnaire: questionnaire,
-          notice: nil
-        })
+    defp control(:edit, %{code: "D", modifiers: mods, kind: "press"})
+         when mods in [[], ["shift"]], do: :delete
 
-      {:noreply, put_in(state.tools.mcp_flow, flow)}
-    end
+    defp control(:edit, %{code: key, modifiers: [], kind: "press"}),
+      do: Map.get(%{"a" => :add, "d" => :remove, "r" => :reconnect, "o" => :toggle}, key)
 
-    def key(%ExRatatui.Event.Key{code: code} = event, state, ctx)
-        when code in ["enter", "d", "D", "r", "o"] do
+    defp control(action, _), do: action
+
+    defp list(:interrupt, state, ctx), do: ctx.interrupt.(state)
+
+    defp list(:cancel, state, ctx) do
       flow = state.tools.mcp_flow
 
-      case Enum.at(flow.statuses, flow.selected) do
-        nil -> {:noreply, state}
-        server -> server_key(event, server, state, ctx)
+      if Servers.confirming?(flow),
+        do: {:noreply, put_in(state.tools.mcp_flow, reset(flow))},
+        else: ctx.continue.(put_in(state.tools.mcp_flow, nil))
+    end
+
+    defp list({:server, index}, state, _ctx) do
+      flow = reset(state.tools.mcp_flow)
+      {:noreply, put_in(state.tools.mcp_flow, %{flow | selected: index})}
+    end
+
+    defp list(action, state, ctx) when action in [:page_up, :page_down] do
+      view = Servers.current(state)
+      by = if action == :page_up, do: -1, else: 1
+
+      if view.last > 0 do
+        offset = min(max(view.offset + by * view.step, 0), view.last)
+        {:noreply, put_in(state.tools.mcp_flow.notice_offset, offset)}
+      else
+        last = max(0, length(state.tools.mcp_flow.statuses) - 1)
+        index = min(max(state.tools.mcp_flow.selected + by * view.page, 0), last)
+        list({:server, index}, state, ctx)
       end
     end
 
-    def key(event, state, ctx) do
-      if Keys.action(state.status.keys, event) == :interrupt,
-        do: ctx.interrupt.(state),
-        else: {:noreply, state}
+    defp list(action, state, ctx) when action in [:up, :down, :tab] do
+      flow = state.tools.mcp_flow
+      by = if action == :up, do: -1, else: 1
+      index = Integer.mod(flow.selected + by, max(1, length(flow.statuses)))
+      list({:server, index}, state, ctx)
     end
 
-    @doc false
-    @spec mouse(ExRatatui.Event.Mouse.t(), map()) :: tuple()
-    def mouse(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state), do: {:noreply, state}
+    defp list(:add, state, _ctx) do
+      {state, questionnaire} = Input.open(state, MCPForm.new(destinations(state)))
+      flow = reset(state.tools.mcp_flow)
+      {:noreply, put_in(state.tools.mcp_flow, %{flow | mode: :add, questionnaire: questionnaire})}
+    end
 
-    def mouse(event, %{tools: %{mcp_flow: %{mode: :add, questionnaire: flow}}} = state),
+    defp list(action, state, ctx)
+         when action in [:enter, :delete, :remove, :reconnect, :toggle] do
+      flow = state.tools.mcp_flow
+      view = Servers.current(state)
+
+      with true <- view.visible?,
+           %{} = server <- Enum.at(flow.statuses, flow.selected),
+           true <- view.ready? or action not in [:delete, :remove] do
+        server_key(action, server, state, ctx)
+      else
+        _ -> {:noreply, state}
+      end
+    end
+
+    defp list(_, state, _ctx), do: {:noreply, state}
+
+    defp reset(flow),
+      do: %{flow | confirm_remove: nil, confirm_delete: nil, notice: nil, notice_offset: 0}
+
+    @doc false
+    @spec mouse(ExRatatui.Event.Mouse.t(), map(), map()) :: tuple()
+    def mouse(event, state, ctx \\ %{})
+    def mouse(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state, _ctx), do: {:noreply, state}
+
+    def mouse(event, %{tools: %{mcp_flow: %{mode: :add, questionnaire: flow}}} = state, _ctx),
       do: QuestionInteraction.mouse(event, state, flow)
 
-    def mouse(%ExRatatui.Event.Mouse{kind: kind}, %{tools: %{mcp_flow: %{mode: :list}}} = state)
-        when kind in ["scroll_up", "scroll_down"],
-        do:
-          key(
-            %ExRatatui.Event.Key{code: if(kind == "scroll_up", do: "up", else: "down")},
-            state,
-            %{}
-          )
+    def mouse(event, %{tools: %{mcp_flow: %{mode: :list}}} = state, ctx) do
+      action =
+        case event do
+          %{kind: "scroll_up"} -> :up
+          %{kind: "scroll_down"} -> :down
+          %{kind: "down", button: "left"} -> View.hit(Servers.current(state).items, event)
+          _ -> nil
+        end
 
-    def mouse(%ExRatatui.Event.Mouse{kind: kind}, state)
-        when kind in ["scroll_up", "scroll_down"],
-        do:
-          inspect_key(
-            %ExRatatui.Event.Key{code: if(kind == "scroll_up", do: "up", else: "down")},
-            state
-          )
+      list(action, state, ctx)
+    end
 
-    def mouse(_event, state), do: {:noreply, state}
+    def mouse(%{kind: "scroll_up"}, state, _ctx), do: inspect_key(:up, state)
+    def mouse(%{kind: "scroll_down"}, state, _ctx), do: inspect_key(:down, state)
 
-    defp inspect_key(%ExRatatui.Event.Key{code: "esc"}, state) do
+    def mouse(%{kind: "down", button: "left"} = event, state, _ctx),
+      do: inspect_key(MCPPanel.hit(state, event), state)
+
+    def mouse(_, state, _ctx), do: {:noreply, state}
+
+    defp inspect_key(:cancel, state) do
       mode = if state.tools.mcp_flow.mode == :tool, do: :tools, else: :list
       {:noreply, put_in(state.tools.mcp_flow.mode, mode)}
     end
 
-    defp inspect_key(%ExRatatui.Event.Key{code: "enter"}, state) do
-      flow = state.tools.mcp_flow
-
-      if flow.mode == :tools and is_map(flow.inspection) and flow.inspection.tools != [],
-        do: {:noreply, put_in(state.tools.mcp_flow.mode, :tool)},
-        else: {:noreply, state}
+    defp inspect_key({:tool, index}, state) do
+      flow = %{state.tools.mcp_flow | tool_selected: index, detail_scroll: 0}
+      {:noreply, put_in(state.tools.mcp_flow, flow)}
     end
 
-    defp inspect_key(%ExRatatui.Event.Key{code: code}, state)
-         when code in ["up", "down", "page_up", "page_down"] do
+    defp inspect_key(:enter, state) do
       flow = state.tools.mcp_flow
-      by = if code in ["up", "page_up"], do: -1, else: 1
 
-      if flow.mode == :tool do
-        by = by * if(code in ["page_up", "page_down"], do: 8, else: 1)
+      if flow.mode == :tools and is_map(flow.inspection) and flow.inspection.tools != [] and
+           MCPPanel.visible?(Screen.panes(state)),
+         do: {:noreply, put_in(state.tools.mcp_flow.mode, :tool)},
+         else: {:noreply, state}
+    end
+
+    defp inspect_key(code, state) when code in [:up, :down, :page_up, :page_down] do
+      flow = state.tools.mcp_flow
+      by = if code in [:up, :page_up], do: -1, else: 1
+
+      by =
+        by * if(code in [:page_up, :page_down], do: MCPPanel.page(Screen.panes(state)), else: 1)
+
+      if flow.mode == :tool or match?(%{tools: []}, flow.inspection) do
         next = MCPPanel.scroll(flow, Screen.panes(state), by)
         {:noreply, put_in(state.tools.mcp_flow, next)}
       else
@@ -187,11 +218,17 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp inspect_key(_event, state), do: {:noreply, state}
 
     @doc false
-    @spec inspection_result(map(), pid(), String.t(), term()) :: {:noreply, map()}
+    @spec inspection_result(map(), pid(), String.t(), reference(), term()) :: {:noreply, map()}
     def inspection_result(
-          %{session: session, tools: %{mcp_flow: %{inspection_name: name} = flow}} = state,
+          %{
+            session: session,
+            tools: %{
+              mcp_flow: %{mode: :tools, inspection_name: name, inspection_token: token} = flow
+            }
+          } = state,
           session,
           name,
+          token,
           result
         ) do
       inspection =
@@ -207,10 +244,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
             }
         end
 
-      {:noreply, put_in(state.tools.mcp_flow, Map.put(flow, :inspection, inspection))}
+      {:noreply,
+       put_in(state.tools.mcp_flow, %{flow | inspection: inspection, inspection_token: nil})}
     end
 
-    def inspection_result(state, _session, _name, _result), do: {:noreply, state}
+    def inspection_result(state, _session, _name, _token, _result), do: {:noreply, state}
 
     defp prepare_inspection({:ok, inspection}) do
       {:ok,
@@ -221,7 +259,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp prepare_inspection(error), do: error
 
-    defp server_key(%{code: "enter"}, server, state, _ctx) do
+    defp server_key(:enter, server, state, _ctx) do
+      token = make_ref()
       app = self()
       session = state.session
 
@@ -233,12 +272,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
             :exit, _reason -> {:error, :session_unavailable}
           end
 
-        send(app, {:mcp_inspection, session, server.name, result})
+        send(app, {:mcp_inspection, session, server.name, token, result})
       end)
 
       flow =
-        Map.merge(state.tools.mcp_flow, %{
+        Map.merge(reset(state.tools.mcp_flow), %{
           mode: :tools,
+          inspection_token: token,
           inspection: nil,
           inspection_name: server.name,
           tool_selected: 0,
@@ -248,13 +288,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       {:noreply, put_in(state.tools.mcp_flow, flow)}
     end
 
-    defp server_key(%{code: "d", modifiers: ["shift"]}, server, state, ctx),
-      do: server_key(%{code: "D"}, server, state, ctx)
+    defp server_key(:delete, %{name: name}, state, ctx) do
+      path = Path.expand(mcp_config_path(state))
 
-    defp server_key(%{code: "D"}, %{name: name}, state, ctx) do
-      path = mcp_config_path(state)
-
-      if state.tools.mcp_flow.confirm_delete == name do
+      if state.tools.mcp_flow.confirm_delete == {name, path} do
         mcp_change(
           state,
           {:mcp_delete, path, name},
@@ -264,15 +301,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
       else
         flow =
           state.tools.mcp_flow
-          |> Map.put(:confirm_delete, name)
+          |> Map.put(:notice_offset, 0)
+          |> Map.put(:confirm_delete, {name, path})
           |> Map.put(:confirm_remove, nil)
-          |> Map.put(:notice, "Press Shift+D again to delete #{name} from #{path}.")
+          |> Map.put(:notice, "Press Shift+D again to delete #{name} from\n#{path}")
 
         {:noreply, put_in(state.tools.mcp_flow, flow)}
       end
     end
 
-    defp server_key(%{code: "d"}, %{name: name}, state, ctx) do
+    defp server_key(:remove, %{name: name}, state, ctx) do
       if state.tools.mcp_flow.confirm_remove == name do
         mcp_change(
           state,
@@ -283,6 +321,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       else
         flow =
           state.tools.mcp_flow
+          |> Map.put(:notice_offset, 0)
           |> Map.put(:confirm_remove, name)
           |> Map.put(:confirm_delete, nil)
           |> Map.put(:notice, "Press d again to remove #{name} from this session.")
@@ -291,7 +330,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp server_key(%{code: "r"}, %{name: name}, state, ctx) do
+    defp server_key(:reconnect, %{name: name}, state, ctx) do
       mcp_change(
         state,
         {:mcp_reconnect, name},
@@ -300,7 +339,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       )
     end
 
-    defp server_key(%{code: "o"}, server, state, ctx) do
+    defp server_key(:toggle, server, state, ctx) do
       enabled? = not Map.get(server, :enabled?, true)
 
       mcp_change(
@@ -451,6 +490,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
             |> Map.merge(%{
               busy?: true,
               notice: "Working…",
+              notice_offset: 0,
               confirm_remove: nil,
               confirm_delete: nil,
               pending_token: token,
@@ -460,7 +500,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {:noreply, put_in(state.tools.mcp_flow, flow)}
 
         {:deny, reason} ->
-          {:noreply, put_in(state.tools.mcp_flow.notice, reason)}
+          {:noreply,
+           put_in(state.tools.mcp_flow, %{reset(state.tools.mcp_flow) | notice: reason})}
       end
     end
 
@@ -608,8 +649,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           else: "Saved #{name} to #{path}"
 
       case Enum.find(statuses, &(&1.name == name)) do
-        %{error: error} when is_binary(error) -> "#{destination} · connection failed: #{error}"
-        %{tool_count: 0} -> "#{destination} · no tools are available."
+        %{error: error} when is_binary(error) -> "#{destination}\nconnection failed: #{error}"
+        %{tool_count: 0} -> "#{destination}\nThere are no tools available."
         %{tool_count: count} -> "#{destination} · #{count} tools available."
         _ -> "#{destination}."
       end

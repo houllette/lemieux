@@ -915,6 +915,7 @@ defmodule Lemieux.TUI.InputTest do
         Map.merge(state.tools.mcp_flow, %{
           mode: :tools,
           inspection_name: "target",
+          inspection_token: make_ref(),
           tool_selected: 0,
           detail_scroll: 5,
           inspection: %{tools: [%{}, %{}]}
@@ -929,11 +930,19 @@ defmodule Lemieux.TUI.InputTest do
       assert {:noreply, ^moved} = MCPInteraction.mouse(%{scroll | kind: "move"}, moved)
       assert {:noreply, ^moved} = MCPInteraction.key(key("z"), moved, %{})
 
+      token = moved.tools.mcp_flow.inspection_token
+
       assert {:noreply, ^moved} =
-               MCPInteraction.inspection_result(moved, session, "old", {:error, :closed})
+               MCPInteraction.inspection_result(moved, session, "old", token, {:error, :closed})
 
       assert {:noreply, failed} =
-               MCPInteraction.inspection_result(moved, session, "target", {:error, :closed})
+               MCPInteraction.inspection_result(
+                 moved,
+                 session,
+                 "target",
+                 token,
+                 {:error, :closed}
+               )
 
       assert %{tools: [], server: %{status: :failed, error: reason}} =
                failed.tools.mcp_flow.inspection
@@ -1016,7 +1025,7 @@ defmodule Lemieux.TUI.InputTest do
 
       state = tui(session: session) |> command("/mcp") |> press("down") |> press("enter")
       assert state.tools.mcp_flow.mode == :tools
-      assert_receive {:mcp_inspection, ^session, "two", _} = result
+      assert_receive {:mcp_inspection, ^session, "two", _, _} = result
       assert {:noreply, state} = TUI.handle_info(result, state)
       assert screen(state) =~ "read"
       assert screen(state) =~ "Request 7 · awaiting reply after progress"
