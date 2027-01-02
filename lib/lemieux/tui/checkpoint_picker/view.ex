@@ -204,20 +204,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
         if operations == [], do: [[{"No recorded file changes", look.hint}]], else: operations
 
       heading = [{"Turn #{report.turn}", look.focus}]
-      Enum.flat_map([heading | body], &Wrap.preserve(&1, width))
+
+      Enum.flat_map([heading | body], fn
+        {:reason, text, style} ->
+          Wrap.hanging([{text, style}], {"  ↳ ", style}, {"    ", style}, width)
+
+        row ->
+          Wrap.preserve(row, width)
+      end)
     end
 
     defp paths(paths, verb, style),
       do: for(path <- paths, do: [{"#{verb}  ", style}, {printable(path), %ExRatatui.Style{}}])
 
     defp problems(items, label, style) do
-      for item <- items do
+      Enum.flat_map(items, fn item ->
         [
-          {"#{label}  ", style},
-          {printable(item[:path] || item.subject), %ExRatatui.Style{}},
-          {" · " <> printable(item.reason), style}
+          [{"#{label}  ", style}, {printable(item[:path] || item.subject), %ExRatatui.Style{}}],
+          {:reason, printable(item.reason), style}
         ]
-      end
+      end)
     end
 
     defp printable(path) do

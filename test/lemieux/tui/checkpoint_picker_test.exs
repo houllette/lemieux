@@ -18,7 +18,7 @@ defmodule Lemieux.TUI.CheckpointPickerTest do
   end
 
   defp start(%{store: store, work: work}, line, opts \\ []) do
-    state = tui([id: "s1", cwd: work] ++ opts)
+    state = tui([id: "s1", cwd: work, clock: fn -> 0 end] ++ opts)
     state = put_in(state.tool_choices[:checkpoints], store)
     command(state, line)
   end
@@ -86,6 +86,17 @@ defmodule Lemieux.TUI.CheckpointPickerTest do
     conflict = command(stopped, "/redo") |> result()
     assert screen(conflict) =~ "Conflict"
     assert screen(conflict) =~ "changed since the undo"
+  end
+
+  test "a conflict reason wraps separately from the exact filename", ctx do
+    path = "lib/feature  flags.ex"
+    edit(ctx, path, "candidate")
+    Paths.write(ctx.work, path, "personal edits")
+    shown = ctx |> start("/undo") |> result() |> resize(48, 16)
+    view = screen_at(shown, %Frame{width: 48, height: 16})
+    assert view =~ "Conflict  #{path}"
+    assert view =~ "changed since the agent wrote it"
+    assert File.read!(Path.join(ctx.work, path)) == "personal edits"
   end
 
   test "a narrow selector and click targets survive resize and remapped submit", ctx do
