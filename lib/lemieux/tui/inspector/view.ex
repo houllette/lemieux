@@ -3,13 +3,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc false
 
     alias ExRatatui.Text.{Line, Span}
-    alias ExRatatui.Widgets.{Paragraph, Scrollbar}
+    alias ExRatatui.Widgets.{LineGauge, Paragraph, Scrollbar}
     alias Lemieux.TUI
     alias Lemieux.TUI.{CommandPalette, Responsive, RichText, Takeover, Width, WizardStyle}
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.{Input, View}
 
     @spec build(state :: TUI.t(), panes :: map()) :: map()
+    def build(%{modal: %{loading: message} = m} = state, panes) do
+      area = Takeover.area(panes, 5)
+      inner = Takeover.tray_inner(area)
+      look = WizardStyle.for_state(state)
+
+      widget = %Paragraph{
+        text: Wrap.wrap([{message, look.text}, {"  Esc close", look.hint}], max(1, inner.width))
+      }
+
+      %{area: area, title: " #{m.title} ", look: look, items: [{nil, widget, inner}]}
+    end
+
     def build(%{modal: m} = state, panes) do
       area = Takeover.area(panes, if(m.compact?, do: 14, else: 32))
       inner = Takeover.tray_inner(area)
@@ -126,13 +138,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
       lines = lines(row.detail, state, area.width - 1, view.look)
       last = max(length(lines) - area.height, 0)
       offset = min(last, state.modal.offset)
-      body = %Paragraph{text: Enum.slice(lines, offset, area.height)}
+      visible = Enum.slice(lines, offset, area.height)
+      body = %Paragraph{text: Enum.map(visible, &paragraph_line/1)}
+
+      gauges =
+        for {%LineGauge{} = gauge, row} <- Enum.with_index(visible) do
+          rect = Takeover.rows(area, row, 1)
+          {nil, gauge, %{rect | width: rect.width - 1}}
+        end
 
       action = action(row, state.modal, view, last - offset)
 
       updated = %{view | offset: offset, last: last, action: action}
-      {updated, [{:details, body, area} | scrollbar(area, offset, length(lines), view.look)]}
+
+      {updated,
+       [{:details, body, area} | gauges ++ scrollbar(area, offset, length(lines), view.look)]}
     end
+
+    defp paragraph_line(%LineGauge{}), do: Line.new([Span.new("")])
+    defp paragraph_line(line), do: line
 
     # The action belongs to the displayed row. If a destination is longer
     # than the pane, Enter opens and pages the details before it can commit.
@@ -150,8 +174,23 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp lines(parts, _, width, look) do
       Enum.flat_map(parts, fn
+        {:gauge, ratio} ->
+          [
+            %LineGauge{
+              ratio: ratio,
+              label: "",
+              filled_style: look.focus,
+              unfilled_style: look.border
+            }
+          ]
+
+        {:field, key, value} ->
+          Wrap.field({key <> "  ", look.activity}, {value, look.text}, width)
+
         {:raw, text} ->
-          String.split(text, "\n") |> Enum.flat_map(&RichText.literal(&1, width, look.text))
+          text
+          |> String.split("\n")
+          |> Enum.flat_map(&RichText.literal(TUI.Screen.printable(&1), width, look.text))
 
         {role, text} ->
           Wrap.wrap([{text, Map.fetch!(look, role)}], width)

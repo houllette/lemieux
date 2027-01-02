@@ -36,6 +36,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Updates
+    alias Lemieux.TUI.UsagePanel
 
     @typep reply :: {:noreply, TUI.t()} | {:stop, TUI.t()}
 
@@ -134,6 +135,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       # that could ever finish that transition.
       state =
         case effect do
+          {:account_usage, _, _} -> put_in(state.conversation.usage_request_id, nil)
           :feedback -> put_in(state.conversation.feedback, nil)
           {:bug_report, _, _} -> put_in(state.conversation.bug_report, nil)
           {:bug_submit, report} -> put_in(state.conversation.bug_report, report)
@@ -159,6 +161,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp perform(state, :feedback), do: workflow(FeedbackWizard.waiting(state), :feedback)
+
+    defp perform(state, {:account_usage, nil, report}), do: UsagePanel.cached(state, report)
+
+    defp perform(state, {:account_usage, _, _} = effect),
+      do: UsagePanel.fetch(state, host(state), effect)
+
     defp perform(state, {:feedback, _} = effect), do: workflow(state, effect)
     defp perform(state, {:bug_report, _, _} = effect), do: workflow(state, effect)
     defp perform(state, {:bug_submit, _} = effect), do: workflow(state, effect)
@@ -464,6 +472,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:account_usage_result, _, _} = message),
+      do: UsagePanel.answer(state, message)
+
     def answer(state, {:feedback_anchors, anchors}), do: FeedbackWizard.loaded(state, anchors)
     def answer(state, {:feedback_result, result}), do: FeedbackWizard.saved(state, result)
 

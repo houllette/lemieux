@@ -271,6 +271,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
          do: true
 
     defp local_result?({:command_reply, _, _}), do: true
+    defp local_result?({:account_usage, _, _}), do: true
     defp local_result?({:review, "report"}), do: true
     defp local_result?({:bug_report, _, _}), do: true
     defp local_result?({:bug_submit, _}), do: true
@@ -303,45 +304,31 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp command_effects(%{feedback: %Lemieux.Feedback.Dialogue{}}, _, effects), do: effects
 
-    defp command_effects(%{commands: commands, busy?: busy?}, typed, effects) do
+    defp command_effects(conversation, typed, [{:say, text} | rest] = effects) do
       case String.split(String.trim(typed), ~r/\s+/, parts: 2) do
-        ["/help" | args] ->
-          if Command.find(commands, "help") == Command.Help,
-            do: replace_said(effects, {:help, List.first(args, "")}),
-            else: effects
-
-        ["/context"] ->
-          if Command.find(commands, "context") == Command.Context,
-            do: replace_said(effects, :context_status),
-            else: effects
-
-        ["/rewind"] when not busy? ->
-          if Command.find(commands, "rewind") == Command.Rewind,
-            do: replace_said(effects, {:rewind, 1, false}),
-            else: effects
-
-        ["/" <> name | _] ->
-          command_reply(Command.find(commands, name), effects)
+        ["/" <> name | args] ->
+          module = Command.find(conversation.commands, name)
+          [local_reply(module, args, conversation, text) | rest]
 
         _ ->
           effects
       end
     end
 
-    defp command_reply(module, [{:say, text} | rest] = effects) do
+    defp command_effects(_, _, effects), do: effects
+
+    defp local_reply(Command.Help, args, _, _), do: {:help, List.first(args, "")}
+    defp local_reply(Command.Context, [], _, _), do: :context_status
+    defp local_reply(Command.Rewind, [], %{busy?: false}, _), do: {:rewind, 1, false}
+
+    defp local_reply(Command.Usage, [], %{usage_request_id: nil, account_usage: cached}, _)
+         when is_map(cached), do: {:account_usage, nil, cached}
+
+    defp local_reply(module, _, _, text) do
       if module in Command.Builtin.all() or module in Command.Builtin.elixir(),
-        do: [{:command_reply, "/" <> Command.spec!(module).name, text} | rest],
-        else: effects
+        do: {:command_reply, "/" <> Command.spec!(module).name, text},
+        else: {:say, text}
     end
-
-    defp command_reply(_, effects), do: effects
-
-    defp replace_said(effects, action),
-      do:
-        Enum.map(effects, fn
-          {:say, _text} -> action
-          effect -> effect
-        end)
 
     # A request already in the mailbox may predate the steer. The request
     # snapshot identifies the exact entries the parent was given.

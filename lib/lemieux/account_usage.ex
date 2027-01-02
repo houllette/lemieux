@@ -70,19 +70,23 @@ defmodule Lemieux.AccountUsage do
       "window #{timestamp(window.start_at)} to #{timestamp(window.end_at)} · reset #{timestamp(window.reset_at)}"
   end
 
-  defp amount(value, "percent") when is_number(value), do: "#{value}%"
+  @doc "A reported measurement with its provider's unit, or unknown."
+  @spec amount(value :: number() | nil, unit :: String.t()) :: String.t()
+  def amount(value, "percent") when is_number(value), do: "#{value}%"
 
-  defp amount(value, unit) when is_number(value),
+  def amount(value, unit) when is_number(value),
     do: :erlang.float_to_binary(value / 1, decimals: 2) <> " " <> unit
 
-  defp amount(_unknown, _unit), do: "unknown"
+  def amount(_unknown, _unit), do: "unknown"
 
-  defp timestamp(unix) when is_integer(unix) do
+  @doc "A UTC reporting timestamp, retaining unknown and invalid values as unknown."
+  @spec timestamp(unix :: integer() | nil) :: String.t()
+  def timestamp(unix) when is_integer(unix) do
     case DateTime.from_unix(unix) do
       {:ok, at} -> DateTime.to_iso8601(at)
       _invalid -> "unknown"
     end
   end
 
-  defp timestamp(_unknown), do: "unknown"
+  def timestamp(_unknown), do: "unknown"
 end

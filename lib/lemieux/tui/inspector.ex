@@ -12,6 +12,35 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Inspector.View
     alias Lemieux.TUI.Wizard.Input
 
+    @doc "Reserve a dismissible panel while a read finishes off the input loop."
+    @spec waiting(state :: TUI.t(), title :: String.t(), message :: String.t(), token :: term()) ::
+            TUI.t()
+    def waiting(state, title, message, token) do
+      modal = %{
+        kind: :inspector,
+        title: title,
+        loading: message,
+        token: token,
+        origin: {state.session, state.id}
+      }
+
+      %{state | modal: modal}
+    end
+
+    @doc "A late result cannot open over a newer panel or a different session."
+    @spec waiting?(state :: TUI.t(), token :: term()) :: boolean()
+    def waiting?(
+          %{
+            session: session,
+            id: id,
+            modal: %{kind: :inspector, loading: _, token: token, origin: {session, id}}
+          },
+          token
+        ),
+        do: true
+
+    def waiting?(_, _), do: false
+
     @doc "Open at the first useful row. Empty sections have no tab."
     @spec open(
             state :: TUI.t(),
@@ -82,6 +111,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(event :: Key.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def key(event, %{modal: %{loading: _}} = state) do
+      if Input.action(event, state) in [:cancel, :interrupt],
+        do: {:noreply, Modal.close(state)},
+        else: {:noreply, state}
+    end
+
     def key(%Key{code: "u", modifiers: ["ctrl"]}, state), do: {:noreply, filter(state, "")}
 
     def key(%Key{code: "backspace", modifiers: []}, state),
@@ -182,11 +217,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec paste(event :: Paste.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def paste(_, %{modal: %{loading: _}} = state), do: {:noreply, state}
+
     def paste(%Paste{content: text}, state),
       do: {:noreply, filter(state, state.modal.query <> text)}
 
     @doc false
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
+    def mouse(_, %{modal: %{loading: _}} = state), do: {:noreply, state}
     def mouse(%Mouse{kind: "scroll_up"}, state), do: {:noreply, move(state, -3, :row)}
     def mouse(%Mouse{kind: "scroll_down"}, state), do: {:noreply, move(state, 3, :row)}
 
