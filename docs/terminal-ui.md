@@ -390,11 +390,13 @@ Hosts that supply a custom workspace directory for personal instructions
 should pass the same `:personal_dir` to the TUI. Set it to `:disabled` when
 skipping personal files.
 
-`/tools` opens a content-sized tray above the composer. Active tools are green,
-inactive tools muted, and host-unavailable tools marked separately. Type to
-filter, select with Up/Down, and use Space/Enter or the clickable toggle. The
-tray shows the selected tool's effective description, including host overrides.
-Esc closes it without adding command echoes or switch receipts to the chat.
+`/tools` opens a tray above the composer or uses the full pane on short
+screens. Active tools are green, inactive tools muted, and host-unavailable
+tools marked separately. Type to filter, select with Up/Down, and use Space,
+Enter or the clickable toggle. Right or a click on the description opens
+a scrollable view of the full description, including host overrides.
+Left returns to the list with your selection and filter intact. Esc closes
+the panel without adding command echoes or switch receipts to the chat.
 Tool availability changes only while idle and never broadens host permissions.
 
 `/browser` opens [browser settings](browser.md#configure-the-browser-in-the-terminal)

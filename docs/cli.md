@@ -632,15 +632,19 @@ in a standard session, even with the browser disabled. Press Enter on
 **Browser** to toggle it. Use **a** to apply to the current session or
 **s** to apply and save as the default. Saving requires a config file.
 
-**`/tools`** opens a tray above the composer, keeping the transcript visible.
-Type to filter by tool or MCP server name, use Up/Down to select, and press
-Space/Enter or click the toggle to activate or deactivate a tool. Active,
-inactive and host-unavailable tools have distinct labels and colors. The
-selected tool's description appears below the list. Esc closes the tray;
-Ctrl-R refreshes the catalog. Inspection works while busy; changes wait for
-an idle session and retain the host's authorization limits. Navigation and
-toggle receipts stay out of chat. Tool changes are recorded and restored on
-resume, and the model receives the updated catalog on its next request.
+**`/tools`** opens above the composer and uses the full pane when space is
+tight. Filter by tool or MCP server name and select with Up/Down. Press
+Right or click the description for its full text, source and status.
+Left returns to the filtered list. In the list, press Space or Enter or
+click the toggle to activate or deactivate a tool. Active, inactive and
+host-unavailable tools have distinct labels and colors. Esc closes the
+tray and Ctrl-R refreshes the catalog. If the selected tool disappears,
+choose another before switching it.
+
+Inspection works while busy. Changes require an idle session and retain
+the host's authorization limits. Navigation and toggle receipts stay out
+of chat. Tool changes are recorded and restored on resume, and the model
+receives the updated catalog on its next request.
 Explicit `/tools list`, `/tools enable NAME...` and `/tools disable NAME...`
 remain compatible, without a submenu to navigate.
 

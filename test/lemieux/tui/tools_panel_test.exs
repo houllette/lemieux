@@ -97,6 +97,72 @@ defmodule Lemieux.TUI.ToolsPanelTest do
     refute_received {:set_tool_access, _, _}
   end
 
+  test "short descriptions open a scrollable detail with no implicit tool change" do
+    long = "Inspect staged files without publishing. " <> String.duplicate("More detail. ", 95)
+
+    tool = %{
+      name: "inspect",
+      source: {:mcp, "sample"},
+      enabled?: true,
+      description: long <> "Last sentence."
+    }
+
+    session = fake_session(snapshot("01DETAILS"), tool_statuses: [tool])
+    tools = tui(session: session) |> command("/tools") |> loaded() |> type("insp")
+    frame = %ExRatatui.Frame{width: 48, height: 16}
+    {:noreply, tools} = TUI.handle_event(%ExRatatui.Event.Resize{width: 48, height: 16}, tools)
+    text = screen_at(tools, frame)
+    assert text =~ "Inspect staged files without publishing."
+    assert text =~ "→ Details"
+    assert text =~ "Session permissions still apply."
+    detail = press(tools, "right")
+    assert screen_at(detail, frame) =~ "MCP sample"
+    refute screen_at(detail, frame) =~ "Deactivate"
+    assert press(detail, " ").modal == detail.modal
+    last = press(detail, "end")
+    assert screen_at(last, frame) =~ "Last sentence."
+    assert press(last, "left").modal == tools.modal
+    assert press(last, "enter").modal == tools.modal
+    refute_received {:set_tool_access, _, _}
+  end
+
+  test "the click target ends at the visible button and uses the Wizard submit binding", ctx do
+    tools =
+      tui(session: ctx.session, keys: %{"f2" => "submit", "enter" => "newline"})
+      |> type("/tools")
+      |> press("f2")
+      |> loaded()
+      |> type("read")
+
+    assert screen(tools) =~ "[f2 Deactivate]"
+    assert press(tools, "enter").modal == tools.modal
+
+    {%Paragraph{}, rect} =
+      Enum.find(ToolsPanel.render(tools, Screen.panes(tools)), fn
+        {%Paragraph{text: "[f2 Deactivate]"}, _} -> true
+        _ -> false
+      end)
+
+    outside = %Mouse{kind: "down", button: "left", x: rect.x + 18, y: rect.y}
+    assert {:noreply, same} = TUI.handle_event(outside, tools)
+    assert same.modal == tools.modal
+    changed = press(same, "f2") |> loaded()
+    assert screen(changed) =~ "[f2 Activate]"
+    refute Enum.find(Session.tool_status(ctx.session), &(&1.name == "read")).enabled?
+  end
+
+  test "a refresh that removes the selection waits for another explicit choice", ctx do
+    tools = ctx.state |> command("/tools") |> loaded() |> press("end")
+    refresh = ToolsPanel.refresh(tools)
+    assert_receive {:tools_panel_result, _, token, {:ok, statuses}}
+    remaining = Enum.reject(statuses, &(&1.name == tools.modal.selected))
+    lost = ToolsPanel.answer(refresh, ctx.session, token, {:ok, remaining})
+    assert is_nil(lost.modal.selected)
+    assert screen(lost) =~ "Choose another tool"
+    assert press(lost, "enter").modal == lost.modal
+    assert press(lost, "down").modal.selected == hd(lost.modal.rows).name
+  end
+
   test "paste filters tools, refreshing holds the selection and control-C closes the tray", ctx do
     state = ctx.state |> command("/tools") |> loaded()
     assert {:noreply, filtered} = TUI.handle_event(%ExRatatui.Event.Paste{content: "read"}, state)
