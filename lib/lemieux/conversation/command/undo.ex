@@ -129,17 +129,20 @@ defmodule Lemieux.Conversation.Command.Undo do
   What one undone (or redone) turn did, as a person reads it: what was put
   back, what was left alone and why, what the turn did that undo does not
   reverse, and — when nothing was put back — the turn another `/undo` would
-  take.
+  take. Only the last report of a rewind can offer a next action.
   """
   @spec describe(report :: Checkpoint.report()) :: String.t()
-  def describe(report) do
-    {items, hint} = sections(report)
+  @spec describe(report :: Checkpoint.report(), position :: :earlier | :last) :: String.t()
+  def describe(report, position \\ :last) do
+    {items, hint} = sections(report, position)
     Enum.join(items, " · ") <> hint
   end
 
   @doc "Separate outcomes before joining them, so a separator in a filename remains literal."
   @spec sections(report :: Checkpoint.report()) :: {[String.t()], String.t()}
-  def sections(%{turn: turn} = report) do
+  @spec sections(report :: Checkpoint.report(), position :: :earlier | :last) ::
+          {[String.t()], String.t()}
+  def sections(%{turn: turn} = report, position \\ :last) do
     put_back? = report.restored != [] or report.deleted != []
     action = Map.get(report, :action, :undo)
 
@@ -156,7 +159,7 @@ defmodule Lemieux.Conversation.Command.Undo do
       |> Enum.reject(&is_nil/1)
       |> Enum.map(&display/1)
 
-    {items, hints(action, report, put_back?)}
+    {items, if(position == :last, do: hints(action, report, put_back?), else: "")}
   end
 
   # `:loud` when the report names a problem or something not undone; else
@@ -223,11 +226,7 @@ defmodule Lemieux.Conversation.Command.Undo do
   end
 
   # What each way on does. Left-alone files first: `--force` acts on those,
-  # and a plain `/undo` keeps them and moves to the turn before. A report
-  # that is not the last of a rewind (`last?: false`) offers neither: the
-  # undos after it have moved on.
-  defp hints(_action, %{last?: false}, _put_back?), do: ""
-
+  # and a plain `/undo` keeps them and moves to the turn before.
   defp hints(:redo, %{conflicts: [_ | _]}, _put_back?),
     do: " · /redo --force puts them back anyway"
 

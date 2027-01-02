@@ -132,7 +132,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp render(state, {:rewind_result, {:ok, [_ | _] = reports}}, label, _) do
       {earlier, [last]} = Enum.split(reports, -1)
-      state = Enum.reduce(earlier, state, &checkpoint(&2, Map.put(&1, :last?, false), label))
+      state = Enum.reduce(earlier, state, &checkpoint(&2, &1, label, :earlier))
       checkpoint(state, last, label)
     end
 
@@ -144,8 +144,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end)
     end
 
-    defp checkpoint(state, report, label) do
-      {items, hint} = Command.Undo.sections(report)
+    defp checkpoint(state, report, label, position \\ :last) do
+      {items, hint} = Command.Undo.sections(report, position)
 
       warning? =
         Enum.any?(

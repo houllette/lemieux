@@ -88,6 +88,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp run_effect(state, {:load_skill, _skill, _arguments} = effect, _typed),
       do: apply_command_decision(state, effect, :allow)
 
+    # The TUI labels an existing parser warning for display. There is no
+    # command left to dispatch or to ask the host to authorize.
+    defp run_effect(state, {:command_reply, name, text}, _typed),
+      do: {:cont, {:noreply, CommandResult.put(state, name, text, tone: :warning)}}
+
     defp run_effect(state, {:help, _} = effect, _) do
       apply_command_decision(
         state,
@@ -162,9 +167,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp perform(state, {:load_skill, skill, arguments}),
       do: SkillLoading.start(state, skill, arguments)
-
-    defp perform(state, {:command_reply, name, text}),
-      do: CommandResult.put(state, name, text, tone: :warning)
 
     defp perform(state, :help), do: CommandHelp.open(state, "")
     defp perform(state, {:help, topic}), do: CommandHelp.open(state, topic)

@@ -113,6 +113,33 @@ defmodule Lemieux.TUI.CommandResultTest do
     assert state.conversation.pending_context != []
   end
 
+  test "a rewind shows each conflict but offers a retry only on the last undo" do
+    reports =
+      for turn <- [3, 2] do
+        %{
+          turn: turn,
+          restored: [],
+          deleted: [],
+          conflicts: [%{path: "draft-#{turn}.md", reason: "edited"}],
+          unrestorable: [],
+          next: turn - 1
+        }
+      end
+
+    state = Effects.fold(tui(), {:rewind_result, {:ok, reports}})
+
+    assert [
+             {:command, %{label: "/rewind", value: last, hint: hint}},
+             {:space, ""},
+             {:command, %{label: "/rewind", value: earlier, hint: nil}}
+           ] = state.lines
+
+    assert earlier =~ "draft-3.md"
+    assert last =~ "draft-2.md"
+    assert hint =~ "/undo --force"
+    assert hint =~ "undoes turn 1"
+  end
+
   test "an asynchronous command notice is bound to its original session" do
     session = fake_session(snapshot("01SESSION"))
     state = tui(session: session)

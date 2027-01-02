@@ -622,10 +622,8 @@ defmodule Lemieux.Conversation.Events do
     {earlier, [last]} = Enum.split(reports, -1)
 
     said =
-      earlier
-      |> Enum.map(&Map.merge(&1, %{next: nil, last?: false}))
-      |> Kernel.++([last])
-      |> Enum.map(&{:say, Command.Undo.describe(&1)})
+      Enum.map(earlier, &{:say, Command.Undo.describe(&1, :earlier)}) ++
+        [{:say, Command.Undo.describe(last)}]
 
     conversation =
       case Command.Undo.note(reports) do
