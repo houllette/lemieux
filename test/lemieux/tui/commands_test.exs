@@ -861,10 +861,21 @@ defmodule Lemieux.TUI.CommandsTest do
       refute screen(state) =~ "free"
     end
 
+    test "an unmeasured request can still have a known context limit" do
+      context = Context.position([Entry.new(:assistant, %{})], window: 32_768)
+      state = tui() |> info({:context, context}) |> command("/context")
+      assert screen(state) =~ "Limit    32,768 tokens"
+      assert screen(state) =~ "No token usage reported"
+      refute screen(state) =~ "$0.0000"
+    end
+
     test "says the window is unmeasured rather than drawing an empty one" do
       state = command(tui(), "/context")
 
       assert screen(state) =~ "Context  Unmeasured"
+      assert screen(state) =~ "No token usage reported"
+      refute screen(state) =~ "0 requests"
+      refute screen(state) =~ "first model request"
       refute screen(state) =~ "█"
     end
   end

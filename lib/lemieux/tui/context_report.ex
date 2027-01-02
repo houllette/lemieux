@@ -31,15 +31,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp rows(%{measured?: false} = context, _, cost) do
-      hint =
-        if context.compacted?,
-          do: "Compacted · the next request measures the new window",
-          else: "The first model request will measure the window"
+      limit = if context.window, do: [{"Limit", "#{number(context.window)} tokens"}], else: []
+      session = {"Session", reported(context, cost)}
 
       [
         CommandResult.row("Context", "Unmeasured",
-          fields: [{"Session", total(context, cost)}],
-          hint: hint
+          fields: limit ++ [session],
+          hint: if(context.compacted?, do: "Compacted · waiting for usage from the new window")
         )
       ]
     end
@@ -64,6 +62,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
         )
       ]
       |> List.flatten()
+    end
+
+    defp reported(context, cost) do
+      if context.spent.requests == 0 and Context.cumulative(context) == 0,
+        do: "No token usage reported",
+        else: total(context, cost)
     end
 
     defp position(%{tokens: count, window: nil}), do: "#{number(count)} tokens · window unknown"
