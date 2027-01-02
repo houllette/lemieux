@@ -225,14 +225,12 @@ uses that player name, such as `maxime-comtois`, so you can retype it easily.
 
 Besides the conversation, the terminal UI gives you:
 
-- completion for slash commands, providers, models, effort levels, sessions,
-  tool names and BEAM nodes. A bare `/` lists `lmx`'s own commands; when you
-  have skills from elsewhere, the menu has a tab per place they came from
-  (Project, Personal, Claude, Codex, Agents, System, Plugins, `--skill-dir`),
-  switched with Shift-Tab or a click, and typing a skill's name jumps to its
-  tab. Lists of names are alphabetical; `/model` puts
-  preferred and recent models first, then the rest by release date, with
-  deprecated models marked near the end;
+- a [command palette](#slash-commands) with a short Quick list, a grouped
+  catalog, and separate source tabs for Project, Personal, Claude, Codex,
+  Agents, System, Plugins and `--skill-dir` when available. Typing a name
+  searches commands and skills together. The model picker puts preferred
+  and recent models first, then the rest by release date, with deprecated
+  models marked near the end;
 - a Todo List above the input while a task is open, with its revision and
   completion count; F5 or its title opens the full wrapped list, and Alt-M
   minimizes or expands the pinned view. The inspector scrolls with arrows,
@@ -330,7 +328,7 @@ endpoint contract differs from the public [Sign in with ChatGPT catalog](https:/
 
 | Key | What it does |
 | --- | --- |
-| Enter | Take the highlighted suggestion, including while the agent works. A suggestion that needs an argument opens its next menu. With no menu, send the input, or a [steer](#steering-and-the-queue) during a turn |
+| Enter | Take the action shown on the highlighted suggestion. With no menu, send the input, or a [steer](#steering-and-the-queue) during a turn |
 | Tab | Fill the highlighted suggestion, including while the agent works; with no menu, take the follow-up hint in an empty idle box, or queue the draft during a turn |
 | Shift-Enter | New line, where the terminal reports Shift with Enter |
 | Ctrl-J, or `\` at the end of a line then Enter | New line, in any terminal |
@@ -345,11 +343,11 @@ endpoint contract differs from the public [Sign in with ChatGPT catalog](https:/
 | F5 or click Todo List | Inspect the plan brief and all Todo items, including wrapped titles and subtasks. Esc closes |
 | Alt-M | Minimize or expand the pinned Todo List to a one-row summary |
 | Ctrl-O | Page through the full output of recent tool calls (less-style keys, ←/→ between outputs, q or Esc to close) |
-| Page Up / Page Down | Scroll the transcript a page |
+| Page Up / Page Down | Page through the active list or report. Outside a menu, scroll the transcript |
 | Ctrl-Shift-Up / Ctrl-Shift-Down | Scroll the transcript three rows |
 | Esc | Clear the input, the selection and the completion menu, and close the notice box |
 | Ctrl-C | Cancel the running turn; when idle, press it twice to quit |
-| Shift-Tab | Cycle the permission mode (ask → accept edits → auto → read only; never full auto) when permissions are on; when they are off it says how to turn them on. In the Ixway model picker it cycles through Ixway and qualified route tabs, and in the slash menu through the tabs for where skills came from |
+| Shift-Tab | Cycle slash menu tabs or model routes. Outside these menus, cycle permission modes (ask → accept edits → auto → read only) when enabled |
 | Alt-1 to Alt-9 | Select a queued message |
 | Alt-E / Alt-U | Revise / discard the selected queued message |
 | Alt-Z | Take back the steer waiting for the next model request, as `/unsteer` does |
@@ -427,7 +425,8 @@ below it.
   a follow-up, the prompt waits for that turn to finish. If the session
   refuses the prompt, fix the problem and press Enter with an empty input
   box to retry it. A cancelled turn keeps the queue. A full queue leaves
-  the current draft alone.
+  the current draft alone. Queued work waits for an open panel to close
+  and preserves any new draft, including collapsed pastes.
 
 ### Mouse, selection and copying
 
@@ -465,16 +464,40 @@ when no tool works.
 
 ### Slash commands
 
-`/help` lists these, in this order, with the key bindings after them and
-links to the docs, issues and questions at the end.
+Type `/` for **Quick**. It starts with model, resume, plan, team, diff,
+tools, context and help when available. A pending approval or an active
+turn can add a shortcut at the end. Press **Shift-Tab** or click **All
+commands** to browse by task, then cycle through any skill sources. Start
+typing to search across sources immediately. A complete name or alias
+takes precedence over a longer match.
+
+- **↑/↓**, **Page Up/Down** and the wheel move the selection. Click a row
+  to select it. Press **Enter** or click the labeled action to use it.
+  Read the action below the list. For example, `/mod` opens model choices,
+  `/rev` opens review targets and `/qui` fills `/quit` for you to check.
+- **Tab** fills without submitting. For a picker such as `/model`, the
+  current option is highlighted when available. Press **Esc** to clear the
+  draft and dismiss suggestions. Inside a panel, **Esc** closes the panel.
+- **`/help`** opens the searchable guide. Try `/help review` or
+  `/help colour`. Tab cycles through commands, skills, effective keys and
+  links. Type to filter and use **Ctrl-U** to clear the filter. The guide
+  can fill a command for editing. It never starts that command for you.
+
+Short answers stay in the transcript. Longer reports such as `/doctor`
+open in a viewer. Use **→** to focus details, **←** for the list and
+**Page Up/Down** to read long entries. On narrow screens, choose
+**Details** to open the selected row. **Copy** copies the source on rows
+that offer it. Browsing and cancelling leave the chat unchanged.
+
+The available commands depend on the current model, workspace and host.
 
 | Command | What it does |
 | --- | --- |
 | `/model [SPEC]` | Show or select a model within the current provider |
 | `/provider [NAME]` | Show or select a provider; switching provider is how you reach another provider's models |
 | `/effort [LEVEL]` | Show or select a reasoning effort the model supports |
-| `/priority [TIER]` | Choose Flex, Standard, Fast, or Ultrafast where supported |
-| `/fast [on \| off \| ultrafast]` | Compatibility shortcut for faster service |
+| `/priority [TIER]` | Compare service tiers or see the sole active tier |
+| `/fast [on \| off \| ultrafast]` | Toggle or set faster service where supported. Listed with `/priority` and still searchable |
 | `/new` | Start a new session: fresh name, transcript and usage totals |
 | `/resume [SESSION \| all]` | Open the **This folder** picker or resume a specific session. `all` opens **All sessions** |
 | `/compact` | Summarize the earlier conversation now |
@@ -483,22 +506,24 @@ links to the docs, issues and questions at the end.
 | `/cancel` | Stop the running turn (Ctrl-C does the same) |
 | `/unsteer` | Take back the steer waiting for the next model request |
 | `/retry` | Send the request that failed again, keeping everything before it |
-| `/undo [--force]` | Put back what the last turn changed and name what it could not; `--force` overwrites files changed since, and right after an `/undo` that left files alone puts those back |
-| `/rewind N [--force]` | Undo the last N turns |
-| `/redo [--force]` | Take back the last `/undo`; `--force` overwrites files changed since |
-| `/diff` | Show the working tree's `git diff` (or `git status`), bounded |
+| `/undo [--force]` | Preview taking back the last turn. [Force](everyday.md#taking-changes-back) can overwrite later edits |
+| `/rewind` or `/rewind N [--force]` | Choose how many turns to undo. N preselects the count |
+| `/redo [--force]` | Preview restoring the last undo |
+| `/diff` | Browse the local change tree and inspect patches without a model request |
 | `!COMMAND` or `/shell COMMAND` | Run a command yourself; its output is shown and handed to the model with your next message |
 | `/copy [source]` | Copy the latest agent response; the TUI includes rendered diagrams, `source` keeps the original fences |
-| `/export [PATH]` | Write the transcript as Markdown (default under `~/.lmx/exports`) |
+| `/export [PATH]` | Review a Markdown destination (normally under `~/.lmx/exports`). An explicit path writes directly |
 | `/init` | Ask the agent to draft an `AGENTS.md` for this repository |
-| `/memory [--project] TEXT` | Append a line to your memory file, or the repository's |
+| `/memory [--project] [TEXT]` | Show the instruction file path or append a line to it |
+| `/agent-memory` | Inspect [cited decisions](agent-memory.md), recall settings and project history when enabled |
 | `/permissions [MODE]` | Show or switch the permission mode, and list, add or forget remembered rules |
 | `/approve [CALL_ID \| all]` | Run a tool call waiting for approval; bare, the oldest one |
 | `/deny [CALL_ID \| all] [REASON]` | Refuse a waiting tool call; the reason is what the model reads |
-| `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
+| `/verify [status \| on \| off]` | Inspect the effective post-edit check and its last result, or switch it on or off |
 | `/plan [TOPIC]` | [Plan together](workflows.md#planning-with-an-approval-boundary) with read-only tools. Start with a question or give a topic. Reply in chat to revise. Use F5 or `/plan show` to inspect, `/plan approve` to execute solo, `/team` for team setup, or `/plan end` to leave |
-| `/review working` or `/review staged` | [Review tracked changes](workflows.md#reviewing-a-selected-change) with read-only tools. Use `/review end` to exit |
-| `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
+| `/review` | Choose a [read-only model review](workflows.md#reviewing-a-selected-change). Explicit `working`, `staged`, `commit REF` or `range BASE..HEAD` runs that review directly |
+| `/review report` or `/review end` | Inspect the last report locally or leave review mode |
+| `/subagents [on \| off]` or `/delegate` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/team` or `/team swarm` | [Open the wizard](teams.md#start-a-team) in an ordinary session. In a team, `/team` [shows progress](teams.md#inspect-or-direct-the-work) and `/team swarm` enables claims |
 | `/team lead PROVIDER:MODEL` and `/team model PROVIDER:MODEL` | Choose the lead and new teammates independently. For teammates, `lead` follows the lead and `auto` restores role defaults |
 | `/tools` | Open the tools tray: filter local and MCP tools, inspect their descriptions, and toggle them while idle |
@@ -506,22 +531,33 @@ links to the docs, issues and questions at the end.
 | `/mcp` | Open the MCP server panel; `/mcp list`, `add PATH`, `remove NAME` and `reconnect [NAME]` are the text forms |
 | `/prompts` | Browse [MCP prompts](mcp.md#prompts-and-resources) and insert `/mcp__SERVER__PROMPT` for editing |
 | `/name [TEXT]` | Show or change the session's label on screen, until you quit |
-| `/color [COLOUR]` | Show or change the accent colour |
-| `/theme [NAME]` | Show or switch the palette: `dark`, `light`, `mono` or one of yours |
+| `/color [COLOUR]` or `/colour` | Preview or change the accent colour |
+| `/theme [NAME]` | Preview or apply `dark`, `light`, `mono` or one of your own themes |
 | `/update` | Check for and install an update; when a restart is pending, restart and resume this session. In a source checkout, fast-forward the clean branch |
 | `/doctor` | A readable report of the model and key, limits, MCP servers, permissions, checkpoints, sandbox and platform tools |
-| `/help` | Show the commands and key bindings |
+| `/status [NAMESPACE COMMAND [ARGUMENTS]]` | Inspect extensions, browse their available actions or run a named action |
+| `/help [TOPIC]` | Search commands, skills, key bindings and links |
 | `/quit` or `/exit` | Leave |
-| `/reflect` | Review the session and suggest prompt, skill, extension or harness improvements (experimental) |
+| `/reflect` | Choose an assessment or feedback opportunities before sending the session for model review (experimental) |
 | `/reflect opportunities` | The same review, as records written to the feedback ledger |
-| `/feedback [TEXT]` | Record what should have gone differently, anchored to a moment in this session |
+| `/feedback [TEXT]` | Review and save a local correction tied to a session event |
 | `/feedback bug [TEXT]` | Prepare a sanitized report of the latest turn's internal errors for review |
 | `/feedback bug submit` | Explicitly submit the reviewed draft to the repository; edits require a new preview |
 
 With the Elixir extension (`--elixir`, or in an Elixir project) there are
 three more: `/elixir` toggles the Elixir-only tool profile, `/attach [NODE]`
 lists local named BEAM nodes or attaches evaluation to one, and `/detach`
-returns evaluation to the session's own node.
+returns evaluation to the session's own node. When peers are configured,
+`/a2a` lists them and `/a2a ask PEER MESSAGE` starts a request through
+the [peer tool](a2a.md).
+
+**Checkpoint review.** Use `/rewind` and the arrow keys to choose a
+count or `/rewind N` to start with that many turns selected. Press Enter
+to see the preview. `/undo` and `/redo` go straight to a local preview.
+Read through the paths, conflicts and exclusions, then press **y** on the
+last page to apply the reviewed change. **Esc** cancels. Explicit
+`/undo --force`, `/redo --force` and `/rewind N --force` skip this preview
+and can overwrite changes made since the checkpoint.
 
 **What `/undo` covers.** It puts back what `write`, `edit` and `apply_patch`
 changed (a file over 10 MB is named instead) and, when the working directory
@@ -553,9 +589,12 @@ refuses it, and the reason is what the model reads. When the permissions
 extension parked it, the card also shows the mode, why it asked and numbered
 "always allow" suggestions (a rule such as `Bash(npm test:*)`, or a mode):
 `a` takes the first and `aN` the Nth, then runs the call. `/approve` and
-`/deny` answer by call id when several wait. The screen waits as long as it
-takes, and the call's own deadline is paused meanwhile. An `ask_user`
-question opens a panel with suggestions, an Other answer and a review step.
+`/deny` answer the oldest call by default. Add a space to select a call by
+ID. A partial ID fills first. `/approve all` and `/deny all [REASON]` open a
+review of the pending calls. Read the list, then press **y** or click the
+confirmation on the last page. If the list changes, reopen the command.
+The call's deadline pauses while the screen waits. An `ask_user` question
+opens a panel with suggestions, an Other answer and a review step.
 
 `ask_user` blocks by default. The agent may opt an optional question into
 `mode: "deferred"` and continue independent work while the panel remains
@@ -609,10 +648,11 @@ remain compatible, without a submenu to navigate.
 with the session. `/name TEXT` relabels the session in the header and
 the tab title; `--resume` and `lmx log` still take the id or the derived
 name, and `/name default` gives the derived name back. `/color COLOUR`
-recolours the rails, the input cursor and the highlighted completion (Tab
-lists the names; `#rrggbb` works; `/color default` restores it). `/theme`
-switches every other colour: `dark`, `light` for a pale background, or
-`mono`, which draws no colour and keeps bold, dim and italic. `"theme"` in
+recolours the rails, the input cursor and the highlighted completion.
+Use the arrow keys in `/color` or `/theme` for a live preview, **Enter** to
+apply it or **Esc** to cancel. `#rrggbb` works and `/color default` restores
+the usual accent. Choose `dark`, `light` for a pale background, or `mono`
+for bold, dim and italic text without colour. `"theme"` in
 `~/.lmx/config.json` chooses the palette the terminal UI starts in; with none,
 `lmx` starts in `light` when the terminal reports a light background
 ([Themes](terminal-ui.md#light-and-dark-backgrounds)).
@@ -682,9 +722,11 @@ only; prior successful data may remain visible with a `STALE` label. Results
 are cached for up to one minute; `/usage refresh` fetches again. There is no
 background polling.
 
-Enter on the highlighted `/usage` runs it immediately. A fetching acknowledgement
-appears while the report runs; failures and timeouts appear in the transcript,
-and `/usage refresh` can retry them without interrupting the active turn.
+Submit `/usage` to open **Accounts**. The panel shows progress, individual
+errors, cached data age and any quota percentages the provider supplies.
+**Text** holds the copyable report. **Esc** closes the viewer while a
+request can still finish and update the cache. A late reply won't reopen
+the panel. Use `/usage refresh` to retry without interrupting the active turn.
 
 - OpenRouter reports spend for the configured API key's daily, weekly and
   monthly windows, plus its reported remaining key allowance. Other keys in
@@ -1649,7 +1691,8 @@ regularly](harness-learning.md#using-self-improvement-regularly).
 
 ### Reflect on a session
 
-`/reflect` in an idle terminal UI reviews the current transcript (errors,
+In an idle terminal UI, open `/reflect` and choose **Assessment**. On
+confirmation, the model reviews the current transcript (errors,
 tool outcomes, your decisions, interruptions, compaction and token use) and
 answers with recommendations and proposed checks. It changes no files and
 nothing about the running harness. It uses the current model and the normal
@@ -1664,27 +1707,17 @@ nothing, which is not an error.
 
 ### Capture feedback without leaving the session
 
-`/feedback` records what should have gone differently, against the moment it
-went wrong, while you are still looking at it:
+Start `/feedback` or include the note on the command line, for example
+`/feedback It should have run the formatter before finishing`. The
+wizard shows excerpts of the events you can cite. Choose the event, kind
+of correction, scope and duration. Press **Enter** to accept a highlighted
+default. You can also type a number or a word. **Shift-Enter** adds a
+line to a note.
 
-```
-› /feedback it should have run the formatter before finishing
-Which moment is this about? (blank for the most recent)
-  1. #7 assistant · Done — the refactor is complete.
-  2. #6 tool_result · ✓ bash mix test
-  ...
-› 1
-What kind of feedback is this? (blank to leave it unclassified)
-  1. bug — it did something wrong
-  ...
-```
-
-The prose can come with the command or be typed when asked. After the anchor
-it asks at most three questions (kind, reach, and once or always), each
-answered with a number, a word or a blank line for the default. It writes to
-the same ledger as `lmx feedback`, in the same shape, and never touches the
-transcript. While it is open, every typed line is an answer; `/cancel`
-discards it. It is refused mid-turn, when a typed line is a steer.
+In **Review**, move to a field to edit it, or page through the note and
+choose **Save**. **Esc** or `/cancel` discards it. Only saving writes to
+the local `lmx feedback` ledger. The answers stay outside the transcript.
+Wait for an idle turn to start feedback.
 
 #### Sanitized bug reports
 
@@ -1701,9 +1734,10 @@ type `bug`. It includes the version and bounded internal stack locations;
 the full diagnostic remains in the local transcript. No conversation, tool
 input/output or exception message is attached by default.
 
-Read the preview and edit the exported file to add reproduction steps and
-remove anything private. `/feedback bug submit` uses an already-authenticated
-GitHub CLI to submit to `houllette/lemieux`. If the file changed, the command
+Read **Overview** and **Draft** in the local viewer. Copy the draft or
+edit the exported file to add reproduction steps and remove anything
+private. Close the viewer before submitting. `/feedback bug submit` uses
+an already-authenticated GitHub CLI to submit to `houllette/lemieux`. If the file changed, the command
 sanitizes it and shows another preview; submit again after reviewing it.
 Preparation never publishes or calls a model. Without GitHub authentication,
 the file remains available to copy into an issue yourself. Failed submission

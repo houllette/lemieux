@@ -355,11 +355,13 @@ bound their combined work, use `--max-total-requests 20` or
 Start with: `Read README.md and explain the public entry points. Do not change files.`
 
 Enter submits. Shift+Enter inserts a newline where the terminal can tell it
-apart; Ctrl-J, or a line ending in `\`, always does. Type `/help` for commands
-and keys, `/model` to pick a model, and `/context` for context use.
-`/cancel` (or Ctrl-C) stops a turn, `/undo` takes back what the last turn
-changed (a command you stopped included), `/redo` takes an undo back, and
-`/quit` leaves. Text you send while the model is working steers its next
+apart; Ctrl-J, or a line ending in `\`, always does. Type `/` for quick actions or press Shift-Tab in the
+[slash menu](cli.md#slash-commands) to see all commands. Try `/help model`
+for an example, `/model` to pick a model and `/context` for context use.
+`/cancel` (or Ctrl-C) stops a turn. `/undo` previews taking back the last
+turn's recorded changes, including a command you stopped. `/redo` previews
+restoring them. Press **y** to confirm after review. `/quit` leaves.
+Text you send while the model is working steers its next
 request. The header shows the working directory, the session's name and the
 model; the status line shows context use, cost and, with a request cap,
 `req N/M`. [Everyday use](everyday.md) walks through the rest.

@@ -3,8 +3,9 @@
 New standard interactive sessions remember **this conversation** by
 default. The model can use `agent_memory` to save an exact user decision
 or a file observation in the transcript. A long task can recover a
-matching decision after compaction. Try `/agent-memory` to list saved keys
-and `/agent-memory why` to inspect the latest automatic recall. It shows
+matching decision after compaction. Open `/agent-memory` for inspection
+choices, `/agent-memory list session` for saved keys and `/agent-memory why`
+for the latest automatic recall. It shows
 the reason, source and added bytes, or explains why nothing was added.
 
 No project index, encoder, database or extra background process is needed.

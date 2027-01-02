@@ -1,11 +1,10 @@
 defmodule Lemieux.Conversation.Command.Help do
   @moduledoc """
-  `/help`: the command list, which each front end draws for itself.
+  `/help` lists the commands available in this sitting.
 
-  The parse answers the list as a line. The TUI swaps that line for the
-  `:help` action before dispatch so its host
-  policy can filter the list and refuse the command typed by hand — see
-  `Lemieux.TUI`. Nothing reaches the session either way, which is why
+  Text hosts get a formatted list. The TUI preserves the optional topic
+  and opens a searchable guide after checking the host's `:help` policy.
+  The same policy filters the command and subcommand lists. Nothing reaches the session either way, which is why
   `perform/3` has nothing to do.
 
   Two pieces of the TUI's list live here so they are spelled one way:

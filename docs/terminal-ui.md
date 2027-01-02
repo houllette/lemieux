@@ -24,6 +24,7 @@ stderr remains in the bounded file log at debug level. Console levels return
 when the screen closes; redirected stderr keeps its logging behavior.
 
 `/priority` opens the service-tier picker with the current choice highlighted.
+If only the active tier is available, the screen shows it in a short answer.
 The `FLEX`, `FAST`, and `ULTRAFAST` badges stay visible while model metadata
 scrolls. Choose Standard to return to the connection’s baseline.
 
@@ -314,8 +315,11 @@ transcript scrolling and dismissal leaves the pane's position and size fixed.
 It is display-only, rather than a saved session entry or model context.
 What answers something you did stays
 in the transcript, where it can be found later: a start that failed, a
-session that stopped, a command's result. `Lemieux.TUI.Notices` has the
-rules.
+session that stopped, a short command result. `Lemieux.TUI.Notices` has the
+rules. Longer reports such as `/doctor` and `/usage` occupy a temporary,
+searchable panel. They close on Esc and a late reply cannot reopen one
+over a different task. The local presentation stays out of model context
+and replay data.
 
 A startup error is described in the transcript, where it can be read before
 quitting; `/model` and `/provider` start the session again on a new choice,
@@ -371,6 +375,15 @@ beside transcript text, so text copied with the terminal's own selection comes
 out clean. `/elixir` switches the live session between the host's standard
 tools and the Elixir evaluator without starting a new session.
 
+The [slash menu](cli.md#slash-commands) opens on **Quick**. Press
+Shift-Tab for **All commands** or start typing to search by name.
+The selected row shows its Enter action. A wide terminal also shows
+syntax, context and related commands. Tab fills the input without
+submitting. Page Up/Down and the wheel move within the visible menu.
+A row click moves the selection and the action button accepts it.
+`/help TOPIC` opens the same session's guide. Use the Keys section
+to check the active bindings.
+
 `/tools` opens a content-sized tray above the composer. Active tools are green,
 inactive tools muted, and host-unavailable tools marked separately. Type to
 filter, select with Up/Down, and use Space/Enter or the clickable toggle. The
@@ -386,28 +399,31 @@ optional list of exact origins, toggle input and rendering, or expand
 the default in your config file. Esc cancels an edit or closes the panel.
 Changes close the current browser tab and keep your `/tools` switches.
 
-`/mcp` opens a compact panel showing configured servers, their transport,
-tool counts and state: connecting, connected, needs sign-in, or failed with
-its error. Up and Down select a server, `r` reconnects it (which opens the
-browser for a server that needs sign-in), `o` turns it on or off for this
-session, `a` adds a server through a tabbed questionnaire, and `d` twice
-removes it from this session. Shift-D twice deletes the selected server from
-its config file and this session. The questionnaire uses the same question
-and review tabs as `ask_user`: choose HTTP or stdio, paste the URL or command
-and any optional fields, and choose where to save it, your own
-`"mcp_servers"` (the default) or the repository's `.mcp.json`. A header or
-environment value that looks secret is saved as a `${NAME}` reference and
-exported for this process. Review shows header and environment names with
-their values hidden. Switching between HTTP and stdio clears the
-transport-specific fields and resets the save destination. Check the
-destination again before choosing **Save server**. A validation error or
-policy denial appears above the controls so you can correct the form.
+`/mcp` or `/mcp list` opens a panel showing each server's transport,
+tools and connection state. Select a server and press Enter to inspect it.
+Use `r` to reconnect (including browser sign-in when needed), `o` for
+on/off, `d` to remove it from this session or Shift-D to delete it from
+the displayed project file. Check the server and path and page through
+the full notice before repeating a removal or deletion. Esc backs out.
+The [typed commands](mcp.md#manage-connections-in-the-tui) go through the
+same connection manager.
+
+Press `a` to add a server. Choose HTTP or stdio, enter the URL or command
+and any optional fields, then choose **My settings**, **This repository**
+or **This session**. Without a personal config, the default is **This
+session**. Review hides header and environment values. Switching
+transports clears incompatible answers and resets the destination.
+Check the final path before choosing **Save server**, or use **Connect
+once** for a session-only connection. For saved servers, a secret-looking
+header or environment value becomes a `${NAME}` reference and is exported
+for this process. Errors stay in the form so you can correct the answer.
 Esc leaves the form. Press Esc again to return to the conversation.
 
 `/prompts` browses [MCP prompts](mcp.md#prompts-and-resources). Type to
 filter by command, description or argument. Move with ↑/↓, Page Up/Down
 or Home/End. The highlighted prompt shows required and optional arguments.
-Enter puts the command in the input box for editing. For example, select a
+Choose **Fill** to put the command in the input box for editing. On a
+small screen, open **Details** first. For example, select a
 review prompt, add `path="my file.ex"`, then press Enter to send it. Esc
 closes the picker without sending anything.
 
@@ -535,9 +551,9 @@ many were omitted; a patch keeps at most 300 lines. Reads run through the
 session's environment, including its sandbox or remote workspace. Plain
 command-line hosts keep their text `/diff` output.
 
-`/context` adds a measured occupancy progress bar alongside the existing
-composition bands, attribution legend and usage totals. Unmeasured context
-keeps its explicit unmeasured message. The plan panel has a completion bar
+`/context` combines occupancy and composition in one bar, with a legend
+and exact usage counts. An unknown capacity gets no bar. Before the
+first measurement and after compaction, the result says **Unmeasured**. The plan panel has a completion bar
 when space permits; completion is the agent's report. The live working row
 keeps its one-cell spinner and elapsed time.
 
@@ -745,7 +761,7 @@ and the screen then looks exactly like one on a terminal that cannot draw
 colour. The screen says which it is: a startup notice names the variable
 (`NO_COLOR is set in the environment lmx started in, so the screen has no
 colour (theme mono). Unset it where lmx is launched for colour.`), `/theme`
-appends `(NO_COLOR is set)` to the theme's name, and `lmx explain` reports
+labels the preview `NO_COLOR`, and `lmx explain` reports
 `TERM`, `COLORTERM` and whether `NO_COLOR` is set under
 `diagnostics.terminal`. The convention is kept, not overridden: unset the
 variable where `lmx` is launched. A theme named while it is set is still
@@ -1344,8 +1360,12 @@ short reply answers the oldest parked call: `y`, `yes` or `allow` run it;
 the model reads as the call's result). Any other line is a steer, sent with a
 reminder that the call is still waiting, since a steer lands at the next turn
 boundary and there is no boundary until the call resolves. When more than one
-call is parked, `/approve CALL_ID`, `/deny CALL_ID [REASON]` and `all` name
-which; Tab completes the ids. An `ask_user` question opens its own panel above
+call is parked, use `/approve CALL_ID` or `/deny CALL_ID [REASON]` for
+a specific one. Tab completes individual IDs. A partial ID never acts
+until the completed line is submitted. Type `/approve all` or `/deny all`
+to review a batch. Only **y** or the confirmation button on the last
+page answers the reviewed calls. A changed set requires a new review.
+An `ask_user` question opens its own panel above
 the input and takes focus ahead of parked calls.
 
 Use **Tab** and **Shift+Tab** to move between questions and Review.
@@ -1394,8 +1414,8 @@ options.
 Every slash command is a `Lemieux.Conversation.Command`: one module that says
 what it is called, how the rest of its line is read, what performing it does,
 and what Tab offers after it. Pass `commands:` to `Lemieux.TUI.start_link/1`
-(or as a `Lemieux.Harness` field) with a list of such modules and they go
-ahead of the built-ins: in `/help`, in the completion menu, and at the prompt.
+(or as a `Lemieux.Harness` field) with a list of such modules. They get
+first claim on their names and aliases in help, completion and dispatch.
 
 ```elixir
 defmodule MyApp.Commands.Ticket do
@@ -1408,6 +1428,13 @@ defmodule MyApp.Commands.Ticket do
     %{
       name: "ticket",
       description: "open a ticket for what the agent just did",
+      guide: %{
+        group: "Host",
+        intent: :input,
+        syntax: "TITLE",
+        example: "Investigate the failing check",
+        note: "Submitting creates a ticket in the connected tracker."
+      },
       accepts_arguments?: true,
       action: {:ticket, nil}
     }
@@ -1430,6 +1457,17 @@ end
 Lemieux.TUI.start_link(commands: [MyApp.Commands.Ticket])
 ```
 
+Existing hosts can omit `guide`. The palette groups such commands under
+Host and uses `accepts_arguments?` to decide whether to open an input
+field. A guide can instead describe the bare invocation with `:inspect`,
+`:choose`, `:input`, `:review` or `:act`. Supply `group`, `intent` and
+`note`, and optionally the syntax and an example **without** the command
+name. The metadata affects discovery only. A host supplying a review
+command still implements its own review, data collection and confirmation.
+The resolved spec returned by `Lemieux.Conversation.Command.spec!/1` now
+also includes `module` and `guide`. Consumers matching the whole map can
+pattern match just the keys they use.
+
 `parse/2` is pure and returns effects: a bare list, `{conversation, effects}`
 to change the conversation, or `{:error, line}` to say the line and reprint
 the prompt. It is where a command decides whether it may run mid-turn
@@ -1451,17 +1489,18 @@ and `/redo` among them, and is the place to read how each one is written.
 
 ### `/context` draws the window
 
-`/context` is a picture rather than the footer restated. A bar tiles the pane
-in proportion to what is in the window, and a legend names each band with its
-token count:
+`/context` shows the last measured request alongside cumulative session
+use. Delegated tokens contribute to session usage and have their own
+context windows. For example, a session with one request might show
 
-```
-Context window · 18.1k/200.0k tokens (9%)
-█████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-█ system prompt 6.1k · █ tools & MCP 5.0k · █ conversation 6.5k
-█ model output 512 · ░ free 181.9k
-last request · 9.0k uncached in · 8.0k cache read · 600 cache write · 512 out
-session · 18.1k tok · 90.6k delegated · 12 requests · $0.4120
+```text
+Context  18,112 of 200,000 tokens · 9%
+█████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+█ system prompt 6,100 · █ tools & MCP 5,000 · █ conversation 6,500
+█ model output 512 · ░ free 181,888
+Request  9,000 uncached in · 8,000 cache read · 600 cache write · 512 out
+Session  18,112 tokens · 1 request · $0.4120
+  Input split estimated by byte share · request totals are measured
 ```
 
 Green is the system prompt, red the tool and MCP schemas, blue the
@@ -1469,7 +1508,7 @@ conversation, magenta the model's last answer, and the dimmest grey what is
 still free. Free space also gets a lighter glyph, so the bar reads on a
 terminal that lost its palette.
 
-The band totals are the provider's measurement; the split across the three
+The provider measures request totals. The split across the three
 *sent* bands is each one's share of the bytes Lemieux handed the provider,
 read off the `:request` entry that recorded them. `Lemieux.Context` says why
 that is an apportionment rather than a count: counting the parts would need a

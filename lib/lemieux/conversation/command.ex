@@ -89,6 +89,8 @@ defmodule Lemieux.Conversation.Command do
 
     * `:name`, `:aliases` — what is typed after the slash.
     * `:description` — the words `/help` puts beside it.
+    * `:module` — the resolved owner, added by `spec!/1`.
+    * `:guide` — optional presentation details, described in `t:guide/0`.
     * `:accepts_arguments?` — whether anything may follow the name. A command
       that does not is refused an argument before `c:parse/2` is asked.
     * `:action` — the effect a policy is shown for the bare command.
@@ -221,7 +223,8 @@ defmodule Lemieux.Conversation.Command do
   end
 
   @doc """
-  The module's spec with every optional key filled in.
+  The module's spec with its owner in `:module` and every optional key
+  filled in. `:guide` defaults to `nil` for hosts without discovery metadata.
 
   Called wherever a spec is read, so no reader has to remember which keys a
   command may have left out.

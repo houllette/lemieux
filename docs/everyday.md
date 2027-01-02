@@ -132,10 +132,22 @@ details.
 
 ## Taking changes back
 
-- `/undo` puts back what the last turn changed and says, in the same line,
-  what it could not.
-- `/rewind N` does the same for the last N turns, newest first.
-- `/redo` takes the last `/undo` back.
+In the terminal, the commands open a preview built from saved checkpoints.
+
+- `/undo` shows what can be restored from the last turn.
+- `/rewind` lets you choose how many turns to undo with the arrow keys.
+  Type `/rewind N` to preselect the count. Use Enter to preview the
+  choice. The newest turn is undone first.
+- `/redo` previews taking back the last undo.
+
+Use Page Down to inspect the affected paths, later edits and skipped
+items. Press **y** on the last page to apply the changes, or **Esc** to
+cancel. The screen checks the selected turns and file state again before
+restoring. A path shared by several turns is checked again as each newer
+turn is undone. A rewind can stop partway through if a restore fails.
+The result names completed turns and anything left alone.
+
+An explicit `--force` skips this preview and can overwrite later edits.
 
 **Put back:**
 
