@@ -61,6 +61,10 @@ defmodule Lemieux.TUI.Responsive do
     end
   end
 
+  @doc "Keep the distinguishing suffix of a path or qualified command."
+  @spec fit_tail(text :: String.t(), width :: integer()) :: String.t()
+  def fit_tail(text, width), do: text |> String.reverse() |> fit(width) |> String.reverse()
+
   @doc "Packs complete labelled values in order; an individually over-wide value gets an ellipsis."
   @spec pages(items :: [{atom(), String.t()}], width :: non_neg_integer()) :: [
           {[atom()], String.t()}

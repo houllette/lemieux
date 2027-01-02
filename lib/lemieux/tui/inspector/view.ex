@@ -136,15 +136,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows ++ scrollbar(area, first, length(m.rows), look)
     end
 
-    # Keep the distinguishing suffix of long server-qualified commands.
-    defp label(%{tail?: true, label: text}, width) do
-      if Width.of(text) > width,
-        do:
-          "…" <>
-            (text |> String.reverse() |> Width.split(width - 1) |> elem(0) |> String.reverse()),
-        else: text
-    end
-
+    defp label(%{tail?: true, label: text}, width), do: Responsive.fit_tail(text, width)
     defp label(item, width), do: Responsive.fit(item.label, width)
 
     defp subtitle(%{detail: {:command, command}}, width) when width < 40,

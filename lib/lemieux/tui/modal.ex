@@ -50,6 +50,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
                :team_setup,
                :team_review,
                :tools,
+               :diff,
                :browser,
                :plan,
                :approval_review,
