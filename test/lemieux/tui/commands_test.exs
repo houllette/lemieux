@@ -65,11 +65,10 @@ defmodule Lemieux.TUI.CommandsTest do
 
     test "a bare /name says what the session is called and how to change it" do
       state = command(tui(), "/name") |> press("enter")
-      said(state, "name: #{Shorthand.of("01SESSION")}")
+      said(state, "Name  #{Shorthand.of("01SESSION")}")
       said(state, "/name TEXT")
       named = state |> command("/name Review") |> command("/name") |> press("enter")
-      assert [{:lmx, status} | _] = named.lines
-      assert status =~ "name: Review"
+      assert [{:command, %{label: "Name", value: "Review", hint: status}} | _] = named.lines
       assert status =~ Shorthand.of("01SESSION")
       assert status =~ "/name default"
     end
@@ -97,8 +96,7 @@ defmodule Lemieux.TUI.CommandsTest do
     test "a bare /color says what is on screen and what else it can draw" do
       for {initial, accent} <- [{tui(), "cyan"}, {command(tui(), "/color green"), "green"}] do
         state = %{type(initial, "/color") | command_menu?: false} |> press("enter")
-        assert [{:lmx, status} | _] = state.lines
-        assert status =~ "accent: #{accent}"
+        assert [{:command, %{label: "Accent", value: ^accent, hint: status}} | _] = state.lines
         assert status =~ "#{length(TUI.accents())} available"
         assert status =~ "/color COLOUR"
         assert status =~ "#rrggbb"
@@ -195,7 +193,7 @@ defmodule Lemieux.TUI.CommandsTest do
       state = command(tui(), "/color #FF8800")
 
       assert rails(state) == {:rgb, 255, 136, 0}
-      said(state, "accent: #ff8800")
+      said(state, "Accent  #ff8800")
     end
 
     test "anything else is refused with what would have worked" do
@@ -215,7 +213,7 @@ defmodule Lemieux.TUI.CommandsTest do
       # drifted from the parser would offer a colour that then reports itself
       # as not a colour.
       for name <- TUI.accents() do
-        said(command(tui(), "/color " <> name), "accent: #{name}")
+        said(command(tui(), "/color " <> name), "Accent  #{name}")
       end
     end
 
@@ -725,7 +723,7 @@ defmodule Lemieux.TUI.CommandsTest do
       assert switched.appearance.theme.name == "sepia"
       assert switched.appearance.theme.accent == {:rgb, 192, 128, 64}
       assert rails(switched) == {:rgb, 192, 128, 64}
-      said(switched, "theme: sepia")
+      said(switched, "Theme  sepia")
     end
 
     test "a bare /theme lists a registered theme with the shipped three" do
@@ -912,7 +910,7 @@ defmodule Lemieux.TUI.CommandsTest do
     test "a bare /theme says which palette is showing and which others exist" do
       state = %{type(tui(), "/theme") | command_menu?: false} |> press("enter")
 
-      said(state, "theme: dark")
+      said(state, "Theme  dark")
       said(state, "dark, light, mono")
     end
 
@@ -921,7 +919,7 @@ defmodule Lemieux.TUI.CommandsTest do
 
       assert rails(state) == Theme.light().accent
       refute rails(state) == Theme.dark().accent
-      said(state, "theme: light")
+      said(state, "Theme  light")
     end
 
     test "mono has no accent to paint the cursor with, so the cursor is reversed" do
@@ -943,14 +941,15 @@ defmodule Lemieux.TUI.CommandsTest do
       state = command(tui(), "/theme sepia")
 
       assert rails(state) == :cyan
-      said(state, "sepia is not a theme I know · dark, light, mono")
+      said(state, "sepia is not a theme I know")
+      said(state, "Choose from dark, light, mono")
     end
 
     test "the menu offers every palette, and each one it offers is accepted" do
       assert (tui() |> type("/theme ") |> suggestions()).items == Theme.names()
 
       for name <- Theme.names() do
-        said(command(tui(), "/theme " <> name), "theme: #{name}")
+        said(command(tui(), "/theme " <> name), "Theme  #{name}")
       end
     end
 

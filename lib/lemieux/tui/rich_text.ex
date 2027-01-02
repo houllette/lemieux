@@ -43,6 +43,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
     alias Lemieux.TUI.A2UI.Layout, as: A2UILayout
     alias Lemieux.TUI.Art
     alias Lemieux.TUI.Blocks
+    alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.Diagrams
     alias Lemieux.TUI.Notices
     alias Lemieux.TUI.RichText.Inline
@@ -93,6 +94,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
              | :interrupted
              | :hook, String.t()}
             | {:summary, [String.t()]}
+            | {:command, CommandResult.result()}
             | {:you, :first | :body | :last, String.t()}
             | {:verification, term(), String.t()}
             | {:handoff, :task | :review | :settled, String.t()}
@@ -131,6 +133,9 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
 
         {:notice_box, _id, items} ->
           Notices.lines(items, width, theme)
+
+        {:command, result} ->
+          CommandResult.lines(result, width, theme)
 
         {:summary, text} ->
           summary(text, width, theme)

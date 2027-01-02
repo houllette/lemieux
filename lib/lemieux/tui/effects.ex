@@ -17,6 +17,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.CommandHelp
+    alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.DiffPanel
     alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
@@ -140,11 +141,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
           _ -> state
         end
 
-      {:cont, {:noreply, Transcript.say(state, :lmx, message)}}
+      {:cont, {:noreply, CommandResult.put(state, "Blocked", message, tone: :warning)}}
     end
 
     defp perform(state, {:load_skill, skill, arguments}),
       do: SkillLoading.start(state, skill, arguments)
+
+    defp perform(state, {:command_reply, name, text}),
+      do: CommandResult.put(state, name, text, tone: :warning)
 
     defp perform(state, :help), do: CommandHelp.open(state, "")
     defp perform(state, {:help, topic}), do: CommandHelp.open(state, topic)
@@ -204,11 +208,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       available = length(state.catalog.models)
       current = ModelSpec.model_id(state.conversation.model) || state.conversation.model
 
-      Transcript.say(
-        state,
-        :lmx,
-        "model: #{current} · #{available} available for the current provider · " <>
-          "type /model MODEL (Tab completes)"
+      CommandResult.put(state, "Model", current || "Not selected",
+        hint: "#{available} available for this provider · /model MODEL · Tab completes"
       )
     end
 
@@ -216,11 +217,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       current =
         Map.get(state.conversation, :provider) || ModelSpec.provider(state.conversation.model)
 
-      Transcript.say(
-        state,
-        :lmx,
-        "provider: #{current} · #{length(state.catalog.providers)} available · " <>
-          "type /provider PROVIDER (Tab completes)"
+      CommandResult.put(state, "Provider", current || "Not selected",
+        hint: "#{length(state.catalog.providers)} available · /provider PROVIDER · Tab completes"
       )
     end
 
@@ -233,18 +231,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         # list then means no level is safe across every candidate the route
         # may pick, which is not a claim about the profile that was typed.
         [] ->
-          Transcript.say(
-            state,
-            :lmx,
-            "no reasoning effort levels are offered for #{state.conversation.model}"
+          CommandResult.put(state, "Effort", "Unavailable",
+            hint: "No reasoning effort levels are offered for #{state.conversation.model}"
           )
 
         efforts ->
-          Transcript.say(
-            state,
-            :lmx,
-            "effort: #{current} · #{length(efforts)} available · " <>
-              "type /effort LEVEL (Tab completes)"
+          CommandResult.put(state, "Effort", current || "default",
+            hint: "#{length(efforts)} available · /effort LEVEL · Tab completes"
           )
       end
     end

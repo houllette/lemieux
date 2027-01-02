@@ -224,7 +224,7 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
                  "(theme mono). Unset it where lmx is launched for colour."
              ]
 
-      assert screen(Appearance.theme_status(mono)) =~ "theme: mono (NO_COLOR is set)"
+      assert screen(Appearance.theme_status(mono)) =~ "Theme  mono (NO_COLOR is set)"
 
       named = built(env: %{"NO_COLOR" => "1"}, theme: "light") |> Setup.notices(nil)
 
@@ -234,7 +234,7 @@ defmodule Lemieux.TUI.ScreenFeaturesTest do
              ]
 
       assert screen(Appearance.theme_status(named)) =~
-               "theme: light (NO_COLOR is set, so no colour is drawn)"
+               "Theme  light (NO_COLOR is set, so no colour is drawn)"
 
       quiet = built(env: %{}) |> Setup.notices(nil)
       assert notice_box(quiet) == nil

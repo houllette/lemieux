@@ -219,8 +219,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp echo_input(state, "", _effects), do: state
 
+    defp echo_input(%{resume: %{team_setup: %{}}} = state, typed, [{:team, action, _}] = effects)
+         when action in [:status, :mode] do
+      if TeamLaunch.ordinary?(state), do: state, else: echo_chat_input(state, typed, effects)
+    end
+
     defp echo_input(state, typed, effects) do
-      if Enum.any?(effects, &panel_effect?/1),
+      if Enum.any?(effects, &local_result?/1),
         do: state,
         else: echo_chat_input(state, typed, effects)
     end
@@ -244,10 +249,18 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
-    defp panel_effect?(action)
+    # An inspector, a wizard or a short labeled answer already identifies
+    # the command. Keep the source for prompt-producing actions and skills.
+    defp local_result?(action)
          when action in [
                 :help,
                 :feedback,
+                :model_status,
+                :provider_status,
+                :reasoning_effort_status,
+                :name_status,
+                :theme_status,
+                :colour_status,
                 :priority_status,
                 :resume_status,
                 :tools_status,
@@ -257,15 +270,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
               ],
          do: true
 
-    defp panel_effect?({:review, "report"}), do: true
-    defp panel_effect?({:bug_report, _, _}), do: true
-    defp panel_effect?({:bug_submit, _}), do: true
-    defp panel_effect?({:rewind, _, false}), do: true
-    defp panel_effect?({action, false}) when action in [:undo, :redo], do: true
+    defp local_result?({:command_reply, _, _}), do: true
+    defp local_result?({:review, "report"}), do: true
+    defp local_result?({:bug_report, _, _}), do: true
+    defp local_result?({:bug_submit, _}), do: true
+    defp local_result?({:rewind, _, false}), do: true
+    defp local_result?({action, false}) when action in [:undo, :redo], do: true
 
-    defp panel_effect?({action, _names})
+    defp local_result?({action, _names})
          when action in [
                 :help,
+                :set_name,
+                :set_theme,
+                :set_colour,
                 :resume_list,
                 :enable_tools,
                 :disable_tools,
@@ -275,12 +292,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
               ],
          do: true
 
-    defp panel_effect?(_effect), do: false
+    defp local_result?(_effect), do: false
 
     # Conversation stays the shared pure parser available to hosts. These
     # commands normally become already-rendered `:say` effects; the
     # TUI keeps their parsed action until dispatch so its host policy can both
     # filter their contents and deny a command typed by hand.
+    defp command_effects(%{asking: id, question: %{questionnaire: true}}, _, effects)
+         when is_binary(id), do: effects
+
     defp command_effects(%{feedback: %Lemieux.Feedback.Dialogue{}}, _, effects), do: effects
 
     defp command_effects(%{commands: commands, busy?: busy?}, typed, effects) do
@@ -300,10 +320,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
             do: replace_said(effects, {:rewind, 1, false}),
             else: effects
 
+        ["/" <> name | _] ->
+          command_reply(Command.find(commands, name), effects)
+
         _ ->
           effects
       end
     end
+
+    defp command_reply(module, [{:say, text} | rest] = effects) do
+      if module in Command.Builtin.all() or module in Command.Builtin.elixir(),
+        do: [{:command_reply, "/" <> Command.spec!(module).name, text} | rest],
+        else: effects
+    end
+
+    defp command_reply(_, effects), do: effects
 
     defp replace_said(effects, action),
       do:

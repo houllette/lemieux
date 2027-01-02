@@ -61,11 +61,15 @@ defmodule Lemieux.TUI.EffectsTest do
   test "catalog status belongs to the currently selected model, provider and effort" do
     state = tui(models: ["test:one", "test:two"], providers: ["test"], efforts: ["low", "high"])
     state = put_in(state.conversation.model, "test:one")
-    assert lmx_text(perform(state, :model_status)) =~ "model: one · 2 available"
-    assert lmx_text(perform(state, :provider_status)) =~ "provider: test · 1 available"
-    assert lmx_text(perform(state, :reasoning_effort_status)) =~ "2 available · type /effort"
+    model = screen(perform(state, :model_status))
+    assert model =~ "Model  one"
+    assert model =~ "2 available for this provider"
+    provider = screen(perform(state, :provider_status))
+    assert provider =~ "Provider  test"
+    assert provider =~ "1 available · /provider"
+    assert screen(perform(state, :reasoning_effort_status)) =~ "2 available · /effort"
     none = put_in(state.catalog.efforts, [])
-    assert lmx_text(perform(none, :reasoning_effort_status)) =~ "no reasoning effort levels"
+    assert screen(perform(none, :reasoning_effort_status)) =~ "No reasoning effort levels"
   end
 
   test "session changes respect host capabilities and an outstanding switch" do

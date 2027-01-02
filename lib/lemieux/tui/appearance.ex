@@ -4,9 +4,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias Lemieux.ID.Shorthand
     alias Lemieux.TUI
+    alias Lemieux.TUI.CommandResult
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Theme
-    alias Lemieux.TUI.Transcript
 
     # The named accents accepted by `/color`, in alphabetical order.
     # Atoms rather than a map of strings, so a name typed at the prompt is
@@ -63,13 +63,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       case state.appearance.name do
         nil ->
-          Transcript.say(state, :lmx, "name: #{derived} · type /name TEXT to relabel this screen")
+          CommandResult.put(state, "Name", derived, hint: "/name TEXT relabels this screen")
 
         name ->
-          Transcript.say(
-            state,
-            :lmx,
-            "name: #{name} · #{derived} everywhere else · /name default gives it back"
+          CommandResult.put(state, "Name", name,
+            hint: "#{derived} everywhere else · /name default restores it"
           )
       end
     end
@@ -81,27 +79,22 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def rename(state, nil) do
       state = put_in(state.appearance.name, nil)
 
-      Transcript.say(retitle(state), :lmx, "name: #{derived_name(state)}")
+      CommandResult.put(retitle(state), "Name", derived_name(state))
     end
 
     def rename(state, name) do
       state = put_in(state.appearance.name, name)
 
-      Transcript.say(
-        retitle(state),
-        :lmx,
-        "name: #{name} · this screen only, and --resume still takes #{derived_name(state)}"
+      CommandResult.put(retitle(state), "Name", name,
+        hint: "This screen only · --resume still takes #{derived_name(state)}"
       )
     end
 
     @doc false
     @spec colour_status(TUI.t()) :: TUI.t()
     def colour_status(state) do
-      Transcript.say(
-        state,
-        :lmx,
-        "accent: #{accent_label(Screen.accent(state))} · #{length(@accents)} available · " <>
-          "type /color COLOUR (Tab completes), or #rrggbb"
+      CommandResult.put(state, "Accent", accent_label(Screen.accent(state)),
+        hint: "#{length(@accents)} available · /color COLOUR or #rrggbb · Tab completes"
       )
     end
 
@@ -115,11 +108,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
           recolour(state, parsed)
 
         :error ->
-          Transcript.say(
-            state,
-            :lmx,
-            "#{colour} is not a colour I can draw · " <>
-              "#{Enum.join(@accent_names, ", ")}, #rrggbb, or default"
+          CommandResult.put(state, "Accent", "#{colour} is not a colour I can draw",
+            tone: :warning,
+            hint: "Use /color with a named colour, #rrggbb or default"
           )
       end
     end
@@ -127,11 +118,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec theme_status(TUI.t()) :: TUI.t()
     def theme_status(state) do
-      Transcript.say(
+      CommandResult.put(
         state,
-        :lmx,
-        "theme: #{Screen.theme(state).name}#{no_color_status(state.appearance.no_color)} · " <>
-          "#{Enum.join(Theme.names(Screen.themes(state)), ", ")} · type /theme NAME (Tab completes)"
+        "Theme",
+        "#{Screen.theme(state).name}#{no_color_status(state.appearance.no_color)}",
+        hint:
+          "#{Enum.join(Theme.names(Screen.themes(state)), ", ")} · /theme NAME · Tab completes"
       )
     end
 
@@ -151,13 +143,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
         {:ok, theme} ->
           state
           |> put_in([Access.key!(:appearance), :theme], theme)
-          |> Transcript.say(:lmx, "theme: #{theme.name}")
+          |> CommandResult.put("Theme", theme.name, hint: "This screen only")
 
         :error ->
-          Transcript.say(
-            state,
-            :lmx,
-            "#{name} is not a theme I know · #{Enum.join(Theme.names(Screen.themes(state)), ", ")}"
+          CommandResult.put(state, "Theme", "#{name} is not a theme I know",
+            tone: :warning,
+            hint: "Choose from #{Enum.join(Theme.names(Screen.themes(state)), ", ")}"
           )
       end
     end
@@ -223,7 +214,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp recolour(state, colour) do
       state = put_in(state.appearance.colour, colour)
 
-      Transcript.say(state, :lmx, "accent: #{accent_label(Screen.accent(state))}")
+      CommandResult.put(state, "Accent", accent_label(Screen.accent(state)),
+        hint: "This screen only"
+      )
     end
 
     defp derived_name(%TUI{id: id}) when is_binary(id), do: Shorthand.of(id)
