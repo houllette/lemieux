@@ -164,6 +164,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.Renderer
     alias Lemieux.TUI.Replies
+    alias Lemieux.TUI.Reports
     alias Lemieux.TUI.ResumePicker
     alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Selection
@@ -1033,6 +1034,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp route_info({:prompt_picker_result, session, token, result}, state),
       do: {:noreply, PromptPicker.loaded(state, session, token, result)}
+
+    defp route_info({:inspector_result, token, result}, state),
+      do: {:noreply, Reports.loaded(state, token, result)}
 
     defp route_info({:inspector_copied, token, result}, state),
       do: {:noreply, Inspector.copied(state, token, result)}

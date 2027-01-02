@@ -1419,6 +1419,13 @@ defmodule Lemieux.Session do
     ContributionRuntime.status(runtime, context)
   end
 
+  @doc "Names and kinds of available local extension commands, without running them."
+  @spec extension_commands(session :: session()) :: [{String.t(), String.t(), :observe | :cancel}]
+  def extension_commands(session) do
+    {runtime, _} = GenServer.call(session, :contribution_context)
+    ContributionRuntime.commands(runtime)
+  end
+
   @doc "Run an explicitly declared local observation or cancellation command; never grants approval."
   @spec extension_command(
           session :: session(),

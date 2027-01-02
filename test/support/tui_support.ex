@@ -49,6 +49,14 @@ defmodule Lemieux.TUI.TestSupport do
     Enum.join(lines, "\n")
   end
 
+  @doc "Deliver just the deferred read for this inspector, through the application's real router."
+  @spec report_reply(state :: TUI.t()) :: TUI.t()
+  def report_reply(%{modal: %{token: token}} = state) do
+    assert_receive {:inspector_result, ^token, _} = message
+    assert {:noreply, result} = TUI.handle_info(message, state)
+    result
+  end
+
   @spec command(state :: TUI.t(), line :: String.t()) :: TUI.t()
   def command(state, line), do: state |> type(line) |> press("enter")
 

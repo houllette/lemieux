@@ -255,6 +255,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
          when action in [
                 :help,
                 :feedback,
+                :context_status,
+                :doctor,
+                :extension_status,
+                :verify_status,
+                :permissions_status,
                 :model_status,
                 :provider_status,
                 :reasoning_effort_status,
@@ -272,6 +277,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp local_result?({:command_reply, _, _}), do: true
     defp local_result?({:account_usage, _, _}), do: true
+    defp local_result?({:extension_command, _, _, _}), do: true
     defp local_result?({:review, "report"}), do: true
     defp local_result?({:bug_report, _, _}), do: true
     defp local_result?({:bug_submit, _}), do: true

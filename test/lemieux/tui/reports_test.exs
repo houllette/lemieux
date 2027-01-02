@@ -1,0 +1,197 @@
+defmodule Lemieux.TUI.ReportsTest do
+  use ExUnit.Case, async: true
+  import Lemieux.TUI.TestSupport
+
+  alias ExRatatui.Event.{Mouse, Paste}
+  alias Lemieux.Extensions.{Permissions, Verify}
+  alias Lemieux.{Harness, TUI}
+  alias Lemieux.Providers.Scripted
+  alias LemieuxTest.SessionFixtures
+
+  @moduletag :tmp_dir
+
+  test "doctor opens searchable facts with an exact copy of the original text and no chat rows" do
+    session = fake_session(snapshot("01SESSION"))
+    waiting = command(tui(session: session), "/doctor")
+    assert waiting.modal.kind == :inspector
+    assert screen(waiting) =~ "Reading"
+    assert {:noreply, ^waiting} = TUI.handle_event(%Paste{content: "x"}, waiting)
+    assert {:noreply, ^waiting} = TUI.handle_event(%Mouse{kind: "scroll_down"}, waiting)
+    assert press(waiting, "a").modal == waiting.modal
+
+    loaded = report_reply(waiting)
+    assert loaded.lines == []
+    assert loaded.modal.title == "Doctor"
+    assert screen(type(loaded, "model")) =~ "test:model"
+    assert screen(type(loaded, "directory")) =~ File.cwd!()
+    raw = press(loaded, "tab")
+    assert screen(raw) =~ "lmx doctor"
+    assert hd(raw.modal.rows).copy =~ "test:model"
+    assert press(raw, "esc").lines == []
+  end
+
+  test "old results cannot replace a different panel, even for the same session" do
+    waiting = command(tui(), "/doctor")
+    token = waiting.modal.token
+    other = waiting |> press("esc") |> command("/help")
+    assert_receive {:inspector_result, ^token, _} = reply
+    assert {:noreply, ^other} = TUI.handle_info(reply, other)
+    changed = %{waiting | id: "another"}
+    assert {:noreply, ^changed} = TUI.handle_info(reply, changed)
+  end
+
+  test "the doctor command respects a host refusal before reading any facts" do
+    denied =
+      tui(
+        command_policy: fn
+          :doctor -> {:deny, "Unavailable here"}
+          _ -> :allow
+        end
+      )
+      |> command("/doctor")
+
+    assert denied.modal == nil
+    assert screen(denied) =~ "Unavailable here"
+    refute_receive {:inspector_result, _, _}, 20
+  end
+
+  test "the configured verify default is honored until a session override is set", ctx do
+    {:ok, harness} =
+      Harness.assemble(Harness.new(), [{Verify, enabled: false, command: "mix test"}])
+
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), [], harness: harness)
+
+    state = tui(session: session)
+    off = state |> command("/verify") |> report_reply()
+    assert screen(off) =~ "Verify  Off"
+    assert screen(off) =~ "mix test"
+    assert screen(off) =~ "No check recorded"
+    assert off.modal == nil
+    assert [{:command, _}] = off.lines
+    assert {:ok, _} = Verify.set_enabled(session, true)
+    on = state |> command("/verify status") |> report_reply()
+    assert screen(on) =~ "Verify  On"
+    assert Scripted.requests(provider) == []
+  end
+
+  test "permissions opens at the current mode and only fills a possible change", ctx do
+    {:ok, handle} = Permissions.new(mode: :read_only, store: Path.join(ctx.tmp_dir, "rules.json"))
+    :ok = Permissions.remember(handle, "Bash(mix test)")
+    state = TUI.new(test_mode: {80, 24}, permissions: handle)
+    loaded = state |> command("/permissions") |> report_reply()
+    assert loaded.lines == []
+    assert hd(loaded.modal.rows).label == "read-only"
+    assert screen(loaded) =~ "Current"
+    assert screen(loaded) =~ "sandbox"
+    assert screen(press(loaded, "tab")) =~ "Bash(mix test)"
+    assert Permissions.mode(handle) == :read_only
+    filled = loaded |> type("ask") |> press("enter")
+    assert typed(filled) == "/permissions ask"
+    assert Permissions.mode(handle) == :read_only
+    changed = press(filled, "enter")
+    assert Permissions.mode(handle) == :ask
+    assert screen(changed) =~ "next tool call"
+    assert Permissions.remembered(handle) == ["Bash(mix test)"]
+  end
+
+  test "a mode denied by the host is not offered", ctx do
+    {:ok, handle} = Permissions.new(mode: :auto, store: Path.join(ctx.tmp_dir, "rules.json"))
+
+    state =
+      TUI.new(
+        test_mode: {48, 16},
+        permissions: handle,
+        command_policy: fn
+          {:set_permission_mode, "full_auto"} -> {:deny, "No"}
+          _ -> :allow
+        end
+      )
+
+    loaded = state |> command("/permissions") |> report_reply()
+    refute Enum.any?(loaded.modal.rows, &(&1.label == "full-auto"))
+    assert Enum.any?(loaded.modal.rows, &(&1.label == "ask"))
+    assert press(loaded, "esc").lines == []
+  end
+
+  defmodule Local do
+    @behaviour Lemieux.Contribution
+
+    def status(_parent, _ctx),
+      do: %{state: :pending, pending: 3, badge: "jobs", message: "Processing files"}
+
+    def command(parent, name, args, _ctx) do
+      send(parent, {:performed, name, args})
+      %{state: :ready, message: "Finished inspection"}
+    end
+  end
+
+  test "extension actions come from the live registry and fill rather than execute", ctx do
+    source =
+      Lemieux.Contribution.new!("files", Local, self(),
+        commands: %{"peek" => :observe, "stop" => :cancel}
+      )
+
+    {session, provider} =
+      SessionFixtures.start_session(SessionFixtures.runtime(ctx), [], contributions: [source])
+
+    state =
+      tui(
+        session: session,
+        command_policy: fn
+          {:extension_command, "files", "stop", _} -> {:deny, "Cannot stop"}
+          _ -> :allow
+        end
+      )
+
+    loaded = state |> command("/status") |> report_reply()
+    assert loaded.lines == []
+    assert screen(loaded) =~ "Processing files"
+    assert screen(loaded) =~ "Pending  3"
+    assert screen(loaded) =~ "jobs"
+    actions = press(loaded, "tab")
+    assert actions.modal.tab == "Actions"
+    assert length(actions.modal.rows) == 1
+    filled = press(actions, "enter")
+    assert typed(filled) == "/status files peek"
+    refute_received {:performed, _, _}
+
+    sent = command(filled, " path/to/file")
+    assert_receive {:performed, "peek", "path/to/file"}
+    assert_receive {:extension_result, _} = result
+    assert {:noreply, done} = TUI.handle_info(result, sent)
+    assert screen(done) =~ "Finished inspection"
+    assert Scripted.requests(provider) == []
+  end
+
+  test "empty contributions give a compact answer, and unregistered verification has a remedy",
+       ctx do
+    {session, _} = SessionFixtures.start_session(SessionFixtures.runtime(ctx), [])
+    state = tui(session: session)
+    shown = state |> command("/status") |> report_reply()
+    assert screen(shown) =~ "No extension status"
+    assert shown.modal == nil
+    missing = state |> command("/verify") |> report_reply()
+    assert screen(missing) =~ "verify is not part"
+    assert screen(missing) =~ "config.json"
+    assert missing.modal == nil
+  end
+
+  test "browser evidence stays accessible when a skipped turn follows a previous run" do
+    refs = for n <- 1..8, do: %{"locator" => "captures/tab-#{n}.png"}
+
+    report = %{
+      enabled: true,
+      command: "browser checkout",
+      last: %{"status" => "skipped", "reason" => "no edits"},
+      previous: %{"status" => "passed", "browser" => %{"build" => "123", "artifacts" => refs}}
+    }
+
+    assert {:panel, [{"Overview", [overview]}, {"Text", [text]}]} =
+             TUI.VerifyReport.present(report)
+
+    assert {:field, "Prior", "Passed"} in overview.detail
+    assert text.copy =~ "captures/tab-8.png"
+    assert text.copy =~ "no edits"
+  end
+end

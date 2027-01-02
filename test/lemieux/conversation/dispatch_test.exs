@@ -813,6 +813,14 @@ defmodule Lemieux.Conversation.DispatchTest do
       assert report =~ "extensions   Verify"
     end
 
+    test "disabled by configuration is still off before the first session toggle", context do
+      {:ok, harness} = Lemieux.Harness.assemble(Lemieux.Harness.new(), [{Verify, enabled: false}])
+      {session, _provider} = start_session(context, [], harness: harness)
+
+      assert ["verify: off · nothing checked yet"] =
+               said(Dispatch.perform(acc(), host(session), :verify_status))
+    end
+
     test "browser build and evidence stay visible after a turn with no edits", context do
       {:ok, harness} =
         Lemieux.Harness.assemble(Lemieux.Harness.new(), [

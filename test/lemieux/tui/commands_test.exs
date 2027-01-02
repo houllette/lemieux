@@ -815,11 +815,13 @@ defmodule Lemieux.TUI.CommandsTest do
         tui(session: session)
         |> info({:context, context})
         |> command("/context")
+        |> report_reply()
 
       rendered = screen(state)
 
-      assert rendered =~ "Context window · 18.1k/200.0k tokens (9%)"
-      assert rendered =~ "session · 18.1k tok · 1 request · $0.0000"
+      assert rendered =~ "Context  18,112 of 200,000 tokens · 9%"
+      assert rendered =~ "18,112 tokens · 1 request · $0.0000"
+      assert rendered =~ "estimated by byte share"
       assert rendered =~ "system prompt"
       assert rendered =~ "tools & MCP"
       assert rendered =~ "conversation"
@@ -829,8 +831,11 @@ defmodule Lemieux.TUI.CommandsTest do
       assert bar in String.split(rendered, "\n")
 
       # The per-request split the status line gave up, with its halves named.
-      assert rendered =~ "8.0k cache read"
+      assert rendered =~ "8,000 cache read"
       assert rendered =~ "600 cache write"
+      assert Enum.count(state.lines, &match?({:context_bar, _}, &1)) == 1
+      refute Enum.any?(state.lines, &match?({:model_art, _, _}, &1))
+      refute Enum.any?(state.lines, &match?({:you, _}, &1))
     end
 
     test "names the delegated share of what the session was billed" do
@@ -842,13 +847,15 @@ defmodule Lemieux.TUI.CommandsTest do
 
       state = tui() |> info({:context, context}) |> command("/context")
 
-      assert screen(state) =~ "90.6k delegated"
+      assert screen(state) =~ "90,600 delegated"
+      assert screen(state) =~ "window unknown"
+      refute screen(state) =~ "free"
     end
 
     test "says the window is unmeasured rather than drawing an empty one" do
       state = command(tui(), "/context")
 
-      assert screen(state) =~ "context unmeasured"
+      assert screen(state) =~ "Context  Unmeasured"
       refute screen(state) =~ "█"
     end
   end

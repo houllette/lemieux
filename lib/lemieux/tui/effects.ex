@@ -3,7 +3,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @moduledoc "Performs `Lemieux.Conversation` effects for a `Lemieux.TUI`."
 
     alias Lemieux.CLI.Feedback
-    alias Lemieux.Context
     alias Lemieux.Conversation
     alias Lemieux.Conversation.Command.Review
     alias Lemieux.Conversation.Dispatch
@@ -11,18 +10,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.Session
     alias Lemieux.TUI
     alias Lemieux.TUI.Appearance
-    alias Lemieux.TUI.Art
     alias Lemieux.TUI.BrowserPanel
     alias Lemieux.TUI.CheckpointPicker
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Clipboard
     alias Lemieux.TUI.CommandHelp
     alias Lemieux.TUI.CommandResult
+    alias Lemieux.TUI.ContextReport
     alias Lemieux.TUI.DiffPanel
+    alias Lemieux.TUI.DoctorPanel
+    alias Lemieux.TUI.ExtensionPanel
     alias Lemieux.TUI.FeedbackWizard
     alias Lemieux.TUI.Flash
     alias Lemieux.TUI.Lifecycle
     alias Lemieux.TUI.MCPInteraction
+    alias Lemieux.TUI.PermissionPanel
     alias Lemieux.TUI.PriorityPicker
     alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
@@ -37,6 +39,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Updates
     alias Lemieux.TUI.UsagePanel
+    alias Lemieux.TUI.VerifyReport
 
     @typep reply :: {:noreply, TUI.t()} | {:stop, TUI.t()}
 
@@ -171,7 +174,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:bug_report, _, _} = effect), do: workflow(state, effect)
     defp perform(state, {:bug_submit, _} = effect), do: workflow(state, effect)
 
-    defp perform(state, :context_status), do: Transcript.append_rows(state, context_rows(state))
+    defp perform(state, :permissions_status), do: PermissionPanel.open(state, host(state))
+    defp perform(state, :extension_status), do: ExtensionPanel.open(state)
+    defp perform(state, :verify_status), do: VerifyReport.open(state)
+    defp perform(state, :doctor), do: DoctorPanel.open(state, host(state))
+    defp perform(state, :context_status), do: ContextReport.open(state)
     defp perform(state, :diff), do: DiffPanel.open(state)
     defp perform(state, {:undo, false}), do: CheckpointPicker.open(state, :undo)
     defp perform(state, {:redo, false}), do: CheckpointPicker.open(state, :redo)
@@ -472,6 +479,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:extension_result, text}), do: CommandResult.put(state, "Extension", text)
+
     def answer(state, {:account_usage_result, _, _} = message),
       do: UsagePanel.answer(state, message)
 
@@ -492,75 +501,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def answer(state, message), do: Dispatch.answer(state, host(state), message)
-
-    # A window is a proportion, and a proportion is a picture: the bands are what is
-    # in it, drawn to scale. This used to print the status line's numbers stacked
-    # vertically, which told a person nothing the footer had not. The footer kept
-    # the two numbers that are true at a glance and gave up the per-request split,
-    # which lives here now.
-    defp context_rows(state) do
-      context = state.conversation.context
-
-      case Context.composition(context, transcript_entries(state)) do
-        [] ->
-          [{:lmx, "context unmeasured · nothing sent yet, or the last thing was a compaction"}]
-
-        segments ->
-          [
-            {:lmx, "Context window · #{Context.describe(context)}"},
-            Art.progress(100 * (1 - free_fraction(segments)), "context"),
-            {:context_bar, Enum.map(segments, &{&1.key, &1.fraction})},
-            {:context_key, Enum.map(segments, &{&1.key, legend_label(&1)})},
-            {:lmx, last_request(context)},
-            {:lmx, session_total(state.conversation)}
-          ]
-      end
-    end
-
-    defp free_fraction(segments),
-      do:
-        Enum.find_value(segments, 0.0, fn segment ->
-          if segment.key == :free, do: segment.fraction
-        end)
-
-    defp legend_label(%{label: label, tokens: tokens}),
-      do: "#{label} #{Context.abbreviate(tokens)}"
-
-    # The three sent bands are one measured number divided by byte share, so
-    # the split the provider actually billed — uncached against cache read
-    # against cache write — is a different cut of the same tokens and has to
-    # be its own line rather than another band.
-    defp last_request(%{current: current}) do
-      "last request · #{Context.abbreviate(current.input)} uncached in · " <>
-        "#{Context.abbreviate(current.cached)} cache read · " <>
-        "#{Context.abbreviate(current.cache_write)} cache write · " <>
-        "#{Context.abbreviate(current.output)} out"
-    end
-
-    defp session_total(%Conversation{context: context} = conversation) do
-      delegated = Context.delegated_tokens(context)
-
-      [
-        "session · #{Context.abbreviate(Context.cumulative(context))} tok",
-        if(delegated > 0, do: "#{Context.abbreviate(delegated)} delegated"),
-        requests(Map.get(context.spent, :requests, 0)),
-        Conversation.cost(conversation)
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" · ")
-    end
-
-    defp requests(1), do: "1 request"
-    defp requests(count), do: "#{count} requests"
-
-    # A snapshot rather than the struct's own rows: the bands are shares of
-    # the bytes the last request carried, and only the transcript knows what
-    # those were. A host with no session yet gets the collapsed single band,
-    # which is what `Lemieux.Context.composition/2` returns without entries.
-    defp transcript_entries(%TUI{session: session}) when is_pid(session),
-      do: Session.snapshot(session).entries
-
-    defp transcript_entries(_state), do: []
 
     defp reflecting(:opportunities),
       do: "Mining opportunities from the transcript; they become feedback, never assets."

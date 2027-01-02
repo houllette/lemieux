@@ -3,8 +3,8 @@ defmodule Lemieux.Conversation.Command.Context do
   `/context`: where the session stands in its window, drawn by the front end.
 
   The parse answers a text report; the TUI swaps it for the
-  `:context_status` action and draws the window as bands. Neither asks the
-  session anything, so `perform/3` is a no-op.
+  `:context_status` action and uses a snapshot for the estimated split.
+  Both presentations leave the session unchanged, so `perform/3` is a no-op.
   """
 
   @behaviour Lemieux.Conversation.Command

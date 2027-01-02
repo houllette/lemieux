@@ -23,7 +23,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def build(%{modal: m} = state, panes) do
-      area = Takeover.area(panes, if(m.compact?, do: 14, else: 32))
+      area = Takeover.area(panes, height(m))
       inner = Takeover.tray_inner(area)
       look = WizardStyle.for_state(state)
       row = Enum.at(m.rows, m.index)
@@ -61,6 +61,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
         ])
       end
     end
+
+    defp height(%{compact?: true}), do: 14
+
+    defp height(%{detail?: false, rows: [_, _ | _] = rows}) when length(rows) <= 8,
+      do: min(16, 11 + length(rows))
+
+    defp height(_), do: 32
 
     defp tabs(m, rect, look) do
       labels = Enum.map(m.sections, &elem(&1, 0))

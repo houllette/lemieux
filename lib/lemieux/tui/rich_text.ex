@@ -541,7 +541,13 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
       entries
       |> Enum.map(fn {key, label} -> {context_glyph(key) <> " " <> label, key} end)
       |> packed(width, [], [])
-      |> Enum.map(&Line.new(spans(&1, theme)))
+      |> Enum.flat_map(fn group ->
+        if used(group) <= width do
+          [Line.new(spans(group, theme))]
+        else
+          group |> spans(theme) |> Enum.map(&{&1.content, &1.style}) |> Wrap.wrap(width)
+        end
+      end)
     end
 
     defp packed([], _width, [], lines), do: Enum.reverse(lines)
