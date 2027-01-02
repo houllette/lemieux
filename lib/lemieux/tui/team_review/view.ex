@@ -7,30 +7,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Widgets.{Paragraph, Textarea}
     alias Lemieux.CLI.Sanitize
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Responsive, Screen, Takeover, Window}
-    alias Lemieux.TUI.TaskPanel.View, as: Panel
+    alias Lemieux.TUI.{Responsive, Screen, Takeover, Window, WizardStyle}
+    alias Lemieux.TUI.Wizard.View, as: Controls
 
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
       area = area(panes)
       title = " Review team plan · r#{state.modal.review.revision} "
-      items = widgets(state, panes)
+      look = WizardStyle.for_state(state)
+      items = widgets(state, panes, look)
 
-      Takeover.frame(area, title) ++
-        for {_, widget, rect} <- items, rect.height > 0, do: {widget, rect}
+      Controls.render(area, title, look, items)
     end
 
     @doc false
     @spec hit(state :: TUI.t(), event :: map()) :: term()
     def hit(state, event) do
-      Enum.find_value(widgets(state, Screen.panes(state)), fn {action, _, rect} ->
-        if Takeover.inside?(event, rect), do: target(action, rect, event)
-      end)
-    end
+      look = WizardStyle.for_state(state)
 
-    defp target(:editor, rect, event), do: {:editor, rect, event.x - rect.x, event.y - rect.y}
-    defp target(action, _, _), do: action
+      Controls.hit(widgets(state, Screen.panes(state), look), event)
+    end
 
     @doc false
     @spec usable?(panes :: map()) :: boolean()
@@ -53,40 +50,49 @@ if Code.ensure_loaded?(ExRatatui.App) do
       max(length(lines(state, inner.width)) - max(inner.height - 2, 1), 0)
     end
 
-    defp widgets(state, panes) do
+    defp widgets(state, panes, look) do
       inner = Takeover.tray_inner(area(panes))
 
       if usable?(panes) do
-        accent = %Style{fg: Screen.accent(state), modifiers: [:bold]}
         body = Takeover.rows(inner, 0, inner.height - 2)
-        {content, hint} = content(state, body, accent)
+        {content, hint} = content(state, body, look)
         status = Sanitize.visible(state.modal.notice || hint)
-        status_row = row(status, inner, body.height, %Style{fg: :light_yellow})
+        status_row = row(status, inner, body.height, status_style(state.modal, look))
         buttons = buttons(state.modal, inner.width)
 
         controls =
-          for {action, label, rect} <- Panel.place_buttons(buttons, inner, inner.height - 1),
-              do: {action, %Paragraph{text: label, style: accent}, rect}
+          for {action, label, rect} <- Controls.place_buttons(buttons, inner, inner.height - 1),
+              do: {action, %Paragraph{text: label, style: button_style(action, look)}, rect}
 
         content ++ [status_row | controls]
       else
-        [row("Enlarge to review · Esc back", inner, 0, %Style{})]
+        [row("Enlarge to review · Esc back", inner, 0, look.warning)]
       end
     end
 
-    defp content(%{modal: %{stage: :revise} = modal}, body, accent) do
+    defp status_style(%{notice: notice}, look) when is_binary(notice), do: look.error
+    defp status_style(%{stage: :confirm}, look), do: look.warning
+    defp status_style(%{stage: :saving}, look), do: look.activity
+    defp status_style(%{review: %{summary: ""}, stage: :review}, look), do: look.warning
+    defp status_style(_, look), do: look.hint
+
+    defp button_style(:close, look), do: look.hint
+    defp button_style(:revise, look), do: look.focus
+    defp button_style(_, look), do: look.primary
+
+    defp content(%{modal: %{stage: :revise} = modal}, body, look) do
       text = %Textarea{
         state: modal.editor,
         wrap_mode: :word_or_glyph,
         cursor_style: %Style{modifiers: [:reversed]}
       }
 
-      title = row("What should the lead change?", body, 0, accent)
+      title = row("What should the lead change?", body, 0, look.prompt)
       editor = {:editor, text, Takeover.rows(body, 1, body.height - 1)}
       {[title, editor], "Lead revises the plan only · Shift+Enter newline"}
     end
 
-    defp content(state, body, accent) do
+    defp content(state, body, look) do
       lines = lines(state, body.width)
       count = length(lines)
       offset = min(state.modal.offset, max(count - body.height, 0))
@@ -96,7 +102,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Enum.slice(offset, body.height)
         |> Enum.with_index()
         |> Enum.map(fn {{role, text}, n} ->
-          row(text, body, n, if(role == :title, do: accent, else: %Style{}))
+          row(text, body, n, Map.fetch!(look, role))
         end)
 
       range = "#{offset + 1}–#{min(count, offset + body.height)}/#{count}"
@@ -139,27 +145,27 @@ if Code.ensure_loaded?(ExRatatui.App) do
       member_effort = member_effort(state, member, lead, spec)
 
       [
-        title:
+        warning:
           if(state.modal.review[:interrupted?],
             do: "Planning interrupted · check the draft or request changes"
           ),
-        title: "Goal · #{String.capitalize(spec.mode)}",
+        prompt: "Goal · #{String.capitalize(spec.mode)}",
         text: spec.goal,
-        title: "Done when",
+        prompt: "Done when",
         text: success(spec.success),
-        title: if(spec.constraints != "", do: "Scope and limits"),
+        prompt: if(spec.constraints != "", do: "Scope and limits"),
         text: if(spec.constraints != "", do: spec.constraints),
-        title: if(spec[:steps] not in [nil, ""], do: "Original outline"),
+        prompt: if(spec[:steps] not in [nil, ""], do: "Original outline"),
         text: spec[:steps],
-        title:
+        activity:
           "Lead · #{model(lead, state.conversation.reasoning_effort)}   Members · #{model(member, member_effort)}",
-        text: changed("Lead", spec.lead, lead),
-        text: changed("Member", spec.member, member),
-        text: changed_effort("Lead", spec[:lead_effort], state.conversation.reasoning_effort),
-        text: changed_effort("Member", spec[:member_effort], member_effort),
-        title: "Proposed assignments",
+        warning: changed("Lead", spec.lead, lead),
+        warning: changed("Member", spec.member, member),
+        warning: changed_effort("Lead", spec[:lead_effort], state.conversation.reasoning_effort),
+        warning: changed_effort("Member", spec[:member_effort], member_effort),
+        prompt: "Proposed assignments",
         text: assignments(summary),
-        title: if(state.modal.review[:note], do: "Lead's notes"),
+        prompt: if(state.modal.review[:note], do: "Lead's notes"),
         text: state.modal.review[:note]
       ]
       |> Enum.reject(fn {_, text} -> is_nil(text) end)

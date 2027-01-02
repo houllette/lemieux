@@ -30,7 +30,9 @@ in its own session.
    leave alone. These instructions complement the host's permissions.
 3. **Choose how the team works.** Confirm the mode and choose models for
    the lead and for new teammates. Type to search across configured
-   providers. On **Lead** and **Members**, use **←** and **→** or click
+   providers. **Page Up** and **Page Down** move by the number of models
+   on screen and stop at the first or last choice. On **Lead** and
+   **Members**, use **←** and **→** or click
    the arrows to cycle through the highlighted model's reasoning efforts.
    **Enter** advances and **Shift+Tab** goes back.
 4. **Review the brief.** Select any answer to edit it. **Draft plan** saves

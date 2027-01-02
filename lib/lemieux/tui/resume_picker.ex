@@ -10,7 +10,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Responsive
+    alias Lemieux.TUI.Screen
     alias Lemieux.TUI.Takeover
+    alias Lemieux.TUI.Wizard.View
+    alias Lemieux.TUI.WizardStyle
 
     @shown 9
 
@@ -84,8 +87,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
           {_, :submit} -> choose(state)
           {_, :previous} -> move(state, -1)
           {_, :next} -> move(state, 1)
-          {"page_up", _action} -> move(state, -@shown)
-          {"page_down", _action} -> move(state, @shown)
+          {"page_up", _action} -> move(state, -page(state))
+          {"page_down", _action} -> move(state, page(state))
           {"backspace", _action} -> filter(state, String.slice(state.modal.query, 0..-2//1))
           {character, _action} -> typed(state, character, modifiers)
         end
@@ -101,19 +104,19 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec render(TUI.t(), map()) :: list()
-    def render(%TUI{modal: picker}, panes) do
+    def render(%TUI{modal: picker} = state, panes) do
       area = Takeover.area(panes, @shown + 5)
 
       body = Takeover.inner(area)
 
       shown = max(body.height - 3, 0)
-      offset = max((picker.index || 0) - shown + 1, 0)
-      rows = picker.matches |> Enum.slice(offset, shown) |> Enum.with_index(offset)
+      rows = View.visible(picker.matches, picker.index, shown)
+      look = WizardStyle.for_state(state)
 
       choices =
         for {row, index} <- rows do
-          cursor = if index == picker.index, do: "› ", else: "  "
-          cursor <> if(picker.scope == :here, do: row.here, else: row.all)
+          {cursor, style} = WizardStyle.selection(index == picker.index, look)
+          {cursor <> if(picker.scope == :here, do: row.here, else: row.all), style}
         end
 
       tabs =
@@ -121,12 +124,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
           do: "[This folder]   All sessions",
           else: "This folder   [All sessions]"
 
-      choices = if choices == [], do: [empty(picker)], else: choices
-      lines = [tabs, "Search: #{picker.query}▏" | choices] ++ [footer(picker)]
-      lines = Enum.map(lines, &Responsive.fit(&1, body.width))
+      choices = if choices == [], do: [{empty(picker), look.hint}], else: choices
+      footer_style = if picker.error, do: look.error, else: look.hint
 
-      Takeover.frame(area, " Resume session ") ++
-        [{%Paragraph{text: Enum.join(lines, "\n")}, body}]
+      lines =
+        [{tabs, look.prompt}, {"Search: #{picker.query}▏", look.text} | choices] ++
+          [{footer(picker), footer_style}]
+
+      items =
+        for {{line, style}, i} <- Enum.with_index(lines),
+            do:
+              {nil, %Paragraph{text: Responsive.fit(line, body.width), style: style},
+               Takeover.rows(body, i, 1)}
+
+      View.render(area, " Resume session ", look, items)
+    end
+
+    defp page(state) do
+      body = Screen.panes(state) |> Takeover.area(@shown + 5) |> Takeover.inner()
+      max(body.height - 3, 1)
     end
 
     defp footer(%{pending: ref}) when is_reference(ref), do: "Loading session index… · Esc close"

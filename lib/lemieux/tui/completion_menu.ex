@@ -24,6 +24,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Widgets.Tabs
     alias Lemieux.TUI.ModelChoices
     alias Lemieux.TUI.Theme
+    alias Lemieux.TUI.WizardStyle
 
     @completion_rows 20
 
@@ -217,7 +218,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         {%Tabs{
            titles: Enum.map(tabs, label),
            selected: Enum.find_index(tabs, &(&1 == tab)),
-           highlight_style: %Style{fg: accent, modifiers: [:bold]},
+           highlight_style: WizardStyle.bold(accent),
            divider: "│"
          }, tab_area}
       ]
@@ -258,7 +259,7 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       do: Line.new([Span.new(label, style: style)])
 
     defp completion_highlight(_accent, %{deprecated?: true}), do: %Style{modifiers: [:bold]}
-    defp completion_highlight(accent, _match), do: %Style{fg: accent, modifiers: [:bold]}
+    defp completion_highlight(accent, _match), do: WizardStyle.bold(accent)
 
     defp completions_title(_selected, shown, total) when shown >= total, do: " completions "
 

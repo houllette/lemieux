@@ -154,13 +154,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.MCPInteraction
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Notices
-    alias Lemieux.TUI.PlanInspector
     alias Lemieux.TUI.Pointer
     alias Lemieux.TUI.ProgramStatus
     alias Lemieux.TUI.PromptDispatch
     alias Lemieux.TUI.PromptPicker
     alias Lemieux.TUI.QuestionInteraction
-    alias Lemieux.TUI.QuestionSelection
     alias Lemieux.TUI.Renderer
     alias Lemieux.TUI.Replies
     alias Lemieux.TUI.ResumePicker
@@ -173,7 +171,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.TaskPanel
     alias Lemieux.TUI.TeamLaunch
     alias Lemieux.TUI.TeamReview
-    alias Lemieux.TUI.TeamSetup
     alias Lemieux.TUI.Theme
     alias Lemieux.TUI.ToolsPanel
     alias Lemieux.TUI.Turn
@@ -848,32 +845,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp route_event(%ExRatatui.Event.Key{code: code} = event, state) when is_binary(code),
       do: Composer.key(event, state)
 
+    defp route_event(%ExRatatui.Event.Mouse{}, %{overlay: %{}} = state), do: {:noreply, state}
+
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{}} = state),
+      do: Modal.mouse(event, state)
+
     defp route_event(%ExRatatui.Event.Mouse{} = event, %{tools: %{question_flow: flow}} = state)
-         when not is_nil(flow), do: QuestionSelection.mouse(event, state)
+         when not is_nil(flow), do: QuestionInteraction.mouse(event, state, flow)
 
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tasks}} = state),
-      do: TaskPanel.mouse(event, state)
-
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_setup}} = state),
-      do: TeamSetup.mouse(event, state)
-
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :team_review}} = state),
-      do: TeamReview.mouse(event, state)
-
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :tools}} = state),
-      do: ToolsPanel.mouse(event, state)
-
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :browser}} = state),
-      do: BrowserPanel.mouse(event, state)
-
-    defp route_event(
-           %ExRatatui.Event.Mouse{} = event,
-           %{tools: %{mcp_flow: %{mode: mode}}} = state
-         )
-         when mode in [:tools, :tool], do: MCPInteraction.mouse(event, state)
-
-    defp route_event(%ExRatatui.Event.Mouse{} = event, %{modal: %{kind: :plan}} = state),
-      do: PlanInspector.mouse(event, state)
+    defp route_event(%ExRatatui.Event.Mouse{} = event, %{tools: %{mcp_flow: flow}} = state)
+         when not is_nil(flow), do: MCPInteraction.mouse(event, state)
 
     defp route_event(%ExRatatui.Event.Mouse{} = event, state), do: Pointer.mouse(event, state)
 

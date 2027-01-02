@@ -37,6 +37,23 @@ defmodule Lemieux.TUI.TeamReviewTest do
     state
   end
 
+  test "team review distinguishes actions and warnings and keeps emphasis in mono" do
+    review = TeamReview.restore(state())
+    cells = painted_cells(review)
+    assert label_cell(cells, "Done when").fg == :yellow
+    assert label_cell(cells, "Read-only until").fg == :gray
+    assert label_cell(cells, "[a Approve").fg == :green
+    assert label_cell(cells, "[r Request").fg == :cyan
+    confirm = press(review, "a")
+    assert label_cell(painted_cells(confirm), "Start work").fg == :yellow
+
+    mono = put_in(confirm.appearance.theme, TUI.Theme.mono())
+    cells = widget_cells(Modal.render(mono, Screen.panes(mono)))
+    assert Enum.all?(cells, &(&1.fg == :reset and &1.bg == :reset))
+    assert :bold in label_cell(cells, "Start work").modifiers
+    assert :bold in label_cell(cells, "[Enter Approve").modifiers
+  end
+
   test "a late draft cannot take over a partially typed chat message" do
     state = state() |> type("a draft") |> TeamReview.restore()
     assert state.modal == nil

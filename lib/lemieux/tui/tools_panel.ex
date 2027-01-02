@@ -16,7 +16,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Text.{Line, Span}
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.{Conversation, Session, TUI}
-    alias Lemieux.TUI.{Choices, Modal, RichText, Screen, Takeover}
+    alias Lemieux.TUI.{Choices, Modal, RichText, Screen, Takeover, WizardStyle}
 
     @doc false
     @spec open(state :: TUI.t()) :: TUI.t()
@@ -132,6 +132,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def key(%Key{code: "esc"}, state), do: {:noreply, Modal.close(state)}
     def key(%Key{code: "c", modifiers: ["ctrl"]}, state), do: {:noreply, Modal.close(state)}
     def key(%Key{code: "r", modifiers: ["ctrl"]}, state), do: {:noreply, refresh(state)}
+
+    def key(%Key{code: " ", kind: "repeat"}, state), do: {:noreply, state}
 
     def key(%Key{code: code, modifiers: []}, state) when code in ["enter", " "],
       do: {:noreply, toggle(state)}
@@ -276,6 +278,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def render(state, panes) do
       g = geometry(state, panes)
       theme = Screen.theme(state)
+      look = WizardStyle.for_state(state)
 
       rows =
         state.modal.rows
@@ -288,10 +291,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
       notice = state.modal.notice || boundary(state, row)
       label = button_label(state, row)
 
-      Takeover.frame(g.area, " Tools · #{length(state.modal.rows)} ") ++
+      Takeover.frame(g.area, WizardStyle.block(" Tools · #{length(state.modal.rows)} ", look)) ++
         [
-          {%Paragraph{text: "Filter: #{state.modal.query}", style: %Style{fg: theme.voices.you}},
-           g.filter},
+          {WizardStyle.field(
+             "Filter: ",
+             state.modal.query,
+             g.filter.width,
+             look.prompt,
+             look.text
+           ), g.filter},
           {%Paragraph{text: rows, wrap: false}, g.list},
           {%Paragraph{
              text:
@@ -300,9 +308,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
                }),
              wrap: false
            }, g.detail},
-          {%Paragraph{text: notice, style: %Style{fg: theme.voices.activity}}, g.notice},
-          {%Paragraph{text: label, style: %Style{fg: theme.voices.you, modifiers: [:bold]}},
-           g.button},
+          {%Paragraph{text: notice, style: look.activity}, g.notice},
+          {%Paragraph{text: label, style: look.primary}, g.button},
           {%Paragraph{
              text: "↑↓ Select · type to filter · Space toggle · Esc close",
              style: %Style{fg: theme.text.muted}

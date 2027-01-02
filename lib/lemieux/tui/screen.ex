@@ -42,6 +42,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Turn
     alias Lemieux.TUI.Width
     alias Lemieux.TUI.Window
+    alias Lemieux.TUI.Wizard.Input
 
     @doc false
     @spec render(TUI.t(), map(), (map() -> list())) :: list()
@@ -79,11 +80,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
             {nil, nil} ->
               base ++ completion_widgets.(panes)
 
-            {nil, %{mode: :add, questionnaire: questionnaire}} ->
-              base ++ question_panel(questionnaire, panes, state)
+            {nil, %{mode: :add, questionnaire: form} = manager} ->
+              form =
+                Map.merge(form, %{notice: manager.notice || form.notice, busy?: manager.busy?})
+
+              base ++ question_panel(form, panes, state)
 
             {nil, flow} ->
-              base ++ MCPPanel.render(flow, panes, accent(state))
+              base ++ MCPPanel.render(flow, panes, accent(state), theme(state))
 
             {flow, _mcp_flow} ->
               base ++ question_panel(flow, panes, state)
@@ -120,7 +124,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp question_panel(flow, panes, state),
       do:
         QuestionPanel.render(
-          flow,
+          Map.put(flow, :submit_key, Input.submit_label(state)),
           panes,
           state.input,
           accent(state),

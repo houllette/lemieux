@@ -327,7 +327,10 @@ is running, and marks providers whose key is already set. Esc closes it,
 says that no key was saved, and names the `/provider` switches that work
 without one. When the host passes `:mcp_trust` for an untrusted repository
 `.mcp.json`, a panel lists each server's command or URL and the variable names
-it reads, and asks. The screen monitors the session process: a crash becomes a
+it reads. Use **Page Up** and **Page Down** to inspect long commands while
+the trust choices stay in view. **Esc** defers the decision.
+
+The screen monitors the session process. A crash becomes a
 notice row, and Enter on an empty line resumes the session. The installed
 binary's update check and local Ollama discovery run after the screen opens.
 
@@ -394,8 +397,12 @@ and review tabs as `ask_user`: choose HTTP or stdio, paste the URL or command
 and any optional fields, and choose where to save it, your own
 `"mcp_servers"` (the default) or the repository's `.mcp.json`. A header or
 environment value that looks secret is saved as a `${NAME}` reference and
-exported for this process, never written as typed. Results stay in the panel;
-Esc returns to the conversation.
+exported for this process. Review shows header and environment names with
+their values hidden. Switching between HTTP and stdio clears the
+transport-specific fields and resets the save destination. Check the
+destination again before choosing **Save server**. A validation error or
+policy denial appears above the controls so you can correct the form.
+Esc leaves the form. Press Esc again to return to the conversation.
 
 `/prompts` browses [MCP prompts](mcp.md#prompts-and-resources). Type to
 filter by command, description or argument. Move with ↑/↓, Page Up/Down
@@ -704,6 +711,13 @@ of the entire A2UI basic catalog or its interactive action protocol.
 
 ## Themes and colour
 
+In questions and setup forms, the accent follows the current choice and
+an underline marks the active tab. On the default dark theme, yellow
+marks prompts, green marks saved answers and primary actions, and grey
+marks hints. Change the accent with `/color`. If you choose green, saved
+answers switch to yellow so you can still see which choice has focus.
+The arrow, check marks and bold text work in `/theme mono` too.
+
 ### Light and dark backgrounds
 
 The default palette, `dark`, is drawn for a dark background. With no theme
@@ -978,9 +992,10 @@ to ask for changes, **a** then **Enter** to approve, or **Esc** to read
 the chat. **F5** reopens a pending review. **/new** returns to solo work.
 
 **Team models.** In a team session, press **F6**, then **m** for the
-lead or **n** for new teammates. Type to filter available
-models, **Enter** to select and **Esc** to go back. While the lead is
-idle you can also use `/team lead` and `/team model`. Existing members
+lead or **n** for new teammates. Type to filter available models. As in
+team setup, **Page Up** and **Page Down** move by one screen of choices
+and stop at either end. Use **Enter** to select and **Esc** to go back.
+While the lead is idle you can also use `/team lead` and `/team model`. Existing members
 keep their [models and roles](teams.md#models-and-limits).
 
 **Steering and the queue.** While the agent is working, a drafted message
@@ -1332,6 +1347,15 @@ boundary and there is no boundary until the call resolves. When more than one
 call is parked, `/approve CALL_ID`, `/deny CALL_ID [REASON]` and `all` name
 which; Tab completes the ids. An `ask_user` question opens its own panel above
 the input and takes focus ahead of parked calls.
+
+Use **Tab** and **Shift+Tab** to move between questions and Review.
+In a text field, **←** and **→** move the cursor. **Shift+Enter** adds
+a line. Leaving the field updates Review. If a value needs correction,
+Review keeps your draft and returns you to the first incomplete question
+when you try to submit. On Review, use **↑** and **↓** to highlight an
+answer and **Enter** to edit it. To send the answers, highlight
+**Submit answers** and press **Enter** with the action in view. Closing
+the questionnaire restores the original composer text and cursor.
 
 When the permissions extension parked the call, its payload carries a
 `permission` map (the mode, why it asked, and numbered suggestions) and the

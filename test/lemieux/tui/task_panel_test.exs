@@ -11,6 +11,7 @@ defmodule Lemieux.TUI.TaskPanelTest do
   alias Lemieux.TUI
   alias Lemieux.TUI.Lifecycle
   alias Lemieux.TUI.TaskPanel
+  alias Lemieux.TUI.TaskSteer
   alias Lemieux.TUI.Theme
   alias Lemieux.TUI.Transcript
   alias LemieuxTest.ScriptedEnvironment
@@ -395,12 +396,43 @@ defmodule Lemieux.TUI.TaskPanelTest do
     assert length(Scripted.requests(ctx.provider)) == 2
   end
 
+  test "the message form distinguishes sending, going back and validation", ctx do
+    panel = ctx.state |> press("f6") |> loaded()
+    form = TaskSteer.open(panel, %{id: "member", name: "Tester", agent_type: :team})
+    cells = painted_cells(form)
+    assert label_cell(cells, "[Ctrl-Enter Send]").fg == :green
+    assert label_cell(cells, "[Esc Back]").fg == :gray
+    invalid = press(form, "enter", ["ctrl"])
+    assert label_cell(painted_cells(invalid), "Enter an instruction").fg == :light_red
+  end
+
+  test "watch and message actions ignore a held shortcut and hidden controls", ctx do
+    panel = ctx.state |> press("f6") |> loaded()
+    message = TaskSteer.open(panel, %{id: "member", name: "Tester", agent_type: :team})
+
+    for form <- [message, press(panel, "a")] do
+      assert {:noreply, held} = TUI.handle_event(%{key("enter", ["ctrl"]) | kind: "repeat"}, form)
+      assert held.modal.operation == nil
+      assert held.modal.notice == nil
+      small = put_in(form.terminal, %{form.terminal | width: 17, height: 8})
+      assert screen_at(small, %ExRatatui.Frame{width: 17, height: 8}) =~ "Enlarge"
+      hidden = press(small, "enter", ["ctrl"])
+      assert hidden.modal.operation == nil
+      assert hidden.modal.notice == nil
+      assert press(hidden, "esc").modal.form == nil
+    end
+  end
+
   test "a native external-watch form validates fields without command or JSON input", ctx do
     state = ctx.state |> press("f6") |> loaded() |> press("a")
     assert state.modal.form != nil
     assert screen(state) =~ "Observe an existing run"
     assert screen(state) =~ "Repository (owner/repo)"
     assert screen(state) =~ "Commit SHA (40 characters)"
+    cells = painted_cells(state)
+    assert label_cell(cells, "› Source").fg == :cyan
+    assert label_cell(cells, "Repository (owner/repo)").fg == :yellow
+    assert label_cell(cells, "Tab next").fg == :gray
     state = press(state, "enter", ["ctrl"])
     token = state.modal.operation
     assert_receive {:tasks_result, _, ^token, :action, {:error, :invalid_github_target}} = reply

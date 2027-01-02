@@ -9,6 +9,16 @@ API.
 
 ## Unreleased
 
+- Keep the latest edits when moving through questions, MCP setup and team
+  setup. Review restores the chosen answer and flags invalid fields. A
+  held Enter or a hidden confirmation can no longer submit a form.
+- Show progress and errors inside the active MCP form. Review hides header
+  and environment values. Switching transports clears incompatible fields.
+- Page through models by the number of visible rows in team setup and F6.
+  Page Up and Page Down stop at the ends of the list.
+- Make questions, selected options, saved answers and actions easier to
+  distinguish in team setup, plan review, MCP setup, Browser and Tasks.
+  Active tabs also have an underline in every theme.
 - Start a [planning conversation](docs/workflows.md#planning-with-an-approval-boundary)
   with `/plan` or `/plan TOPIC`. Refine the brief in chat, review it with
   **F5**, then use `/plan approve` to work solo or `/team` to fill in the

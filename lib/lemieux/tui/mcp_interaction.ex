@@ -7,13 +7,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.MCP.Config, as: MCPConfig
     alias Lemieux.Session
     alias Lemieux.TUI.Choices
-    alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.MCPForm
     alias Lemieux.TUI.MCPPanel
-    alias Lemieux.TUI.Pastes
-    alias Lemieux.TUI.QuestionFlow
+    alias Lemieux.TUI.QuestionInteraction
     alias Lemieux.TUI.Screen
+    alias Lemieux.TUI.Wizard.Input
 
     @doc "Builds the initial MCP manager modal flow state for `statuses`."
     @spec initial_flow(statuses :: list()) :: map()
@@ -34,6 +33,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec key(ExRatatui.Event.Key.t(), map(), map()) :: tuple()
     def key(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state, _ctx),
       do: {:noreply, state}
+
+    def key(
+          %ExRatatui.Event.Key{kind: "repeat", code: code},
+          %{tools: %{mcp_flow: %{mode: :list}}} = state,
+          _ctx
+        )
+        when code in ["d", "D", "enter", "a", "o", "r"], do: {:noreply, state}
 
     def key(event, %{tools: %{mcp_flow: %{mode: :add}}} = state, ctx),
       do: mcp_add_key(event, state, ctx)
@@ -60,16 +66,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     def key(%ExRatatui.Event.Key{code: "a"}, state, _ctx) do
-      draft = Pastes.text(state)
-      state = Pastes.clear(state)
-      :ok = Editor.replace(state.input, "")
+      {state, questionnaire} = Input.open(state, MCPForm.new())
 
       flow =
         state.tools.mcp_flow
         |> Map.merge(%{
           mode: :add,
-          questionnaire: MCPForm.new(),
-          saved_draft: draft,
+          questionnaire: questionnaire,
           notice: nil,
           path: mcp_config_path(state)
         })
@@ -95,6 +98,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec mouse(ExRatatui.Event.Mouse.t(), map()) :: tuple()
+    def mouse(_event, %{tools: %{mcp_flow: %{busy?: true}}} = state), do: {:noreply, state}
+
+    def mouse(event, %{tools: %{mcp_flow: %{mode: :add, questionnaire: flow}}} = state),
+      do: QuestionInteraction.mouse(event, state, flow)
+
+    def mouse(%ExRatatui.Event.Mouse{kind: kind}, %{tools: %{mcp_flow: %{mode: :list}}} = state)
+        when kind in ["scroll_up", "scroll_down"],
+        do:
+          key(
+            %ExRatatui.Event.Key{code: if(kind == "scroll_up", do: "up", else: "down")},
+            state,
+            %{}
+          )
+
     def mouse(%ExRatatui.Event.Mouse{kind: kind}, state)
         when kind in ["scroll_up", "scroll_down"],
         do:
@@ -263,100 +280,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
       )
     end
 
-    defp mcp_add_key(%ExRatatui.Event.Key{code: "esc"}, state, _ctx) do
-      :ok = Editor.replace(state.input, Map.get(state.tools.mcp_flow, :saved_draft, ""))
-      {:noreply, put_in(state.tools.mcp_flow.mode, :list)}
+    defp mcp_add_key(event, state, ctx) do
+      QuestionInteraction.handle(event, state, state.tools.mcp_flow.questionnaire, %{
+        edit: ctx.edit,
+        cancel: &cancel_add/1,
+        submit: &mcp_save(&1, &2, ctx),
+        validate: &MCPForm.validate/2,
+        next: &next_step/2
+      })
     end
 
-    defp mcp_add_key(%ExRatatui.Event.Key{code: code, modifiers: modifiers}, state, _ctx)
-         when code in ["left", "right", "tab", "back_tab"] do
-      by = if code in ["left", "back_tab"] or "shift" in modifiers, do: -1, else: 1
+    defp next_step(%{id: "transport"}, flow), do: MCPForm.expand_transport(flow)
+    defp next_step(_, flow), do: flow
 
-      questionnaire =
-        state.tools.mcp_flow.questionnaire
-        |> QuestionFlow.stash_editor(ExRatatui.textarea_get_value(state.input))
-        |> QuestionFlow.tab(by)
+    defp cancel_add(state) do
+      manager = state.tools.mcp_flow
+      state = Input.restore(state, manager.questionnaire)
 
-      {:noreply, mcp_add_update(state, questionnaire)}
-    end
-
-    defp mcp_add_key(%ExRatatui.Event.Key{code: code}, state, _ctx)
-         when code in ["up", "down"] do
-      questionnaire = state.tools.mcp_flow.questionnaire
-
-      if questionnaire.review? or QuestionFlow.current(questionnaire).type == "single_choice" do
-        by = if code == "up", do: -1, else: 1
-        {:noreply, mcp_add_update(state, QuestionFlow.move(questionnaire, by))}
-      else
-        {:noreply, state}
-      end
-    end
-
-    defp mcp_add_key(
-           %ExRatatui.Event.Key{code: "enter", modifiers: modifiers} = event,
-           state,
-           ctx
-         ) do
-      questionnaire = state.tools.mcp_flow.questionnaire
-
-      cond do
-        "shift" in modifiers ->
-          ctx.edit.(event, state)
-
-        questionnaire.review? ->
-          case QuestionFlow.choose(questionnaire) do
-            {:submit, complete} -> mcp_save(state, complete, ctx)
-            {_status, next} -> {:noreply, mcp_add_update(state, next)}
-          end
-
-        QuestionFlow.current(questionnaire).type == "single_choice" ->
-          # Only the transport choice changes which questions follow; the save
-          # scope is answered like any other.
-          transport? = QuestionFlow.current(questionnaire).id == "transport"
-
-          case QuestionFlow.choose(questionnaire) do
-            {:staged, next} when transport? ->
-              {:noreply, mcp_add_update(state, MCPForm.expand_transport(next))}
-
-            {_status, next} ->
-              {:noreply, mcp_add_update(state, next)}
-          end
-
-        true ->
-          mcp_add_text(state, questionnaire)
-      end
-    end
-
-    defp mcp_add_key(
-           event,
-           %{tools: %{mcp_flow: %{questionnaire: %{other?: true}}}} = state,
-           ctx
-         ),
-         do: ctx.edit.(event, state)
-
-    defp mcp_add_key(_event, state, _ctx), do: {:noreply, state}
-
-    defp mcp_add_text(state, questionnaire) do
-      question = QuestionFlow.current(questionnaire)
-
-      case MCPForm.text_answer(question.id, ExRatatui.textarea_get_value(state.input)) do
-        {:ok, value} ->
-          {:staged, next} = QuestionFlow.custom(questionnaire, value)
-          {:noreply, mcp_add_update(state, next)}
-
-        {:error, reason} ->
-          {:noreply, put_in(state.tools.mcp_flow.questionnaire.notice, reason)}
-      end
-    end
-
-    defp mcp_add_update(state, questionnaire) do
-      value =
-        if questionnaire.review? or not questionnaire.other?,
-          do: "",
-          else: QuestionFlow.other_text(questionnaire)
-
-      :ok = Editor.replace(state.input, value)
-      put_in(state.tools.mcp_flow.questionnaire, Map.put(questionnaire, :notice, nil))
+      {:noreply,
+       put_in(state.tools.mcp_flow, %{manager | mode: :list, questionnaire: nil, notice: nil})}
     end
 
     # The reviewed server goes where the person chose — their own settings
@@ -476,7 +418,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     # A change the manager sent off finished. The menus and the tool statuses
     # are refreshed whether or not the manager is still open; the manager, if
-    # it is, goes back to its list with the outcome as its notice. Replies
+    # it is, keeps a failed add open for correction. Replies
     # from another session or an earlier superseded request are ignored.
     @doc false
     @spec ui_result(
@@ -497,49 +439,63 @@ if Code.ensure_loaded?(ExRatatui.App) do
           statuses,
           tool_statuses
         ) do
-      state =
-        state
-        |> maybe_put_mcp_names(statuses)
-        |> maybe_put_tool_statuses(tool_statuses)
-
       flow = state.tools.mcp_flow
 
-      cond do
-        is_nil(flow) ->
-          {:noreply, state}
+      if stale?(flow, token) do
+        {:noreply, state}
+      else
+        state =
+          state
+          |> maybe_put_mcp_names(statuses)
+          |> maybe_put_tool_statuses(tool_statuses)
 
-        Map.get(flow, :pending_token) not in [nil, token] ->
-          {:noreply, state}
-
-        true ->
-          next_statuses = if is_list(statuses), do: statuses, else: flow.statuses
-          selected = min(flow.selected, max(length(next_statuses) - 1, 0))
-          withheld = if result == :ok, do: Map.get(flow, :withheld, []), else: []
-          notice = result_notice(action, result, next_statuses) <> exports(withheld)
-
-          updated =
-            %{
-              flow
-              | statuses: next_statuses,
-                selected: selected,
-                mode: :list,
-                busy?: false,
-                confirm_remove: nil,
-                confirm_delete: nil,
-                notice: notice
-            }
-            |> Map.delete(:withheld)
-            |> Map.delete(:pending_token)
-
-          if flow.mode == :add,
-            do: Editor.replace(state.input, Map.get(flow, :saved_draft, ""))
-
-          {:noreply, put_in(state.tools.mcp_flow, updated)}
+        finish(state, flow, action, result, statuses)
       end
     end
 
     def ui_result(state, _session, _token, _action, _result, _statuses, _tool_statuses),
       do: {:noreply, state}
+
+    defp stale?(nil, _), do: false
+    defp stale?(%{mode: :add} = flow, token), do: is_nil(token) or flow[:pending_token] != token
+    defp stale?(flow, token), do: flow[:pending_token] not in [nil, token]
+
+    defp finish(state, nil, _, _, _), do: {:noreply, state}
+
+    defp finish(state, %{mode: :add} = flow, action, {:error, _} = result, _) do
+      manager =
+        flow
+        |> Map.drop([:withheld, :pending_token])
+        |> Map.merge(%{busy?: false, notice: result_notice(action, result, flow.statuses)})
+
+      {:noreply, put_in(state.tools.mcp_flow, manager)}
+    end
+
+    defp finish(state, flow, action, result, statuses) do
+      next_statuses = if is_list(statuses), do: statuses, else: flow.statuses
+      selected = min(flow.selected, max(length(next_statuses) - 1, 0))
+      withheld = if result == :ok, do: Map.get(flow, :withheld, []), else: []
+      notice = result_notice(action, result, next_statuses) <> exports(withheld)
+
+      updated =
+        %{
+          flow
+          | statuses: next_statuses,
+            selected: selected,
+            mode: :list,
+            questionnaire: nil,
+            busy?: false,
+            confirm_remove: nil,
+            confirm_delete: nil,
+            notice: notice
+        }
+        |> Map.delete(:withheld)
+        |> Map.delete(:pending_token)
+
+      state = if flow.mode == :add, do: Input.restore(state, flow.questionnaire), else: state
+
+      {:noreply, put_in(state.tools.mcp_flow, updated)}
+    end
 
     defp maybe_put_mcp_names(state, statuses) when is_list(statuses),
       do: Choices.put_mcp_names(state, statuses)

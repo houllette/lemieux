@@ -9,6 +9,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
     alias Lemieux.TUI.Takeover
+    alias Lemieux.TUI.Wizard.View
+    alias Lemieux.TUI.WizardStyle
 
     @doc false
     @spec open(TUI.t()) :: TUI.t()
@@ -57,18 +59,26 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       body = Takeover.inner(area)
 
-      shown = max(body.height - 1, 1)
-      offset = max(state.modal.index - shown + 1, 0)
+      look = WizardStyle.for_state(state)
 
       rows =
-        for {{tier, description}, index} <-
-              state.modal.choices |> Enum.slice(offset, shown) |> Enum.with_index(offset) do
-          cursor = if index == state.modal.index, do: "› ", else: "  "
-          cursor <> String.capitalize(tier) <> " · " <> description
-        end
+        state.modal.choices
+        |> View.visible(state.modal.index, max(body.height - 1, 0))
+        |> Enum.with_index()
+        |> Enum.map(fn {{{tier, description}, index}, row} ->
+          item = %{label: String.capitalize(tier), description: description}
+          widget = WizardStyle.choice(item, index == state.modal.index, body.width, look)
+          {nil, widget, Takeover.rows(body, row, 1)}
+        end)
 
-      text = Enum.join(rows ++ ["Enter applies to the next request · Esc close"], "\n")
-      Takeover.frame(area, " Priority ") ++ [{%Paragraph{text: text}, body}]
+      footer = %Paragraph{text: "Enter applies to the next request · Esc close", style: look.hint}
+
+      View.render(
+        area,
+        " Priority ",
+        look,
+        rows ++ [{nil, footer, Takeover.rows(body, body.height - 1, 1)}]
+      )
     end
   end
 end

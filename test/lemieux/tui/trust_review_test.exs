@@ -49,6 +49,17 @@ defmodule Lemieux.TUI.TrustReviewTest do
         pending
       )
 
+    tiny = put_in(state.terminal, %{state.terminal | width: 24, height: 7})
+    assert press(tiny, "1").modal.kind == :trust
+    assert press(tiny, "enter").modal.kind == :trust
+    compact = put_in(state.terminal, %{state.terminal | width: 38, height: 12})
+    frame = %ExRatatui.Frame{width: 38, height: 12}
+    assert screen_at(compact, frame) =~ "1. Trust them and start them"
+    scrolled = press(compact, "page_down")
+    assert scrolled.modal.offset > 0
+    assert screen_at(scrolled, frame) =~ "3. Not now"
+    assert press(scrolled, "page_up").modal.offset == 0
+
     shown = screen(state)
 
     for control <- ["\e", "\a", "\r", "\u009b"] do

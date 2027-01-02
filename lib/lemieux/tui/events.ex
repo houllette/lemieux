@@ -13,14 +13,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Assistant
     alias Lemieux.TUI.Choices
     alias Lemieux.TUI.Composer
-    alias Lemieux.TUI.Editor
     alias Lemieux.TUI.Effects
     alias Lemieux.TUI.Followup
     alias Lemieux.TUI.Handoff
     alias Lemieux.TUI.MCPStatus
     alias Lemieux.TUI.Notify
     alias Lemieux.TUI.Pager
-    alias Lemieux.TUI.Pastes
     alias Lemieux.TUI.PlanPanel
     alias Lemieux.TUI.Policy
     alias Lemieux.TUI.QuestionFlow
@@ -34,6 +32,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.Transcript
     alias Lemieux.TUI.TranscriptPresentation
     alias Lemieux.TUI.Turn
+    alias Lemieux.TUI.Wizard.Input
     alias Lemieux.TUI.WriteDiff
 
     @typep reply :: {:noreply, TUI.t()} | {:stop, TUI.t()}
@@ -997,13 +996,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec open_question_flow(TUI.t(), map()) :: TUI.t()
     def open_question_flow(state, question) do
-      flow = QuestionFlow.new(question, Pastes.text(state))
-      :ok = ExRatatui.textarea_set_value(state.input, "")
-      Pastes.clear(put_in(state.tools.question_flow, flow))
+      {state, flow} = Input.open(state, QuestionFlow.new(question, ""))
+      put_in(state.tools.question_flow, flow)
     end
 
     defp clear_question_flow(%{tools: %{question_flow: %{call_id: id} = flow}} = state, id) do
-      :ok = Editor.replace(state.input, flow.draft)
+      state = Input.restore(state, flow)
       put_in(state.tools.question_flow, nil)
     end
 

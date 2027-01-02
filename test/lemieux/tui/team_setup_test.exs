@@ -45,6 +45,57 @@ defmodule Lemieux.TUI.TeamSetupTest do
     %{state: put_in(state.resume[:team_setup], setup), provider: provider}
   end
 
+  test "setup separates the prompt, error, hint and next action and marks reviewed values", ctx do
+    state = TeamSetup.open(ctx.state, "swarm", "")
+    cells = painted_cells(press(state, "enter"))
+    assert label_cell(cells, "What should the team").fg == :yellow
+    assert label_cell(cells, "Describe the outcome").fg == :gray
+    assert label_cell(cells, "Enter a goal").fg == :light_red
+    assert label_cell(cells, "[Next]").fg == :green
+    assert label_cell(cells, "[Cancel]").fg != :green
+
+    review =
+      Enum.reduce(1..6, type(state, "Investigate"), fn _, state -> press(state, "enter") end)
+
+    cells = painted_cells(review)
+    assert label_cell(cells, "Goal ·").fg == :yellow
+    assert label_cell(cells, "Investigate").fg == :green
+    assert label_cell(cells, "Lead proposes checks").fg == :gray
+    assert label_cell(cells, "› [Draft plan]").fg == :cyan
+  end
+
+  test "model pages clamp to the visible list and never wrap back to the same row", ctx do
+    start = TeamSetup.open(ctx.state, "orchestrated", "Test paging")
+    lead = Enum.reduce(1..4, start, fn _, state -> press(state, "enter") end)
+    first = press(lead, "page_up")
+    assert first.modal.selected == 0
+    last = press(first, "page_down")
+    assert last.modal.selected == 1
+    assert press(last, "page_down").modal.selected == 1
+  end
+
+  test "the compact catalog pages by the displayed rows and keeps a no-match search inert", ctx do
+    models =
+      for i <- 1..20 do
+        id = "test:route#{i}"
+        %{label: id, value: id, search: id}
+      end
+
+    state = ctx.state
+    state = put_in(state.catalog.team_model_choices, models)
+    start = TeamSetup.open(state, "orchestrated", "Test paging")
+    lead = Enum.reduce(1..4, start, fn _, state -> press(state, "enter") end)
+    compact = put_in(lead.terminal, %{lead.terminal | width: 38, height: 12}) |> press("page_up")
+    frame = %Frame{width: 38, height: 12}
+    count = Regex.scan(~r/test:route\d+/, screen_at(compact, frame)) |> length()
+    assert count > 0
+    assert press(compact, "page_down").modal.selected == count
+    empty = compact |> type("nomatch") |> press("down") |> press("enter")
+    assert screen_at(empty, frame) =~ "No matching models"
+    assert TUI.Wizard.current(empty.modal).id == :lead
+    refute_received {:start, _}
+  end
+
   test "resume restores the partial brief and opens at the first unanswered question", ctx do
     brief = %{"goal" => "Invoice search", "success" => "", "constraints" => "Offline"}
 
@@ -237,6 +288,11 @@ defmodule Lemieux.TUI.TeamSetupTest do
     assert screen(lead) =~ "Effort · default"
     high = click(lead, "[←]")
     assert screen_at(high, %Frame{width: 38, height: 12}) =~ "Effort · high"
+    cells = widget_cells(Modal.render(high, Screen.panes(high)))
+    assert label_cell(cells, "Effort ·").fg == :yellow
+    assert label_cell(cells, "high").fg == :green
+    assert label_cell(cells, "› test:model").fg == :cyan
+    assert :underlined in label_cell(cells, "Lead │ Members").modifiers
     other = press(high, "down")
     refute screen(other) =~ "[←]"
     assert screen(press(other, "up")) =~ "Effort · default"
@@ -356,7 +412,7 @@ defmodule Lemieux.TUI.TeamSetupTest do
   defp click(state, label) do
     {_, rect} =
       Enum.find(Modal.render(state, Screen.panes(state)), fn
-        {%ExRatatui.Widgets.Paragraph{text: text}, _} when is_binary(text) -> text =~ label
+        {%ExRatatui.Widgets.Paragraph{text: text}, _} -> rendered_text(text) =~ label
         _ -> false
       end)
 

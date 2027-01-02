@@ -8,11 +8,19 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.TUI.Takeover
+    alias Lemieux.TUI.Theme
     alias Lemieux.TUI.Window
+    alias Lemieux.TUI.Wizard.View
+    alias Lemieux.TUI.WizardStyle
 
     @doc "Draws the server panel above the transcript and input."
-    @spec render(flow :: map(), panes :: map(), accent :: term()) :: [{term(), Rect.t()}]
-    def render(%{mode: mode} = flow, panes, accent) when mode in [:tools, :tool] do
+    @spec render(flow :: map(), panes :: map(), accent :: term(), theme :: Theme.t()) :: [
+            {term(), Rect.t()}
+          ]
+    def render(flow, panes, accent, theme \\ Theme.default())
+
+    def render(%{mode: mode} = flow, panes, accent, theme) when mode in [:tools, :tool] do
+      look = WizardStyle.new(theme, accent)
       area = Takeover.area(panes, 24)
 
       body = %Rect{
@@ -26,10 +34,11 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       offset = inspection_offset(flow, length(rows), body.height)
       footer = %Rect{x: body.x, y: area.y + area.height - 2, width: body.width, height: 1}
 
-      Takeover.frame(area, " MCP · #{flow.inspection_name} ") ++
+      Takeover.frame(area, WizardStyle.block(" MCP · #{flow.inspection_name} ", look)) ++
         [
           {%Paragraph{text: Enum.slice(rows, offset, body.height)}, body},
           {%Paragraph{
+             style: look.hint,
              text:
                if(mode == :tool,
                  do: "↑↓ / PgUp/PgDn scroll · Esc tools",
@@ -39,7 +48,8 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
         ]
     end
 
-    def render(flow, panes, accent) do
+    def render(flow, panes, accent, theme) do
+      look = WizardStyle.new(theme, accent)
       height = min(max(length(flow.statuses) + 11, 15), 18)
       area = Takeover.area(panes, height)
 
@@ -52,14 +62,31 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
 
       footer = %Rect{x: area.x + 2, y: area.y + area.height - 2, width: body.width, height: 1}
 
-      Takeover.frame(area, " MCP servers ") ++
+      {body, notice} = server_notice(flow, body, footer, look)
+
+      Takeover.frame(area, WizardStyle.block(" MCP servers ", look)) ++
+        notice ++
         [
-          {%Paragraph{text: body(flow, accent, body.height), wrap: true}, body},
+          {%Paragraph{text: body(flow, look, body.height), wrap: true}, body},
           {%Paragraph{
+             style: look.hint,
              text:
                "↑↓ · Enter tools · r reconnect · o on/off · a add · d remove · Shift+D delete · Esc close"
            }, footer}
         ]
+    end
+
+    # A result can include both a path and export instructions. Reserve
+    # wrapped lines before laying out the list so its last rows cannot hide them.
+    defp server_notice(%{notice: nil}, body, _, _), do: {body, []}
+
+    defp server_notice(flow, body, footer, look) do
+      style = if flow.confirm_delete || flow.confirm_remove, do: look.warning, else: look.activity
+      lines = text_rows(flow.notice, body.width)
+      height = min(length(lines), max(body.height - 2, 1))
+      rect = %{footer | y: max(footer.y - height, 0), height: height}
+      body = %{body | height: max(rect.y - body.y, 0)}
+      {body, [{%Paragraph{text: flow.notice, wrap: true, style: style}, rect}]}
     end
 
     @doc false
@@ -183,26 +210,21 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
       |> Enum.map(&Line.new([Span.new(&1)]))
     end
 
-    defp body(%{statuses: []} = flow, _accent, _height),
-      do: "No MCP servers configured.\n\nPress a to add a server.#{notice(flow)}"
+    defp body(%{statuses: []}, _look, _height),
+      do: "No MCP servers configured.\n\nPress a to add a server."
 
-    defp body(flow, accent, height) do
-      heading = [Line.new([Span.new("Configured servers")]), Line.new([])]
-      visible_count = max(height - 6, 1)
-      offset = max(flow.selected - visible_count + 1, 0)
-      visible = Enum.slice(flow.statuses, offset, visible_count)
+    defp body(flow, look, height) do
+      heading = [Line.new([Span.new("Configured servers", style: look.prompt)]), Line.new([])]
 
       servers =
-        visible
-        |> Enum.with_index(offset)
+        flow.statuses
+        |> View.visible(flow.selected, max(height - 6, 1))
         |> Enum.map(fn {status, index} ->
-          selected? = flow.selected == index
-          marker = if(selected?, do: "›", else: " ")
-          style = if(selected?, do: %Style{fg: accent, modifiers: [:bold]}, else: %Style{})
+          {marker, style} = WizardStyle.selection(flow.selected == index, look)
           state = condition(status)
 
           Line.new([
-            Span.new("#{marker} #{status.name}", style: style),
+            Span.new("#{marker}#{status.name}", style: style),
             Span.new("  ·  #{status.transport}  ·  #{status.tool_count} tools#{state}")
           ])
         end)
@@ -221,35 +243,27 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     defp status_lines(flow) do
       selected = Enum.at(flow.statuses, flow.selected)
 
-      details =
-        case selected do
-          nil ->
-            []
+      case selected do
+        nil ->
+          []
 
-          %{enabled?: false} ->
-            [Line.new([]), Line.new([Span.new("Off for this session")])]
+        %{enabled?: false} ->
+          [Line.new([]), Line.new([Span.new("Off for this session")])]
 
-          %{status: :needs_auth} ->
-            [
-              Line.new([]),
-              Line.new([
-                Span.new("Waiting for you to sign in. Press r to open the authorization page.")
-              ])
-            ]
+        %{status: :needs_auth} ->
+          [
+            Line.new([]),
+            Line.new([
+              Span.new("Waiting for you to sign in. Press r to open the authorization page.")
+            ])
+          ]
 
-          %{error: error} when is_binary(error) ->
-            [Line.new([]), Line.new([Span.new("Connection error: #{error}")])]
+        %{error: error} when is_binary(error) ->
+          [Line.new([]), Line.new([Span.new("Connection error: #{error}")])]
 
-          _server ->
-            []
-        end
-
-      if flow.notice,
-        do: details ++ [Line.new([]), Line.new([Span.new(flow.notice)])],
-        else: details
+        _server ->
+          []
+      end
     end
-
-    defp notice(%{notice: nil}), do: ""
-    defp notice(%{notice: text}), do: "\n\n#{text}"
   end
 end

@@ -9,14 +9,24 @@ if Code.ensure_loaded?(ExRatatui.App) do
     prompt and sends its text, through the usual command and policy checks.
     """
 
-    alias ExRatatui.Style
     alias ExRatatui.Text.{Line, Span}
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.Conversation.Command.Prompts
     alias Lemieux.Conversation.Dispatch
     alias Lemieux.Tool.Escapes
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Composer, Editor, Keys, Modal, Responsive, Screen, Takeover, Width}
+
+    alias Lemieux.TUI.{
+      Composer,
+      Editor,
+      Keys,
+      Modal,
+      Responsive,
+      Screen,
+      Takeover,
+      Width,
+      WizardStyle
+    }
 
     @page_size 9
     @details 5
@@ -171,15 +181,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       body = Takeover.inner(area)
 
-      theme = Screen.theme(state)
+      look = WizardStyle.for_state(state)
 
       text =
         picker
         |> lines(body)
         |> Enum.take(body.height)
-        |> Enum.map(&line(&1, body.width, theme))
+        |> Enum.map(&line(&1, body.width, look))
 
-      Takeover.frame(area, " MCP prompts ") ++ [{%Paragraph{text: text}, body}]
+      Takeover.frame(area, WizardStyle.block(" MCP prompts ", look)) ++
+        [{%Paragraph{text: text}, body}]
     end
 
     defp area(%{choices: []}, panes), do: Takeover.area(panes, 4)
@@ -227,7 +238,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       rows ++ Enum.take(details, -max(height - shown - 2, 0)) ++ [search(picker), footer]
     end
 
-    defp line({row, selected?}, width, theme) do
+    defp line({row, selected?}, width, look) do
       # MCP.prompt_command/2 returns an ASCII identifier. Keep the end,
       # where commands on the same server usually differ, on narrow screens.
       available = max(width - 2, 0)
@@ -244,18 +255,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
           do: "  ·  " <> Responsive.fit(row.description, rest - 5),
           else: ""
 
-      name = if selected?, do: "› " <> command, else: "  " <> command
+      {marker, style} = WizardStyle.selection(selected?, look)
 
-      %Line{
-        style: %Style{bg: if(selected?, do: theme.blocks.code_bg)},
-        spans: [
-          %Span{
-            content: Responsive.fit(name, width),
-            style: %Style{fg: if(selected?, do: theme.voices.you, else: theme.text.plain)}
-          },
-          %Span{content: suffix, style: %Style{fg: theme.text.muted}}
-        ]
-      }
+      Line.new([
+        Span.new(Responsive.fit(marker <> command, width), style: style),
+        Span.new(suffix, style: look.hint)
+      ])
     end
 
     defp line(text, width, _theme),

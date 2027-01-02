@@ -32,7 +32,6 @@ if Code.ensure_loaded?(ExRatatui.App) do
     """
 
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
     alias ExRatatui.Text.Line
     alias ExRatatui.Text.Span
     alias ExRatatui.Widgets.Block
@@ -46,8 +45,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.History
     alias Lemieux.TUI.Keys
     alias Lemieux.TUI.Modal
+    alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Screen
+    alias Lemieux.TUI.Takeover
     alias Lemieux.TUI.Transcript
+    alias Lemieux.TUI.WizardStyle
 
     @choices [
       {:trusted, "Trust them and start them"},
@@ -88,7 +90,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     def checked(state, nil), do: History.answered(state, :trust)
 
     def checked(%TUI{modal: nil} = state, pending),
-      do: %{state | modal: %{kind: :trust, pending: pending, choice: 0}}
+      do: %{state | modal: %{kind: :trust, pending: pending, choice: 0, offset: 0}}
 
     # Something else holds the keyboard; the question waits for the next start
     # rather than stacking on top of it.
@@ -96,6 +98,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(ExRatatui.Event.Key.t(), TUI.t()) :: {:noreply, TUI.t()}
+    def key(%ExRatatui.Event.Key{kind: "repeat", code: code}, state)
+        when code in ["1", "2", "3"], do: {:noreply, state}
+
     def key(%ExRatatui.Event.Key{code: code} = event, state) do
       case {code, Keys.action(state.status.keys, event)} do
         {_code, :previous} ->
@@ -103,6 +108,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
         {_code, :next} ->
           {:noreply, move(state, 1)}
+
+        {_code, action} when action in [:page_up, :page_down] ->
+          {:noreply, scroll(state, action)}
 
         {digit, _action} when digit in ["1", "2", "3"] ->
           {:noreply, decide(state, String.to_integer(digit) - 1)}
@@ -167,6 +175,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
       do: put_in(state.modal.choice, Integer.mod(state.modal.choice + by, length(@choices)))
 
     defp decide(state, index) do
+      if index == 2 or usable?(Screen.panes(state)), do: choose(state, index), else: state
+    end
+
+    defp choose(state, index) do
       {decision, _label} = Enum.at(@choices, index)
       pending = state.modal.pending
       state = Modal.close(state)
@@ -211,9 +223,66 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @doc false
     @spec render(TUI.t(), map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
-      pending = state.modal.pending
-      theme = Screen.theme(state)
-      muted = %Style{fg: theme.text.muted}
+      look = WizardStyle.for_state(state)
+
+      if usable?(panes) do
+        review(state, panes, look)
+      else
+        area = Takeover.area(panes, 4)
+
+        Takeover.frame(area, WizardStyle.block(" MCP trust ", look)) ++
+          [
+            {%Paragraph{text: "Enlarge window · Esc defers", style: look.warning},
+             Takeover.tray_inner(area)}
+          ]
+      end
+    end
+
+    defp usable?(panes) do
+      area = Takeover.area(panes, 8)
+      area.height >= 8 and area.width >= 34
+    end
+
+    # Pin all three decisions below a scrollable description. A long command
+    # must never push the highlighted permission off the screen.
+    defp review(state, panes, look) do
+      {area, rows, shown} = layout(state, panes, look)
+      start = min(state.modal.offset, max(length(rows) - shown, 0))
+      lines = Enum.slice(rows, start, shown) ++ choices(state, look)
+      title = " Start this repository's MCP servers? "
+
+      hint =
+        if length(rows) > shown,
+          do: " PgUp/PgDn details · Esc defer ",
+          else: " ↑↓ choose · Enter confirm · Esc not now "
+
+      footer = %Block.Title{content: hint, position: :bottom, alignment: :right}
+      Modal.frame(area, %Paragraph{text: lines, wrap: false}, title, footer, look.warning.fg)
+    end
+
+    defp scroll(state, action) do
+      {_, rows, shown} = layout(state, Screen.panes(state), WizardStyle.for_state(state))
+      last = max(length(rows) - shown, 0)
+      by = if action == :page_up, do: -shown, else: shown
+      put_in(state.modal.offset, min(max(min(state.modal.offset, last) + by, 0), last))
+    end
+
+    defp layout(state, panes, look) do
+      width = max(panes.input.width - 4, 2)
+
+      rows =
+        state.modal.pending
+        |> details(look)
+        |> Enum.flat_map(fn line ->
+          Wrap.preserve(Enum.map(line.spans, &{&1.content, &1.style}), width)
+        end)
+
+      area = Takeover.area(panes, length(rows) + 2 + length(@choices))
+      {area, rows, max(area.height - 2 - length(@choices), 1)}
+    end
+
+    defp details(pending, look) do
+      muted = look.hint
 
       # `Lemieux.MCP.Trust.describe/1` is one description per server, in
       # order; the server itself is what the command line is quoted from.
@@ -240,10 +309,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
           [
             Line.new([
               Span.new("  • #{Sanitize.visible(server.name)}",
-                style: %Style{fg: theme.text.plain, modifiers: [:bold]}
+                style: look.prompt
               ),
-              Span.new(" · #{Sanitize.visible(server.transport)} · #{what}")
-            ])
+              Span.new(" · #{Sanitize.visible(server.transport)}")
+            ]),
+            Line.new([Span.new("    #{what}")])
             | env
           ]
         end)
@@ -257,52 +327,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
           _untrusted -> "#{file} declares MCP servers nobody has reviewed yet."
         end
 
-      choices =
-        @choices
-        |> Enum.with_index()
-        |> Enum.map(fn {{_decision, label}, index} ->
-          selected? = index == state.modal.choice
+      [
+        Line.new([Span.new(why)]),
+        Line.new([
+          Span.new("Starting them runs these commands and connects to these servers:",
+            style: muted
+          )
+        ]),
+        Line.new([])
+      ] ++
+        servers ++ [Line.new([])]
+    end
 
-          style =
-            if selected?, do: %Style{fg: Screen.accent(state), modifiers: [:bold]}, else: %Style{}
+    defp choices(state, look) do
+      @choices
+      |> Enum.with_index()
+      |> Enum.map(fn {{_decision, label}, index} ->
+        {marker, style} = WizardStyle.selection(index == state.modal.choice, look)
 
-          Line.new([
-            Span.new("#{if selected?, do: "›", else: " "} #{index + 1}. #{label}", style: style)
-          ])
-        end)
-
-      lines =
-        [
-          Line.new([Span.new(why)]),
-          Line.new([
-            Span.new("Starting them runs these commands and connects to these servers:",
-              style: muted
-            )
-          ]),
-          Line.new([])
-        ] ++
-          servers ++ [Line.new([])] ++ choices
-
-      height =
-        min(length(lines) + 4, max(panes.input.y + panes.input.height - panes.transcript.y, 6))
-
-      bottom = panes.input.y + panes.input.height
-      area = %Rect{x: panes.input.x, y: bottom - height, width: panes.input.width, height: height}
-
-      body = %Paragraph{
-        text: lines,
-        wrap: true
-      }
-
-      title = " Start this repository's MCP servers? "
-
-      footer = %Block.Title{
-        content: " ↑↓ choose · Enter confirm · Esc not now ",
-        position: :bottom,
-        alignment: :right
-      }
-
-      Modal.frame(area, body, title, footer, theme.voices.notice)
+        Line.new([
+          Span.new("#{marker}#{index + 1}. #{label}", style: style)
+        ])
+      end)
     end
   end
 end

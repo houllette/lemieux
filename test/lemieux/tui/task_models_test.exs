@@ -69,6 +69,10 @@ defmodule Lemieux.TUI.TaskModelsTest do
     assert screen(state) =~ "test:model"
     assert screen(state) =~ @other
     assert screen_at(state, %Frame{width: 38, height: 12}) =~ "› test:model"
+    cells = painted_cells(state)
+    assert label_cell(cells, "Search ·").fg == :yellow
+    assert label_cell(cells, "test:model").fg == :green
+    assert label_cell(cells, "› test:model").fg == :cyan
     state = state |> type("expert") |> press("enter") |> updated()
     assert Session.info(ctx.session).model == @other
     id = state.id
@@ -234,7 +238,7 @@ defmodule Lemieux.TUI.TaskModelsTest do
   defp click(state, label) do
     {_, rect} =
       Enum.find(TaskPanel.render(state, TUI.Screen.panes(state)), fn
-        {%ExRatatui.Widgets.Paragraph{text: text}, _} when is_binary(text) -> text =~ label
+        {%ExRatatui.Widgets.Paragraph{text: text}, _} -> rendered_text(text) =~ label
         _ -> false
       end)
 

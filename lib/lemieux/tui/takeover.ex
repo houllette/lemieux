@@ -55,12 +55,12 @@ if Code.ensure_loaded?(ExRatatui.Layout.Rect) do
     end
 
     @doc "Clears and frames a panel so other content can be drawn over it."
-    @spec frame(area :: Rect.t(), title :: String.t()) :: [{term(), Rect.t()}]
-    def frame(area, title) do
-      [
-        {%Clear{}, area},
-        {%Block{title: title, borders: [:all], border_type: :rounded}, area}
-      ]
-    end
+    @spec frame(area :: Rect.t(), title_or_block :: String.t() | Block.t()) :: [
+            {term(), Rect.t()}
+          ]
+    def frame(area, %Block{} = block), do: [{%Clear{}, area}, {block, area}]
+
+    def frame(area, title),
+      do: frame(area, %Block{title: title, borders: [:all], border_type: :rounded})
   end
 end

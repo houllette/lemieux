@@ -4,13 +4,25 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     alias ExRatatui.Event.{Key, Mouse, Paste}
     alias ExRatatui.Layout.Rect
-    alias ExRatatui.Style
     alias ExRatatui.Widgets.Paragraph
     alias Lemieux.CLI.Teams
     alias Lemieux.Session
     alias Lemieux.TUI
-    alias Lemieux.TUI.{Choices, Responsive, Screen, Takeover, TaskPanel, TeamModelChoices}
+
+    alias Lemieux.TUI.{
+      Choices,
+      ModelPicker,
+      Responsive,
+      Screen,
+      Takeover,
+      TaskPanel,
+      TeamModelChoices,
+      WizardStyle
+    }
+
     alias Lemieux.TUI.TaskPanel.View
+    alias Lemieux.TUI.Wizard.Input
+    alias Lemieux.TUI.Wizard.View, as: Controls
 
     @buttons [{:lead, "[m Lead model]"}, {:model, "[n New teammates]"}]
     @shown 8
@@ -65,17 +77,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
           state.session_view[:team_models] || %{lead: state.conversation.model, member: nil}
 
         current = current(models, target)
-        choices = matches(state, target, "")
-        index = Enum.find_index(choices, &(&1.value == current))
+        picker = ModelPicker.filter(state, target, current, "")
 
         form = %{
           kind: :team_model,
           session: state.session,
           target: target,
           current: current,
-          query: "",
-          choices: choices,
-          index: index
+          query: picker.query,
+          choices: picker.choices,
+          index: picker.index
         }
 
         put_in(state.modal, %{state.modal | form: form, notice: nil})
@@ -92,24 +103,41 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec key(event :: Key.t(), state :: TUI.t(), operation :: function()) :: {:noreply, TUI.t()}
-    def key(%Key{code: "esc"}, state, _operation), do: {:noreply, back(state)}
-
-    def key(%Key{code: "enter", kind: "press", modifiers: []}, state, operation),
-      do: {:noreply, choose(state, operation)}
-
-    def key(%Key{code: code, modifiers: mods}, state, _operation) do
+    def key(%Key{code: code, modifiers: mods} = event, state, operation) do
       next =
-        case code do
-          "up" -> move(state, -1)
-          "down" -> move(state, 1)
-          "page_up" -> move(state, -@shown)
-          "page_down" -> move(state, @shown)
-          "backspace" -> filter(state, String.slice(state.modal.form.query, 0..-2//1))
-          _ -> typed(state, code, mods)
+        case Input.action(event, state) do
+          :cancel ->
+            back(state)
+
+          :enter ->
+            choose(state, operation)
+
+          :up ->
+            move(state, -1)
+
+          :down ->
+            move(state, 1)
+
+          :page_up ->
+            move(state, -page_size(state))
+
+          :page_down ->
+            move(state, page_size(state))
+
+          :edit ->
+            typed(state, code, mods)
+
+          _ ->
+            state
         end
 
       {:noreply, next}
     end
+
+    defp page_size(state), do: max(geometry(Screen.panes(state)).list.height, 1)
+
+    defp typed(state, "backspace", _),
+      do: filter(state, String.slice(state.modal.form.query, 0..-2//1))
 
     defp typed(state, code, mods) do
       if mods in [[], ["shift"]] and String.length(code) == 1,
@@ -126,21 +154,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp filter(state, query) do
       form = state.modal.form
-      query = query |> String.slice(0, 256) |> String.replace(~r/[\p{C}]/u, " ")
-      choices = matches(state, form.target, query)
-
-      index =
-        if String.trim(query) == "",
-          do: Enum.find_index(choices, &(&1.value == form.current)),
-          else: 0
-
-      form = %{form | choices: choices, index: index, query: query}
+      form = Map.merge(form, ModelPicker.filter(state, form.target, form.current, query))
       put_in(state.modal, %{state.modal | form: form, notice: nil})
     end
 
     defp move(state, by) do
       form = state.modal.form
-      index = min(max((form.index || -1) + by, 0), max(length(form.choices) - 1, 0))
+      index = ModelPicker.move(form.index, length(form.choices), by)
       put_in(state.modal.form.index, index)
     end
 
@@ -165,7 +185,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         not Enum.any?(matches(state, form.target, choice.value), &(&1.value == choice.value)) ->
           put_in(state.modal.notice, View.describe({:model, :model_unavailable}))
 
-        geometry(form, Screen.panes(state)).rows == [] ->
+        not usable?(geometry(Screen.panes(state))) ->
           state
 
         choice.value == form.current ->
@@ -206,29 +226,28 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec area(panes :: map()) :: Rect.t()
-    def area(panes) do
-      tray = Takeover.tray(panes, @shown + 5)
-      if tray.height >= 6, do: tray, else: Takeover.area(panes, @shown + 5)
+    def area(panes), do: Controls.tray(panes, @shown + 5, 6)
+
+    defp geometry(panes) do
+      inner = panes |> area() |> Takeover.tray_inner()
+      list = Takeover.rows(inner, 2, max(inner.height - 3, 0))
+      %{inner: inner, list: list}
     end
 
-    defp geometry(form, panes) do
-      inner = panes |> area() |> Takeover.tray_inner()
-      shown = max(inner.height - 3, 0)
-      offset = max((form.index || 0) - shown + 1, 0)
-      rows = form.choices |> Enum.slice(offset, shown) |> Enum.with_index(offset)
-      list = Takeover.rows(inner, 2, shown)
-      %{inner: inner, rows: rows, list: list, offset: offset}
-    end
+    defp usable?(g), do: g.list.height > 0 and g.list.width >= 22
+
+    defp rows(form, g, look), do: ModelPicker.rows(form.choices, form.index, g.list, look)
 
     @doc false
     @spec mouse(event :: Mouse.t(), state :: TUI.t()) :: {:noreply, TUI.t()}
     def mouse(%Mouse{kind: "down", button: "left"} = event, state) do
-      g = geometry(state.modal.form, Screen.panes(state))
-      index = event.y - g.list.y
+      g = geometry(Screen.panes(state))
+      items = rows(state.modal.form, g, WizardStyle.for_state(state))
 
-      if Takeover.inside?(event, g.list) and index < length(g.rows),
-        do: {:noreply, put_in(state.modal.form.index, g.offset + index)},
-        else: {:noreply, state}
+      case Controls.hit(items, event) do
+        {:option, index} -> {:noreply, put_in(state.modal.form.index, index)}
+        _ -> {:noreply, state}
+      end
     end
 
     def mouse(%Mouse{kind: "scroll_up"}, state), do: {:noreply, move(state, -1)}
@@ -238,41 +257,56 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp title(:lead), do: "Lead model"
     defp title(:model), do: "New teammates"
 
-    defp footer(%{modal: %{operation: token}}) when not is_nil(token), do: "Changing model…"
-    defp footer(%{conversation: %{busy?: true}}), do: View.describe({:model, :busy})
-    defp footer(%{modal: %{notice: notice}}) when is_binary(notice), do: notice
-    defp footer(_), do: "↑↓ Choose · Enter apply · Esc back"
+    defp footer(%{modal: %{operation: token}}, look) when not is_nil(token),
+      do: {"Changing model…", look.activity}
+
+    defp footer(%{conversation: %{busy?: true}}, look),
+      do: {View.describe({:model, :busy}), look.warning}
+
+    defp footer(%{modal: %{notice: notice}}, look) when is_binary(notice),
+      do: {notice, look.error}
+
+    defp footer(state, look),
+      do: {"↑↓ Choose · #{Input.submit_label(state)} apply · Esc back", look.hint}
 
     @doc false
     @spec render(state :: TUI.t(), panes :: map()) :: [{term(), Rect.t()}]
     def render(state, panes) do
       form = state.modal.form
-      g = geometry(form, panes)
-      theme = Screen.theme(state)
+      g = geometry(panes)
+      look = WizardStyle.for_state(state)
+      width = g.inner.width
 
       heading =
         if form.target == :model,
           do: "New teammates · existing members keep their models",
           else: "Lead model"
 
-      header = ["Current · #{form.current || "loading…"}", "Search · #{form.query}▏"]
-      rows = if form.choices == [], do: [{%{label: "No matching models"}, -1}], else: g.rows
+      items =
+        if usable?(g) do
+          current =
+            WizardStyle.field(
+              "Current · ",
+              form.current || "loading…",
+              width,
+              look.prompt,
+              look.answer
+            )
 
-      labels =
-        Enum.map(rows, fn {choice, i} ->
-          if i == form.index, do: "› " <> choice.label, else: "  " <> choice.label
-        end)
+          search = ModelPicker.search(form.query, width, look)
+          {message, style} = footer(state, look)
+          status = %Paragraph{text: Responsive.fit(message, width), style: style}
 
-      lines = header ++ labels ++ [footer(state)]
-
-      widgets =
-        for {text, row} <- Enum.with_index(lines), row < g.inner.height do
-          colour = if String.starts_with?(text, "› "), do: theme.voices.you
-          label = Responsive.fit(text, g.inner.width)
-          {%Paragraph{text: label, style: %Style{fg: colour}}, Takeover.rows(g.inner, row, 1)}
+          [
+            {nil, current, Takeover.rows(g.inner, 0, 1)},
+            {nil, search, Takeover.rows(g.inner, 1, 1)},
+            {nil, status, Takeover.rows(g.inner, g.inner.height - 1, 1)}
+          ] ++ rows(form, g, look)
+        else
+          [{nil, %Paragraph{text: "Enlarge window · Esc back", style: look.warning}, g.inner}]
         end
 
-      Takeover.frame(area(panes), " #{heading} ") ++ widgets
+      Controls.render(area(panes), " #{heading} ", look, items)
     end
   end
 end
