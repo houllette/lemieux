@@ -28,6 +28,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       standing_rule: "Always"
     }
 
+    @doc "Prepare feedback questions from the shared dialogue and its eligible entries."
     @spec new(dialogue :: Dialogue.t(), origin :: tuple()) :: map()
     def new(dialogue, origin) do
       questions =
@@ -102,6 +103,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         else: entries
     end
 
+    @doc "Display the current answer using the selected option's human-readable label."
     @spec value(flow :: map(), question :: map()) :: String.t()
     def value(flow, question) do
       case flow.answers[question.id] do
@@ -111,6 +113,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Find an answer by number, ID or excerpt without advancing to the next field."
     @spec select(flow :: map(), query :: String.t()) :: map()
     def select(flow, query) do
       query = query |> String.slice(0, 80) |> String.downcase()
@@ -140,6 +143,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Validate edited text or store the highlighted option before continuing."
     @spec validate(flow :: map()) :: map()
     def validate(%{other?: true} = flow) do
       text = ExRatatui.textarea_get_value(flow.editor)

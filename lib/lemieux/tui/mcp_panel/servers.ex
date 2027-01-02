@@ -10,6 +10,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.{Responsive, RichText, Screen, Takeover, WizardStyle}
     alias Lemieux.TUI.Wizard.{Input, View}
 
+    @doc "Measure the current server list and review using the active submit binding."
     @spec current(state :: TUI.t()) :: map()
     def current(state) do
       layout(
@@ -20,6 +21,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       )
     end
 
+    @doc "Reserve space for the server actions before paging the list or confirmation."
     @spec layout(flow :: map(), panes :: map(), look :: WizardStyle.t(), key :: String.t()) ::
             map()
     def layout(flow, panes, look, key) do
@@ -164,6 +166,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp style(action, look) when action in [:remove, :delete], do: look.warning
     defp style(_, look), do: look.activity
 
+    @doc "Whether the panel is reviewing a removal from the session or saved configuration."
     @spec confirming?(flow :: map()) :: boolean()
     def confirming?(flow), do: not is_nil(flow.confirm_delete) or not is_nil(flow.confirm_remove)
 

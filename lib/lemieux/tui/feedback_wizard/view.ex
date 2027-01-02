@@ -10,6 +10,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.{Input, View}
 
+    @doc "Place the current question, saved answers or review and the available actions."
     @spec build(state :: TUI.t(), panes :: map()) :: map()
     def build(%{modal: m} = state, panes) do
       area = Takeover.area(panes, height(m, panes.input.width))
@@ -216,9 +217,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Draw feedback controls with the editor and review at the measured offsets."
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, " #{view.title} ", view.look, view.items)
 
+    @doc "Resolve a feedback action or a cursor position in the note editor."
     @spec hit(view :: map(), event :: map()) :: term()
     def hit(view, event), do: View.hit(view.items, event)
   end

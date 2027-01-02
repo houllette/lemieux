@@ -9,6 +9,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.{Responsive, Takeover, Width, WizardStyle}
     alias Lemieux.TUI.Wizard.{Input, View}
 
+    @doc "Measure an action and the rows left for choices after fixed controls and borders."
     @spec layout(
             state :: TUI.t(),
             panes :: map(),
@@ -35,6 +36,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
     end
 
+    @doc "Place a visible slice of choices while retaining their original selection indices."
     @spec choices(
             view :: map(),
             rows :: list(),
@@ -52,6 +54,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end)
     end
 
+    @doc "Add the visible action and as many whole key hints as the footer can show."
     @spec finish(
             view :: map(),
             items :: [View.item()],
@@ -82,6 +85,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{view | items: items ++ [button, label]}
     end
 
+    @doc "Draw the labeled picker using its measured controls."
     @spec render(view :: map(), title :: String.t()) :: list()
     def render(view, title), do: View.render(view.area, " #{title} ", view.look, view.items)
   end

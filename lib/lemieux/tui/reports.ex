@@ -12,6 +12,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @type result :: {:panel, [{String.t(), [map()]}]} | {:rows, list()} | {:error, String.t()}
 
+    @doc "Open a cancellable loading view and collect the report outside the input loop."
     @spec read(state :: TUI.t(), title :: String.t(), work :: (-> result())) :: TUI.t()
     def read(state, title, work) do
       app = self()

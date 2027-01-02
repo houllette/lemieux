@@ -5,6 +5,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.{Contribution, Session, TUI}
     alias Lemieux.TUI.{CommandResult, Reports, Screen}
 
+    @doc "Load extension status and the actions permitted by this session's policy."
     @spec open(state :: TUI.t()) :: TUI.t()
     def open(%{session: nil} = state),
       do: CommandResult.put(state, "Extensions", "No session is running", tone: :warning)

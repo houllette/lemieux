@@ -18,11 +18,13 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
             hint: String.t() | nil
           }
 
+    @doc "Append a local answer with optional fields, a hint and a warning tone."
     @spec put(state :: map(), label :: String.t(), value :: String.t(), opts :: keyword()) ::
             map()
     def put(state, label, value, opts \\ []),
       do: Transcript.append_rows(state, [row(label, value, opts)])
 
+    @doc "Build a printable command row for one answer or a group of related results."
     @spec row(label :: String.t(), value :: String.t(), opts :: keyword()) :: {:command, result()}
     def row(label, value, opts \\ []) do
       fields =
@@ -41,6 +43,7 @@ if Code.ensure_loaded?(ExRatatui.Text.Line) do
        }}
     end
 
+    @doc "Align the fields at the current cell width, stacking wide labels above values."
     @spec lines(result :: result(), width :: pos_integer(), theme :: Theme.t()) :: [
             ExRatatui.Text.Line.t()
           ]

@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI
     alias Lemieux.TUI.Reports
 
+    @doc "Compare instruction paths, showing the requested scope first without opening either file."
     @spec open(state :: TUI.t(), host :: Dispatch.t(), scope :: :personal | :project) :: TUI.t()
     def open(state, host, scope) do
       Reports.read(state, "Memory", fn ->

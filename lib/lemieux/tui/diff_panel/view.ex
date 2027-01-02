@@ -6,6 +6,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.{Art, Responsive, RichText, Screen, Takeover}
     alias Lemieux.TUI.Wizard.{Picker, View}
 
+    @doc "Reserve the selected path and footer before sizing the file or patch viewport."
     @spec layout(state :: TUI.t(), panes :: map()) :: map()
     def layout(%{modal: modal} = state, panes) do
       action = action(modal)
@@ -20,13 +21,16 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp action(%{selected: path}),
       do: if(String.ends_with?(path, "/"), do: "Toggle", else: "Patch")
 
+    @doc "Measure the current viewport for paging, scrolling and hit testing."
     @spec page(state :: TUI.t()) :: map()
     def page(state), do: layout(state, Screen.panes(state))
 
+    @doc "Render the selected patch at the same width used to clamp its scroll offset."
     @spec patch(state :: TUI.t(), view :: map()) :: list()
     def patch(state, view),
       do: RichText.lines(state.modal.preview, max(view.body.width, 1), Screen.theme(state))
 
+    @doc "Draw the working tree, literal file list or selected patch."
     @spec render(state :: TUI.t(), panes :: map()) :: list()
     def render(state, panes) do
       view = layout(state, panes)
@@ -37,6 +41,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp title(%{files: []}), do: "/diff · Working tree"
     defp title(modal), do: "/diff · " <> modal.notice
 
+    @doc "Translate a click into a picker action or a position relative to the file tree."
     @spec hit(state :: TUI.t(), event :: map()) :: term()
     def hit(state, event) do
       view = state |> page() |> content(state)

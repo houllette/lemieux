@@ -64,6 +64,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       end
     end
 
+    @doc "Route immediate host messages to labeled rows in the local transcript."
     @spec labeled(host :: Dispatch.t(), label :: String.t()) :: Dispatch.t()
     def labeled(host, label), do: %{host | say: &CommandResult.put(&1, label, &2)}
 
@@ -84,6 +85,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       }
     end
 
+    @doc "Show a completed command's reply only in the session that requested it."
     @spec answer(state :: TUI.t(), reply :: tuple()) :: TUI.t()
     def answer(%{session: session, id: id} = state, {{session, id}, label, text}),
       do: CommandResult.put(state, label, text)

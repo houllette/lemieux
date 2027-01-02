@@ -9,6 +9,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias Lemieux.TUI.RichText.Wrap
     alias Lemieux.TUI.Wizard.{Input, View}
 
+    @doc "Measure visible report rows, detail pages and actions for the available width."
     @spec build(state :: TUI.t(), panes :: map()) :: map()
     def build(%{modal: %{loading: message} = m} = state, panes) do
       area = Takeover.area(panes, 5)
@@ -300,9 +301,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp navigation(_, %{compact?: true}), do: ["↑↓ select", "→ details"]
     defp navigation(_, _), do: ["PgUp/PgDn", "→ details"]
 
+    @doc "Draw the report at its measured list and detail offsets."
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, view.title, view.look, view.items)
 
+    @doc "Resolve a click against visible sections, rows, details and footer actions."
     @spec hit(view :: map(), event :: map()) :: term()
     def hit(view, event), do: View.hit(view.items, event)
   end

@@ -21,6 +21,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       full_auto: "Run without approval prompts. Deny rules still apply."
     }
 
+    @doc "Show the active mode first, with remembered rules and the current sandbox status."
     @spec open(state :: TUI.t(), host :: Dispatch.t()) :: TUI.t()
     def open(state, %{permissions: nil}) do
       CommandResult.put(state, "Permissions", "Off · tool calls run without asking",

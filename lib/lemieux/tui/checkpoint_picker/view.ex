@@ -48,6 +48,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         Enum.map(report.conflicts ++ report.unrestorable, & &1.path)
     end
 
+    @doc "Lay out the turn selector or file review and decide if confirmation is visible."
     @spec build(state :: TUI.t(), panes :: map()) :: map()
     def build(%{modal: m} = state, panes) do
       area = Takeover.area(panes, height(m))
@@ -281,9 +282,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     defp scrollbar(_, _, _, _), do: []
 
+    @doc "Draw the checkpoint view using the same rectangles as pointer input."
     @spec render(view :: map()) :: list()
     def render(view), do: View.render(view.area, " #{view.title} ", view.look, view.items)
 
+    @doc "Resolve a click against visible checkpoint controls, including the final page."
     @spec hit(view :: map(), event :: map()) :: term()
     def hit(view, event), do: View.hit(view.items, event)
   end
