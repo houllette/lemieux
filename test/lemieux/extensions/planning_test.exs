@@ -24,6 +24,30 @@ defmodule Lemieux.Extensions.PlanningTest do
     %{session: session, provider: provider, harness: harness}
   end
 
+  test "a brief is validated, survives task edits and stays behind on unrelated work", ctx do
+    brief = %{"goal" => "Find invoices", "success" => "", "constraints" => "Keep the API"}
+    capture = %{"action" => "new", "brief" => brief, "tasks" => []}
+    assert {:ok, draft} = Planning.Tool.run(capture, %{session: ctx.session})
+    assert draft.structured_content["plan"]["brief"] == brief
+
+    for bad <- [
+          nil,
+          %{},
+          %{brief | "goal" => " "},
+          %{brief | "success" => String.duplicate("é", 2049)},
+          Map.put(brief, "extra", "hidden")
+        ] do
+      assert {:error, _} = Planning.Tool.run(%{capture | "brief" => bad}, %{session: ctx.session})
+    end
+
+    assert {:ok, %{revision: 2, value: %{"brief" => ^brief}} = plan} =
+             Planning.set(ctx.session, [%{"title" => "Check search", "status" => "pending"}])
+
+    assert Planning.summary(plan) =~ "Scope: Keep the API"
+    assert {:ok, fresh} = Planning.new(ctx.session, [])
+    refute Map.has_key?(fresh.value, "brief")
+  end
+
   test "optional subtasks retain identity, progress and durable hierarchy", ctx do
     children =
       for n <- 1..4,
@@ -490,7 +514,10 @@ defmodule Lemieux.Extensions.PlanningTest do
     :ok = Session.prompt(ctx.session, "continue")
     assert_receive {:lemieux, ^id, {:finished, :stop}}
     [request] = Scripted.requests(ctx.provider)
-    projection = List.last(request.entries).payload["text"]
+    assert [prompt, draft] = Enum.take(request.entries, -2)
+    assert prompt.payload["text"] == "continue"
+    assert draft.meta["synthetic"]
+    projection = draft.payload["text"]
     assert projection =~ "Plan revision 2"
     assert projection =~ "Exercise reconnect cleanup"
     assert projection =~ "t2 [in_progress] Fix the transport"

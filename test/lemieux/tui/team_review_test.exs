@@ -47,6 +47,16 @@ defmodule Lemieux.TUI.TeamReviewTest do
     assert typed(press(review, "esc")) == "a draft"
   end
 
+  test "a resumed review distinguishes original efforts from live defaults" do
+    state = state()
+    state = put_in(state.session_view.team_review.spec[:lead_effort], "medium")
+    state = put_in(state.session_view.team_review.spec[:member_effort], "high")
+    text = screen(TeamReview.restore(state))
+    assert text =~ "Lead effort changed from medium to default"
+    assert text =~ "Member effort changed from high to role defaults"
+    refute text =~ "test:worker · high"
+  end
+
   test "click and keyboard review require an explicit confirmation on a visible plan" do
     state = TeamReview.restore(state())
     assert screen(state) =~ "Report cold and warm p99"

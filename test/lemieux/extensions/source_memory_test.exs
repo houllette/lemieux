@@ -2,7 +2,7 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
   use ExUnit.Case, async: true
 
   alias Lemieux.{Contract, Entry, Harness, Request, Session}
-  alias Lemieux.Extensions.SourceMemory
+  alias Lemieux.Extensions.{Planning, SourceMemory}
   alias Lemieux.Extensions.SourceMemory.Index
   alias Lemieux.Providers.Scripted
 
@@ -36,6 +36,24 @@ defmodule Lemieux.Extensions.SourceMemoryTest do
     entry = Enum.find(seed.entries, &(&1.type == :user))
     :ok = Index.put(index, "project", seed.session_id, entry, %{key: @key, excerpt: @fact})
     Map.merge(c, %{source: entry, origin: seed.session_id})
+  end
+
+  test "only trailing plan reminders are transparent when locating a recall trigger" do
+    prompt = Entry.new(:user, %{"text" => @task})
+    result = Entry.new(:tool_result, %{"name" => "read", "output" => "observed"})
+    request = Request.new("test:model", entries: [prompt, result])
+    projected = request |> Planning.project_context("draft") |> Planning.project_context("owners")
+    assert SourceMemory.recent(projected.entries) == [result, prompt]
+
+    reminder = List.last(projected.entries)
+
+    for barrier <- [
+          %{reminder | seq: 9},
+          %{reminder | meta: %{"synthetic" => true}},
+          %{reminder | meta: %{"continuity_withheld" => true}}
+        ] do
+      assert [^barrier, ^prompt] = SourceMemory.recent([prompt, barrier, reminder])
+    end
   end
 
   test "a registered task gets the authorized revision; the receipt identifies the final request",

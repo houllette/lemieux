@@ -14,6 +14,8 @@ defmodule Lemieux.Extensions.Planning.Tool do
   @behaviour Lemieux.Tool
 
   alias Lemieux.Extensions.Planning
+  alias Lemieux.Extensions.Planning.Brief
+  alias Lemieux.Extensions.Workflow
   alias Lemieux.Tool.Result
 
   @impl true
@@ -29,8 +31,10 @@ defmodule Lemieux.Extensions.Planning.Tool do
   def description,
     do:
       "Keep a plan for multi-step work, and finish its tasks before you end your turn " <>
-        "unless the person asked you to stop sooner: a plan with open tasks says the work " <>
-        "is not done. Choose useful granularity from the work, with no fixed task count. " <>
+        "unless the person asked you to stop sooner or you are planning for approval. " <>
+        "During execution, a plan with open tasks says the work is not done. " <>
+        "In collaborative planning, save the outcome in brief and leave proposed tasks pending. " <>
+        "Choose useful granularity from the work, with no fixed task count. " <>
         "Treat the initial plan as provisional: after discovery, add, split, remove or " <>
         "revise tasks to reflect concrete obligations you uncovered, rather than only " <>
         "advancing the original statuses. Avoid trivial steps and needless plan churn. " <>
@@ -53,6 +57,7 @@ defmodule Lemieux.Extensions.Planning.Tool do
       "required" => ["action"],
       "properties" => %{
         "action" => %{"type" => "string", "enum" => ~w(new set list create update reopen delete)},
+        "brief" => Brief.schema(),
         "tasks" => %{
           "type" => "array",
           "description" => "For new or set: the complete plan, in order.",
@@ -107,38 +112,40 @@ defmodule Lemieux.Extensions.Planning.Tool do
     }
 
   @impl true
-  def run(%{"action" => "list"}, context), do: result(Planning.read(context.session))
+  def run(%{"action" => "list"}, context),
+    do: result(Planning.read(context.session), context.session)
 
-  def run(%{"action" => "new", "tasks" => tasks}, context) when is_list(tasks),
-    do: result(Planning.new(context.session, tasks))
+  def run(%{"action" => action, "tasks" => tasks} = command, context)
+      when action in ~w(new set) and is_list(tasks),
+      do: result(Planning.replace(context.session, command), context.session)
 
   def run(%{"action" => "new"}, _context),
     do: {:error, "new needs tasks: the fresh plan as a list of titles and statuses"}
-
-  def run(%{"action" => "set", "tasks" => tasks}, context) when is_list(tasks),
-    do: result(Planning.set(context.session, tasks))
 
   def run(%{"action" => "set"}, _context),
     do: {:error, "set needs tasks: the complete plan as a list of titles and statuses"}
 
   def run(%{"revision" => revision} = command, context)
       when is_integer(revision) and revision >= 0,
-      do: result(Planning.update(context.session, revision, command))
+      do: result(Planning.update(context.session, revision, command), context.session)
 
   def run(_args, _context),
     do:
       {:error,
        "use set with the whole list, or give the revision from list for a single-task change"}
 
-  defp result({:ok, document}),
-    do:
-      {:ok,
-       Result.new(Planning.summary(document),
-         structured_content: %{
-           "revision" => document.revision,
-           "plan" => document.value
-         }
-       )}
+  defp result({:ok, document}, session) do
+    # A brief survives approval. Record the phase with the receipt so that
+    # replay can tell a proposal from the same steps awaiting execution.
+    draft =
+      match?(
+        {:ok, %{value: %{"phase" => "planning", "discovery" => true}}},
+        Workflow.read(session)
+      )
 
-  defp result({:error, reason}), do: {:error, "plan unchanged: #{inspect(reason)}"}
+    data = %{"revision" => document.revision, "plan" => document.value, "draft" => draft}
+    {:ok, Result.new(Planning.summary(document), structured_content: data)}
+  end
+
+  defp result({:error, reason}, _session), do: {:error, "plan unchanged: #{inspect(reason)}"}
 end

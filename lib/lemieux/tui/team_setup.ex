@@ -17,6 +17,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
       Editor,
       Lifecycle,
       Modal,
+      PlanPanel,
       QuestionFlow,
       Screen,
       TeamLaunch,
@@ -29,10 +30,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
       %{id: "orchestrated", label: "Orchestrated · lead assigns work"},
       %{id: "swarm", label: "Swarm · members claim open work"}
     ]
-    @questions [
+    @brief [
       %{question_id: :goal, question: "Goal", type: "text"},
       %{question_id: :success, question: "Done", type: "text"},
-      %{question_id: :constraints, question: "Scope", type: "text"},
+      %{question_id: :constraints, question: "Scope", type: "text"}
+    ]
+    @steps %{question_id: :steps, question: "Steps", type: "text"}
+    @choices [
       %{question_id: :mode, question: "Mode", allow_other?: false},
       %{question_id: :lead, question: "Lead", allow_other?: false},
       %{question_id: :member, question: "Members", allow_other?: false}
@@ -81,8 +85,15 @@ if Code.ensure_loaded?(ExRatatui.App) do
     @spec open(state :: TUI.t(), mode :: String.t(), goal :: String.t()) :: TUI.t()
     def open(state, mode, goal) do
       if available?(state, mode) do
-        inputs = Map.new([:goal, :success, :constraints], &{&1, ExRatatui.textarea_new()})
-        :ok = Editor.replace(inputs.goal, goal)
+        values = initial_values(state, goal)
+        fields = if Map.has_key?(values, :steps), do: @brief ++ [@steps], else: @brief
+
+        inputs =
+          Map.new(fields, fn %{question_id: id} ->
+            editor = ExRatatui.textarea_new()
+            :ok = Editor.replace(editor, Map.get(values, id, ""))
+            {id, editor}
+          end)
 
         defaults = %{
           mode: mode,
@@ -91,21 +102,60 @@ if Code.ensure_loaded?(ExRatatui.App) do
         }
 
         flow =
-          %{questions: @questions}
+          %{questions: fields ++ @choices}
           |> QuestionFlow.new("")
           |> Map.merge(%{
             kind: :team_setup,
             session: state.session,
             inputs: inputs,
             defaults: defaults,
+            efforts: %{},
             query: "",
             notice: nil
           })
 
-        %{state | modal: flow}
+        prefill(state, flow, fields, values)
       else
         state
       end
+    end
+
+    # A composer draft is an explicit goal. Only an empty launch imports a
+    # planning conversation. Nothing is sent until the wizard is confirmed.
+    defp initial_values(%{session_view: %{planning: %{} = workflow}} = state, "") do
+      draft = PlanPanel.draft(state)
+      brief = draft.brief || %{}
+
+      values = %{
+        goal: brief["goal"] || workflow["topic"] || "",
+        success: brief["success"] || "",
+        constraints: brief["constraints"] || ""
+      }
+
+      steps =
+        for task <- draft.tasks, task["status"] != "completed" do
+          if(task["parent_id"], do: "  - ", else: "- ") <> task["title"]
+        end
+
+      if steps == [], do: values, else: Map.put(values, :steps, Enum.join(steps, "\n"))
+    end
+
+    defp initial_values(_state, goal), do: %{goal: goal}
+
+    defp prefill(state, flow, _fields, values) when map_size(values) == 1,
+      do: %{state | modal: flow}
+
+    defp prefill(state, flow, fields, values) do
+      # Stop at the first gap so a partial brief never skips a question.
+      answered =
+        Enum.take_while(fields, fn %{question_id: id} ->
+          String.trim(values[id]) != "" and byte_size(values[id]) <= TeamPlan.limit(id)
+        end)
+
+      answers =
+        Map.new(answered, fn %{question_id: id} -> {id, %{"text" => String.trim(values[id])}} end)
+
+      visit(state, QuestionFlow.tab(%{flow | answers: answers}, length(answered)))
     end
 
     @doc false
@@ -132,6 +182,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       put_in(state.modal.notice, nil)
     end
+
+    defp handle_key(%Key{code: "left", modifiers: []}, state), do: cycle_effort(state, -1)
+    defp handle_key(%Key{code: "right", modifiers: []}, state), do: cycle_effort(state, 1)
 
     defp handle_key(%Key{code: code, modifiers: mods}, state) do
       case code do
@@ -183,7 +236,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp move(%{modal: %{other?: true}} = state, _), do: state
-    defp move(state, by), do: %{state | modal: QuestionFlow.move(state.modal, by)}
+    defp move(state, by), do: highlight(state, QuestionFlow.move(state.modal, by))
 
     defp back(%{modal: %{index: 0}} = state), do: state
     defp back(state), do: visit(state, QuestionFlow.tab(state.modal, -1))
@@ -237,10 +290,58 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       questions = List.update_at(flow.questions, flow.index, &%{&1 | options: options})
 
-      %{
-        state
-        | modal: %{flow | questions: questions, query: query, selected: selected, notice: nil}
-      }
+      highlight(state, %{
+        flow
+        | questions: questions,
+          query: query,
+          selected: selected,
+          notice: nil
+      })
+    end
+
+    # Keyboard, mouse and search can all change the highlighted route. A
+    # member following the lead must also reset when the lead model changes.
+    defp highlight(state, flow) do
+      case QuestionFlow.current(flow) do
+        %{id: id, options: options} when id in [:lead, :member] ->
+          option = if flow.selected >= 0, do: Enum.at(options, flow.selected)
+          effort = effort(state, flow, id, option)
+          %{state | modal: put_in(flow.efforts[id], effort)}
+
+        _ ->
+          %{state | modal: flow}
+      end
+    end
+
+    defp effort(_state, _flow, _id, nil), do: nil
+
+    defp effort(state, flow, id, %{id: choice}) do
+      lead = get_in(flow.answers, [:lead, "selected", Access.at(0)])
+      model = TeamModelChoices.effort_model(choice, lead)
+      levels = TeamModelChoices.efforts(state, model)
+
+      value =
+        case flow.efforts[id] do
+          %{model: ^model, choice: ^choice, value: previous} ->
+            if previous in levels, do: previous
+
+          _ ->
+            nil
+        end
+
+      %{model: model, choice: choice, levels: levels, value: value}
+    end
+
+    defp cycle_effort(%{modal: flow} = state, by) do
+      with %{id: id, options: [_ | _]} <- QuestionFlow.current(flow),
+           %{levels: [_ | _] = levels, value: value} <- flow.efforts[id] do
+        choices = [nil | levels]
+        index = Enum.find_index(choices, &(&1 == value))
+        next = Enum.at(choices, Integer.mod(index + by, length(choices)))
+        put_in(state.modal.efforts[id].value, next)
+      else
+        _ -> state
+      end
     end
 
     defp options(state, :mode, _), do: Enum.filter(@modes, &permitted?(state, &1.id))
@@ -259,6 +360,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
         Map.new(flow.answers, fn
           {id, %{"text" => text}} -> {id, text}
           {id, %{"selected" => [value]}} -> {id, value}
+        end)
+
+      spec =
+        Enum.reduce([lead: :lead_effort, member: :member_effort], spec, fn {id, field}, acc ->
+          if level = get_in(flow.efforts, [id, :value]), do: Map.put(acc, field, level), else: acc
         end)
 
       # TeamLaunch rechecks the session, policy and exact model IDs. Never
@@ -282,7 +388,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp click(state, :back), do: back(state)
     defp click(state, :next), do: advance(state)
     defp click(state, :draft), do: click(state, {:review, length(state.modal.questions)})
-    defp click(state, {:option, index}), do: put_in(state.modal.selected, index)
+    defp click(state, {:option, index}), do: highlight(state, %{state.modal | selected: index})
+    defp click(state, {:effort, by}), do: cycle_effort(state, by)
     defp click(state, {:review, index}), do: advance(put_in(state.modal.review_index, index))
 
     defp click(state, {:editor, rect, x, y}) do

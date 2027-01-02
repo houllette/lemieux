@@ -19,6 +19,9 @@ if Code.ensure_loaded?(ExRatatui.App) do
       success: {"What will prove it is done?", "Leave blank for the lead to propose checks."},
       constraints:
         {"Scope and limits (optional)", "What must stay unchanged? Include any access limits."},
+      steps:
+        {"Which proposed steps should the lead consider?",
+         "Edit the outline or clear it to let the lead choose the approach."},
       mode: {"Who assigns work?", "Either way, the lead plans and gives the final answer."},
       lead: {"Lead model", "This model drafts the plan and coordinates the work."},
       member: {"New teammates", "Use role defaults, follow the lead or pick one model."}
@@ -125,6 +128,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
         |> Enum.map(fn {question, index} ->
           selected = flow.review_index == index
           label = "#{question.text} · #{answer(question.id, flow.answers[question.id])}"
+          label = with_effort(label, flow.efforts[question.id], body.width - 2)
           option(label, selected, body, index - first, {:review, index}, accent)
         end)
 
@@ -134,6 +138,12 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp fields(flow, body, accent) do
       id = QuestionFlow.current(flow).id
       {prompt, hint} = @prompts[id]
+
+      hint =
+        if id == :mode and Map.has_key?(flow.inputs, :steps),
+          do: "Filled from your plan · Shift+Tab to edit the brief or steps.",
+          else: hint
+
       extra = if body.height >= 7 and body.width >= 55, do: [row(hint, body, 1)], else: []
       offset = length(extra) + 1
       space = Takeover.rows(body, offset, body.height - offset)
@@ -153,8 +163,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp field(flow, id, space, accent) do
-      search = if id == :mode, do: [], else: [row("Search · #{flow.query}▏", space, 0)]
-      offset = length(search)
+      controls = controls(flow, id, space, accent)
+      offset = if controls == [], do: 0, else: 2
       count = space.height - offset
       first = max(flow.selected - count + 1, 0)
       options = QuestionFlow.current(flow).options
@@ -174,8 +184,40 @@ if Code.ensure_loaded?(ExRatatui.App) do
           )
         end)
 
-      search ++ if(rows == [], do: [row("No matching models", space, offset)], else: rows)
+      controls ++ if(rows == [], do: [row("No matching models", space, offset)], else: rows)
     end
+
+    defp controls(_flow, :mode, _space, _accent), do: []
+
+    defp controls(flow, id, space, accent) do
+      search = row("Search · #{flow.query}▏", space, 0)
+      [search | effort_row(flow.efforts[id], space, accent)]
+    end
+
+    defp effort_row(%{levels: [_ | _], value: value}, space, accent) do
+      right = %{space | x: space.x + 4, width: 3}
+      label = %{space | x: space.x + 8, width: space.width - 8}
+
+      [
+        row("[←]", %{space | width: 3}, 1, {:effort, -1}, accent),
+        row("[→]", right, 1, {:effort, 1}, accent),
+        row("Effort · #{value || "default"}", label, 1, nil, accent)
+      ]
+    end
+
+    defp effort_row(%{choice: "auto"}, space, _accent),
+      do: [row("Effort · role defaults", space, 1)]
+
+    defp effort_row(%{levels: []}, space, _accent),
+      do: [row("Effort · no levels offered", space, 1)]
+
+    defp effort_row(nil, _, _), do: []
+
+    defp with_effort(label, %{value: level}, width) when is_binary(level) do
+      Responsive.fit(label, width - String.length(level) - 3) <> " · " <> level
+    end
+
+    defp with_effort(label, _, _), do: label
 
     defp label(%{id: "auto"}, width) when width < 50, do: "auto · role profile or lead"
     defp label(%{id: "lead"}, width) when width < 50, do: "lead · same model as lead"

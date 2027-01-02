@@ -11,6 +11,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
     alias ExRatatui.Event.Key
     alias ExRatatui.Layout.Rect
     alias ExRatatui.Widgets.{Block, Paragraph}
+    alias Lemieux.Extensions.Planning.Brief
     alias Lemieux.TUI
     alias Lemieux.TUI.{Keys, Modal, PlanPanel, RichText, Screen, Width}
 
@@ -59,7 +60,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
         wrap: false
       }
 
-      title = " Todo List · revision #{Map.get(state.session_view, :plan_revision, 0)} "
+      title =
+        if state.session_view.planning,
+          do: " Planning · read-only ",
+          else: " Todo List · revision #{Map.get(state.session_view, :plan_revision, 0)} "
 
       footer = %Block.Title{
         content: footer(state, area.width),
@@ -83,13 +87,44 @@ if Code.ensure_loaded?(ExRatatui.App) do
     end
 
     defp lines(state, area) do
-      rows =
-        Enum.map(state.session_view.plan || [], fn task ->
-          {:todo_item, task["id"], task["status"],
-           if(task["parent_id"], do: "↳ ", else: "") <> task["title"]}
-        end)
+      draft = PlanPanel.draft(state)
+      context = guidance(state.session_view.planning, draft) ++ Brief.lines(draft.brief)
+      header = for line <- context, part <- String.split(line, "\n"), do: {:lmx, part}
 
-      RichText.lines(rows, max(area.width - 4, 1), Screen.theme(state))
+      rows = Enum.map(draft.tasks, &task_row(&1, state.session_view.planning))
+      RichText.lines(header ++ rows, max(area.width - 4, 1), Screen.theme(state))
+    end
+
+    defp task_row(task, nil) do
+      title = if(task["parent_id"], do: "↳ ", else: "") <> task["title"]
+      {:todo_item, task["id"], task["status"], title}
+    end
+
+    defp task_row(task, _planning), do: {:lmx, PlanPanel.proposal(task)}
+
+    defp guidance(nil, _draft), do: []
+
+    defp guidance(workflow, %{tasks: [], brief: nil}) do
+      topic = if workflow["topic"], do: ["Topic: " <> workflow["topic"]], else: []
+
+      topic ++
+        [
+          "Tell the agent what you want to change. Reply in chat to refine the goal.",
+          "/team to open team setup · /plan end to leave"
+        ]
+    end
+
+    defp guidance(_workflow, draft) do
+      action =
+        if draft.tasks == [],
+          do: "Ask for steps when ready.",
+          else: "/plan approve to execute solo."
+
+      [
+        "Draft r#{draft.revision} · Reply in chat to revise. " <> action,
+        "/team to edit a team brief · /plan end to leave",
+        ""
+      ]
     end
 
     defp area(panes) do

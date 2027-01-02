@@ -153,6 +153,7 @@ defmodule Lemieux.CLI.Teams do
       {Team,
        [
          settings: settings(options, context.team_history.mode),
+         member_effort: member_effort(options, opts[:team_member_effort]),
          explicit: explicit?(options.given),
          guidance: guidance?(options, opts, context),
          commands: [Command.Team],
@@ -161,6 +162,13 @@ defmodule Lemieux.CLI.Teams do
          workspace: workspace
        ]}
     end
+  end
+
+  defp member_effort(_options, nil), do: nil
+
+  defp member_effort(options, level) do
+    model = options.given[:team_model]
+    {if(model == "lead", do: options.model, else: model), level}
   end
 
   defp settings(%{given: given, config: config}, recorded_mode \\ nil) do
@@ -178,11 +186,22 @@ defmodule Lemieux.CLI.Teams do
     if model = given[:team_model], do: Map.put(settings, "member_model", model), else: settings
   end
 
+  @type models :: %{
+          required(:lead) => String.t(),
+          required(:member) => String.t(),
+          optional(:member_effort) => String.t()
+        }
+
   @doc "Reads the live lead model and the policy for new teammates without starting a team."
-  @spec models(session :: pid()) :: %{lead: String.t(), member: String.t()}
+  @spec models(session :: pid()) :: models()
   def models(session) do
     context = Session.delegation_context(session)
-    %{lead: context.model, member: Policy.selection(lead_settings(session), context)}
+    policy = lead_policy(session)
+    models = %{lead: context.model, member: Policy.selection(policy.settings, context)}
+
+    if level = Policy.member_effort(policy, context),
+      do: Map.put(models, :member_effort, level),
+      else: models
   end
 
   @doc "The mode that will dispatch work, including an operator redirect after the original brief."
@@ -190,17 +209,17 @@ defmodule Lemieux.CLI.Teams do
   def planning_mode(session, fallback) do
     case Lemieux.Agent.Team.roster(session) do
       {:ok, %{"status" => status, "mode" => mode}} when status in ~w(running paused) -> mode
-      _ -> Map.get(lead_settings(session), "mode", fallback)
+      _ -> Map.get(lead_policy(session).settings, "mode", fallback)
     end
   end
 
-  defp lead_settings(session) do
-    Enum.find_value(Session.tools(session), %{}, &policy_settings/1)
+  defp lead_policy(session) do
+    Enum.find_value(Session.tools(session), %{settings: %{}}, &tool_policy/1)
   end
 
-  defp policy_settings(%Team.Tool{role: :lead, policy: policy}), do: policy.settings
-  defp policy_settings(%Override{tool: tool}), do: policy_settings(tool)
-  defp policy_settings(_), do: nil
+  defp tool_policy(%Team.Tool{role: :lead, policy: policy}), do: policy
+  defp tool_policy(%Override{tool: tool}), do: tool_policy(tool)
+  defp tool_policy(_), do: nil
 
   @doc """
   Chooses a tool-capable route for future team members on this live session.
@@ -214,7 +233,10 @@ defmodule Lemieux.CLI.Teams do
     # A person can choose a future member model while the lead waits for
     # approval. Only a dispatch or tool grant needs execution authority.
     with :ok <- equipped(session, ["team"]),
-         true <- available?(session, choice, discovered) do
+         context = Session.delegation_context(session),
+         next = put_in(context.choices[Policy], choice),
+         effort = Policy.member_effort(lead_policy(session), next),
+         true <- available?(context, choice, discovered, effort) do
       Session.set_delegation_choice(session, Policy, choice)
     else
       false -> {:error, :model_unavailable}
@@ -224,15 +246,18 @@ defmodule Lemieux.CLI.Teams do
     :exit, _ -> {:error, :session_unavailable}
   end
 
-  defp available?(_session, choice, _) when choice in ["lead", "auto"], do: true
+  defp available?(_context, choice, _, nil) when choice in ["lead", "auto"], do: true
 
-  defp available?(session, choice, discovered) do
-    context = Session.delegation_context(session)
+  defp available?(context, "lead", _, effort) do
+    effort in Provider.reasoning_efforts(context.provider, context.model)
+  end
 
+  defp available?(context, choice, discovered, effort) do
     with true <- Policy.member_model?(choice),
          false <- ModelSpec.default_selection?(choice),
          {:ok, provider, ^choice} <- RuntimeProvider.prepare(context.provider, choice) do
       offered?(provider, choice, [context.model | discovered]) and
+        (is_nil(effort) or effort in Provider.reasoning_efforts(provider, choice)) and
         Provider.validate_model(provider, choice, [Team.Tool.peer(self(), false)]) == :ok
     else
       _ -> false

@@ -3,15 +3,32 @@ defmodule Lemieux.CLI.TeamPlan do
 
   alias Lemieux.CLI.Teams
   alias Lemieux.Extensions.Planning
+  alias Lemieux.Extensions.Planning.Brief
   alias Lemieux.Extensions.Workflow
   alias Lemieux.Session
 
   @fields ~w(mode lead member goal success constraints)a
-  @limits %{lead: 256, member: 256, goal: 8192, success: 4096, constraints: 4096, feedback: 4096}
+  @optional ~w(steps lead_effort member_effort)a
+  @limits %{
+    lead: 256,
+    member: 256,
+    lead_effort: 32,
+    member_effort: 32,
+    steps: 24_576,
+    feedback: 4096
+  }
 
   @doc "The wizard and the durable brief use the same UTF-8 byte limits."
   @spec limit(field :: atom()) :: pos_integer()
+  def limit(field) when field in [:goal, :success, :constraints], do: Brief.limit(field)
   def limit(field), do: Map.fetch!(@limits, field)
+
+  @doc false
+  @spec effort?(level :: term()) :: boolean()
+  def effort?(level) do
+    is_binary(level) and byte_size(level) <= limit(:lead_effort) and String.valid?(level) and
+      level != "default" and Regex.match?(~r/\A[a-z0-9_-]+\z/, level)
+  end
 
   @doc "Enters the read-only workflow before the host can submit the first prompt."
   @spec begin(session :: Session.session(), spec :: map()) :: {:ok, String.t()} | {:error, term()}
@@ -20,7 +37,7 @@ defmodule Lemieux.CLI.TeamPlan do
          :ok <- ready(session),
          {:ok, workflow} <- Workflow.read(session),
          false <- Map.has_key?(workflow.value, "required_plan"),
-         brief = Map.new(@fields, &{Atom.to_string(&1), spec[&1]}),
+         brief = Map.new(fields(spec), &{Atom.to_string(&1), spec[&1]}),
          intent = %{"kind" => "team", "brief" => brief},
          {:ok, _} <- Workflow.enter(session, "planning", %{"required_plan" => intent}) do
       {:ok, draft(spec)}
@@ -69,17 +86,21 @@ defmodule Lemieux.CLI.TeamPlan do
     end
   end
 
+  defp fields(spec), do: @fields ++ Enum.filter(@optional, &Map.has_key?(spec, &1))
+
   defp validate(%{mode: mode} = spec) when mode in ~w(orchestrated swarm) do
-    if Enum.all?(@fields -- [:mode], &valid_text?(&1, spec[&1])),
+    if Enum.all?(fields(spec) -- [:mode], &valid_text?(&1, spec[&1])),
       do: :ok,
       else: {:error, :invalid_team_brief}
   end
 
   defp validate(_spec), do: {:error, :invalid_team_brief}
 
+  defp valid_text?(field, text) when field in [:lead_effort, :member_effort], do: effort?(text)
+
   defp valid_text?(field, text) do
     is_binary(text) and byte_size(text) <= limit(field) and String.valid?(text) and
-      (field in [:success, :constraints] or String.trim(text) != "")
+      (field in [:success, :constraints, :steps] or String.trim(text) != "")
   end
 
   @doc "Returns the exact proposed obligations, or an empty summary until a fresh draft exists."
@@ -109,7 +130,8 @@ defmodule Lemieux.CLI.TeamPlan do
   end
 
   defp brief(%{"required_plan" => %{"kind" => "team", "brief" => data}}) when is_map(data) do
-    spec = Map.new(@fields, &{&1, data[Atom.to_string(&1)]})
+    keys = @fields ++ Enum.filter(@optional, &Map.has_key?(data, Atom.to_string(&1)))
+    spec = Map.new(keys, &{&1, data[Atom.to_string(&1)]})
     with :ok <- validate(spec), do: {:ok, spec}
   end
 
@@ -193,8 +215,8 @@ defmodule Lemieux.CLI.TeamPlan do
 
   defp objective(spec) do
     """
-    Requested team mode is #{spec.mode}. The initial choices were #{spec.lead} for the lead
-    and #{spec.member} for new members. Current host settings can change after a restart.
+    Requested team mode is #{spec.mode}. The initial choices were #{choice(spec.lead, spec[:lead_effort])} for the lead
+    and #{choice(spec.member, spec[:member_effort])} for new members. Current host settings can change after a restart.
 
     Goal
     #{spec.goal}
@@ -207,12 +229,28 @@ defmodule Lemieux.CLI.TeamPlan do
     """
   end
 
+  defp choice(model, nil), do: model
+  defp choice(model, level), do: "#{model} (#{level} effort)"
+
+  defp proposed_steps(%{steps: steps}) when steps != "" do
+    """
+    Proposed steps from the planning conversation
+    #{steps}
+
+    Adapt these steps into assignments. Keep the agreed outcome and scope. Ask only about
+    unresolved choices that affect the work. These steps have not been approved for execution.
+    """
+  end
+
+  defp proposed_steps(_spec), do: ""
+
   defp draft(spec) do
     """
     Plan this team effort. Investigate with read-only tools. Do not delegate, start teammates,
     run commands or change files while planning.
 
     #{objective(spec)}
+    #{proposed_steps(spec)}
     Restate the goal and how you will know it is met. Check relevant files and existing work.
     Ask the person about material ambiguities before proposing a plan.
     Save the proposed assignments with todo. Include each owner's scope, disjoint writer paths,

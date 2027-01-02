@@ -9,6 +9,13 @@ API.
 
 ## Unreleased
 
+- Start a [planning conversation](docs/workflows.md#planning-with-an-approval-boundary)
+  with `/plan` or `/plan TOPIC`. Refine the brief in chat, review it with
+  **F5**, then use `/plan approve` to work solo or `/team` to fill in the
+  team wizard. Choose separate reasoning efforts for the lead and new
+  teammates on supported models.
+- Show saved briefs during discovery and skip optional memory lookups
+  that planning or review permissions would block.
 - Show Codex Pooler’s reported response cost or, when usage and an exact
   standard OpenAI tariff are available, a labeled API-equivalent estimate.
   Offer faster service tiers when the pool advertises them, and don’t offer

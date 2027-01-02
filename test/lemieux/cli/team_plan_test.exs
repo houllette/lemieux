@@ -306,6 +306,8 @@ defmodule Lemieux.CLI.TeamPlanTest do
     for invalid <- [
           %{@brief | goal: "\n"},
           %{@brief | mode: "automatic"},
+          Map.put(@brief, :lead_effort, ""),
+          Map.put(@brief, :member_effort, String.duplicate("x", 33)),
           %{@brief | success: String.duplicate("x", TeamPlan.limit(:success) + 1)},
           Map.delete(@brief, :lead)
         ] do

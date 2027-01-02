@@ -63,6 +63,7 @@ defmodule Lemieux.Agent.Team.Policy do
        %{
          settings: settings,
          profiles: profiles,
+         member_effort: opts[:member_effort],
          workspace: workspace,
          providers: Keyword.get(opts, :providers, %{}),
          clock: opts[:clock],
@@ -76,9 +77,17 @@ defmodule Lemieux.Agent.Team.Policy do
 
   defp valid_host?(opts) do
     is_map(Keyword.get(opts, :providers, %{})) and valid_workspace?(opts[:workspace]) and
+      valid_effort?(opts[:member_effort]) and
       (is_nil(opts[:authorize]) or is_function(opts[:authorize], 2)) and
       (is_nil(opts[:prepare]) or is_function(opts[:prepare], 2))
   end
+
+  defp valid_effort?(nil), do: true
+
+  defp valid_effort?({model, level}),
+    do: member_model?(model) and model not in ~w(lead auto) and text?(level, 32)
+
+  defp valid_effort?(_), do: false
 
   defp valid_workspace?(nil), do: true
 
@@ -128,6 +137,18 @@ defmodule Lemieux.Agent.Team.Policy do
       selected -> selected
     end
   end
+
+  @doc "The host's effort applies only to the original member selection and resolved model."
+  @spec member_effort(policy :: map(), context :: map()) :: String.t() | nil
+  def member_effort(%{member_effort: {model, level}} = policy, context) do
+    choice = selection(policy.settings, context)
+
+    if choice != "auto" and choice == policy.settings["member_model"] and
+         selected_model(policy, context, %{}) == model,
+       do: level
+  end
+
+  def member_effort(_, _), do: nil
 
   defp profiles?(profiles) when is_map(profiles) and map_size(profiles) <= 24,
     do: Enum.all?(profiles, &profile?/1)
@@ -198,7 +219,8 @@ defmodule Lemieux.Agent.Team.Policy do
           {:ok, map()} | {:error, atom()}
   def resolve(policy, context, profile, writer?, requested \\ nil) do
     with {:ok, spec} <- fetch(policy, profile, writer?),
-         {:ok, effort} <- effort(spec["reasoning_effort"], requested),
+         {:ok, effort} <-
+           effort(spec["reasoning_effort"] || member_effort(policy, context), requested),
          {:ok, provider} <- connection(policy, profile, context),
          tools = tools(spec, writer?),
          # Even a member without file tools needs a tool-capable route.

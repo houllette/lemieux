@@ -48,7 +48,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
             state :: TUI.t(),
             effects :: list(),
             typed ::
-              binary() | nil | {:queued, binary(), [binary()]} | {:direct, binary(), [binary()]}
+              binary()
+              | nil
+              | {:queued, binary(), [binary()]}
+              | {:direct, binary(), [binary()]}
+              | {:workflow, [binary()]}
           ) :: reply()
     def run(state, effects, typed) do
       Enum.reduce_while(effects, {:noreply, state}, fn
@@ -89,6 +93,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
       apply_command_decision(state, effect, decision)
     end
+
+    # Task titles and diff lines may contain @file references. They are
+    # generated instructions, never a request to attach those files.
+    defp prompt_effect(text, {:workflow, notes}),
+      do: {:prompt, text, [literal: true, authored_ranges: []], {:direct, notes}}
 
     defp prompt_effect(text, {source, typed, notes}) when source in [:queued, :direct],
       do: {:prompt, text, prompt_options(text, typed), {source, notes}}
@@ -258,6 +267,11 @@ if Code.ensure_loaded?(ExRatatui.App) do
     defp perform(state, {:prompt, text, opts, queued_notes}),
       do: PromptDispatch.start(state, text, opts, queued_notes)
 
+    # These commands can change the session's permissions before returning
+    # a prompt. Keep the next queued input behind that handoff.
+    defp perform(state, {kind, _} = effect) when kind in [:plan, :review],
+      do: Dispatch.perform(state, %{host(state) | run: &PromptDispatch.workflow/2}, effect)
+
     # A daemon can answer an earlier /provider long after the person has
     # selected another model. Only the current attempt may switch the session.
     defp perform(state, {:set_provider, _provider} = effect) do
@@ -420,6 +434,13 @@ if Code.ensure_loaded?(ExRatatui.App) do
 
     @doc false
     @spec answer(TUI.t(), term()) :: TUI.t()
+    def answer(state, {:send_prompt, _, _} = message) do
+      notes = state.conversation.pending_context
+      {conversation, effects} = Conversation.event(state.conversation, message)
+      {:noreply, next} = run(%{state | conversation: conversation}, effects, {:workflow, notes})
+      next
+    end
+
     def answer(state, message), do: Dispatch.answer(state, host(state), message)
 
     # A window is a proportion, and a proportion is a picture: the bands are what is

@@ -660,10 +660,10 @@ if Code.ensure_loaded?(ExRatatui.App) do
             %{
               type: :extension_state,
               payload: %{"namespace" => "lemieux.workflow", "value" => value}
-            }},
+            } = entry},
            effects
          ),
-         do: {TeamReview.observe(state, value), effects}
+         do: {state |> TeamReview.observe(value) |> PlanPanel.observe(entry), effects}
 
     # F5 can reopen a pending draft after /team swarm or /team orchestrate.
     # Leave an already displayed draft alone. Confirmation checks the mode

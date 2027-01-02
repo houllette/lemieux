@@ -77,7 +77,7 @@ if Code.ensure_loaded?(ExRatatui.App) do
           notice(state, "Send or remove queued prompts before switching sessions.")
 
         not allowed?(state, spec) ->
-          notice(state, "Check both model choices and the host's planning permissions.")
+          notice(state, "Check both model choices, effort levels and planning permissions.")
 
         true ->
           launch(state, spec)
@@ -90,12 +90,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       policy = Choices.command_policy(state)
 
       Conversation.command_decision(policy, {:plan, spec.goal}) == :allow and
+        allowed_effort?(state, spec.lead, spec[:lead_effort]) and
+        allowed_effort?(
+          state,
+          TeamModelChoices.effort_model(spec.member, spec.lead),
+          spec[:member_effort]
+        ) and
         Enum.all?([lead: spec.lead, model: spec.member], fn {target, value} ->
           state.catalog
           |> TeamModelChoices.matches(target, value, policy)
           |> Enum.any?(&(&1.value == value))
         end)
     end
+
+    defp allowed_effort?(_state, _model, nil), do: true
+    defp allowed_effort?(state, model, level), do: level in TeamModelChoices.efforts(state, model)
 
     defp launch(state, spec) do
       app = self()
@@ -146,13 +155,21 @@ if Code.ensure_loaded?(ExRatatui.App) do
       with {:ok, prompt} <- TeamPlan.begin(session, spec),
            true <- context.model == spec.lead,
            :ok <- Provider.validate_model(context.provider, spec.lead, Session.catalog(session)),
-           :ok <- Teams.select_model(session, spec.member, discovered) do
-        {details, sessions} = Lifecycle.team_details(session, resume)
+           :ok <- lead_effort(session, spec[:lead_effort]),
+           :ok <- Teams.select_model(session, spec.member, discovered),
+           {details, sessions} = Lifecycle.team_details(session, resume),
+           true <- spec[:member_effort] == get_in(details, [:team_models, :member_effort]) do
         {:ok, details, sessions, spec.goal, prompt}
       else
         false -> {:error, :model_unavailable}
         error -> error
       end
+    end
+
+    defp lead_effort(_session, nil), do: :ok
+
+    defp lead_effort(session, level) do
+      with {:ok, ^level} <- Session.set_reasoning_effort(session, level), do: :ok
     end
 
     @doc false

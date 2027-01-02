@@ -132,7 +132,7 @@ defmodule Lemieux.Extensions.Team.Tool do
       Map.put(
         @string,
         "description",
-        "Optional on spawn if the profile has no fixed thinking level. Must be supported by its model."
+        "Omit on spawn when the user or profile chose an effort. Otherwise use a level supported by the model."
       ),
     "task_id" =>
       Map.put(

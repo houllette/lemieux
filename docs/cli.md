@@ -342,7 +342,7 @@ endpoint contract differs from the public [Sign in with ChatGPT catalog](https:/
 | Shift-Up, F6, or click Tasks | Open native background tasks: status, live logs, cancellation and observation controls; in a multiline draft use F6 or the badge |
 | Shift-Up / Shift-Down in a multiline draft | Extend or shrink the text selection across visible lines, including soft-wrapped lines |
 | Shift-Down / Esc in Tasks | Close the task list or output inspector and return to the draft; nested forms keep their editing keys, with Esc going back |
-| F5 or click Todo List | Inspect all Todo items, including wrapped titles and subtasks; Esc closes |
+| F5 or click Todo List | Inspect the plan brief and all Todo items, including wrapped titles and subtasks. Esc closes |
 | Alt-M | Minimize or expand the pinned Todo List to a one-row summary |
 | Ctrl-O | Page through the full output of recent tool calls (less-style keys, ←/→ between outputs, q or Esc to close) |
 | Page Up / Page Down | Scroll the transcript a page |
@@ -496,6 +496,8 @@ links to the docs, issues and questions at the end.
 | `/approve [CALL_ID \| all]` | Run a tool call waiting for approval; bare, the oldest one |
 | `/deny [CALL_ID \| all] [REASON]` | Refuse a waiting tool call; the reason is what the model reads |
 | `/verify [on \| off]` | Show or switch the check that runs after a turn that edited files |
+| `/plan [TOPIC]` | [Plan together](workflows.md#planning-with-an-approval-boundary) with read-only tools. Start with a question or give a topic. Reply in chat to revise. Use F5 or `/plan show` to inspect, `/plan approve` to execute solo, `/team` for team setup, or `/plan end` to leave |
+| `/review working` or `/review staged` | [Review tracked changes](workflows.md#reviewing-a-selected-change) with read-only tools. Use `/review end` to exit |
 | `/subagents [on \| off]` | Offer or withhold the [repository scout](#delegated-repository-investigation) for this session |
 | `/team` or `/team swarm` | [Open the wizard](teams.md#start-a-team) in an ordinary session. In a team, `/team` [shows progress](teams.md#inspect-or-direct-the-work) and `/team swarm` enables claims |
 | `/team lead PROVIDER:MODEL` and `/team model PROVIDER:MODEL` | Choose the lead and new teammates independently. For teammates, `lead` follows the lead and `auto` restores role defaults |

@@ -4,7 +4,7 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
   import LemieuxTest.ContinuityFixtures
 
   alias Lemieux.{Contract, Entry, Harness, Memory, Request, Session, Transcript}
-  alias Lemieux.Extensions.{AgentMemory, Continuity, SourceMemory}
+  alias Lemieux.Extensions.{AgentMemory, Continuity, Planning, SourceMemory, Workflow}
   alias Lemieux.Extensions.SourceMemory.{Capture, Index}
   alias Lemieux.Providers.Scripted
 
@@ -50,6 +50,36 @@ defmodule Lemieux.Extensions.Continuity.RecallTest do
       policy: policy,
       options: [authorize: authorize, focus: focus, capture: capture, timeout_ms: 5_000]
     }
+  end
+
+  test "planning and review skip optional write-capable memory without masking real denials", c do
+    options =
+      Keyword.merge(c.options, focus: :local, capture: nil, agent_memory: [mode: :session])
+
+    {session, provider} =
+      open(c, answers(3), extensions: [Planning, {Continuity, options}, Workflow])
+
+    Agent.update(c.policy, &%{&1 | grant: :deny})
+
+    for phase <- ~w(planning review) do
+      assert {:ok, _} = Workflow.enter(session, phase)
+      prompt = say(session, c.task)
+      receipt = verified(session)
+      assert receipt["trigger_id"] == prompt.id
+      assert receipt["reason"] == "workflow_restricted"
+      assert receipt["outcome"] == "unqualified"
+      assert receipt["added_bytes"] == 0
+      refute receipt["delivered"]
+
+      refute Enum.any?(
+               List.last(Scripted.requests(provider)).tools,
+               &(Lemieux.Tool.name(&1) == "agent_memory")
+             )
+    end
+
+    assert {:ok, _} = Workflow.enter(session, "idle")
+    assert_withheld_after(session, provider, c.task, c.original, "unauthorized")
+    GenServer.stop(session)
   end
 
   @tag :disk_index

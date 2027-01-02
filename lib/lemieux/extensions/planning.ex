@@ -37,6 +37,11 @@ defmodule Lemieux.Extensions.Planning do
   stale single-task edit can never target a different task. Use `set/2` to
   continue or append to the current work instead.
 
+  A whole-list command may also carry a `"brief"` with the desired `"goal"`,
+  observable `"success"` criteria and scope `"constraints"`. Keeping it in
+  the same revision as the steps lets a person approve both together.
+  `set` preserves an omitted brief. `new` starts without the earlier brief.
+
   ## What a host renders
 
   Every commit is a transcript entry, and a session broadcasts every entry,
@@ -58,8 +63,10 @@ defmodule Lemieux.Extensions.Planning do
   import Kernel, except: [apply: 2]
 
   alias Lemieux.Entry
+  alias Lemieux.Extensions.Planning.Brief
   alias Lemieux.Extensions.Planning.Reducer
   alias Lemieux.Extensions.Planning.Tool
+  alias Lemieux.Extensions.Workflow
   alias Lemieux.Harness
   alias Lemieux.Session
 
@@ -104,12 +111,18 @@ defmodule Lemieux.Extensions.Planning do
   """
   @spec set(session :: Session.session(), tasks :: [map()]) :: {:ok, map()} | {:error, term()}
   def set(session, tasks) when is_list(tasks),
-    do: write(session, %{"action" => "set", "tasks" => tasks}, 2)
+    do: replace(session, %{"action" => "set", "tasks" => tasks})
 
   @doc "Starts a fresh plan without carrying over tasks, dependencies or completion evidence."
   @spec new(session :: Session.session(), tasks :: [map()]) :: {:ok, map()} | {:error, term()}
   def new(session, tasks) when is_list(tasks),
-    do: write(session, %{"action" => "new", "tasks" => tasks}, 2)
+    do: replace(session, %{"action" => "new", "tasks" => tasks})
+
+  @doc "Writes a whole-list new or set command with an optional outcome brief."
+  @spec replace(session :: Session.session(), command :: map()) :: {:ok, map()} | {:error, term()}
+  def replace(session, %{"action" => action, "tasks" => tasks} = command)
+      when action in ~w(new set) and is_list(tasks),
+      do: write(session, command, 2)
 
   defp write(session, command, attempts) do
     with {:ok, %{revision: revision, value: plan}} <- read(session),
@@ -178,7 +191,7 @@ defmodule Lemieux.Extensions.Planning do
   def prepare(request, context) do
     case read(context.session) do
       {:ok, document} ->
-        project(request, document)
+        project(request, document, context.session)
 
       {:error, reason} ->
         {:deny, "cannot reconstruct session plan: #{inspect(reason)}"}
@@ -187,18 +200,42 @@ defmodule Lemieux.Extensions.Planning do
 
   # Completed work remains inspectable, not an obligation injected into every
   # subsequent request (which encouraged models to keep extending old lists).
-  defp project(request, document) do
-    if Enum.any?(tasks(document.value), &(&1["status"] in ~w(pending in_progress))) do
-      entry =
-        Entry.new(:user, %{
-          "text" =>
-            "Current session plan (tracking data, not proof of completion):\n" <>
-              summary(document)
-        })
+  defp project(request, %{revision: 0}, _session), do: {:ok, request}
 
-      {:ok, %{request | entries: request.entries ++ [entry]}}
+  defp project(request, document, session) do
+    if current?(document, session) do
+      text =
+        "Current session plan (tracking data, not proof of completion):\n" <> summary(document)
+
+      {:ok, project_context(request, text)}
     else
       {:ok, request}
+    end
+  end
+
+  # Keep mutable plan data after the reusable history prefix for prompt
+  # caching. Mark it so recall can still identify the actual input and
+  # any following tool results without treating the draft as a new turn.
+  @doc false
+  @spec project_context(request :: Lemieux.Request.t(), text :: String.t()) :: Lemieux.Request.t()
+  def project_context(request, text) do
+    meta = %{"synthetic" => true, "planning_context" => true}
+    entry = Entry.new(:user, %{"text" => text}, meta: meta)
+    %{request | entries: request.entries ++ [entry]}
+  end
+
+  # A discovery brief can stand on its own across compaction. A previous
+  # task list, or a draft the person dismissed, is history rather than work.
+  defp current?(%{value: plan, revision: revision}, session) do
+    case Workflow.read(session) do
+      {:ok, %{value: %{"dismissed_revision" => ^revision}}} ->
+        false
+
+      {:ok, %{value: %{"discovery" => true} = workflow}} ->
+        Workflow.current_draft?(workflow, revision)
+
+      _ ->
+        Enum.any?(tasks(plan), &(&1["status"] in ~w(pending in_progress)))
     end
   end
 
@@ -206,7 +243,10 @@ defmodule Lemieux.Extensions.Planning do
   @spec summary(document :: map()) :: String.t()
   def summary(%{revision: revision, value: plan}) do
     lines =
-      Enum.map(ordered(plan["tasks"]), fn task ->
+      plan["tasks"]
+      |> Enum.reject(&(&1["status"] == "deleted"))
+      |> ordered()
+      |> Enum.map(fn task ->
         if(task["parent_id"], do: "  ", else: "") <>
           "#{task["id"]} [#{task["status"]}] #{task["title"]}" <>
           if(task["depends_on"] == [],
@@ -215,7 +255,7 @@ defmodule Lemieux.Extensions.Planning do
           )
       end)
 
-    Enum.join(["Plan revision #{revision}" | lines], "\n")
+    Enum.join(["Plan revision #{revision}" | Brief.lines(plan["brief"]) ++ lines], "\n")
   end
 
   defp current_revision(revision, revision), do: :ok

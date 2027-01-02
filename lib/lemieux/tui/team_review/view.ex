@@ -136,6 +136,8 @@ if Code.ensure_loaded?(ExRatatui.App) do
       member = get_in(state.session_view, [:team_models, :member]) || spec.member
       lead = state.conversation.model || spec.lead
 
+      member_effort = member_effort(state, member, lead, spec)
+
       [
         title:
           if(state.modal.review[:interrupted?],
@@ -147,9 +149,14 @@ if Code.ensure_loaded?(ExRatatui.App) do
         text: success(spec.success),
         title: if(spec.constraints != "", do: "Scope and limits"),
         text: if(spec.constraints != "", do: spec.constraints),
-        title: "Lead · #{lead}   Members · #{member}",
+        title: if(spec[:steps] not in [nil, ""], do: "Original outline"),
+        text: spec[:steps],
+        title:
+          "Lead · #{model(lead, state.conversation.reasoning_effort)}   Members · #{model(member, member_effort)}",
         text: changed("Lead", spec.lead, lead),
         text: changed("Member", spec.member, member),
+        text: changed_effort("Lead", spec[:lead_effort], state.conversation.reasoning_effort),
+        text: changed_effort("Member", spec[:member_effort], member_effort),
         title: "Proposed assignments",
         text: assignments(summary),
         title: if(state.modal.review[:note], do: "Lead's notes"),
@@ -158,6 +165,20 @@ if Code.ensure_loaded?(ExRatatui.App) do
       |> Enum.reject(fn {_, text} -> is_nil(text) end)
       |> Enum.flat_map(&wrapped(&1, max(width, 2)))
     end
+
+    defp member_effort(_state, "lead", lead, spec) when lead != spec.lead, do: nil
+
+    defp member_effort(state, _, _, _),
+      do: get_in(state.session_view, [:team_models, :member_effort])
+
+    defp model(name, level) when level in [nil, "default"], do: name
+    defp model(name, level), do: "#{name} · #{level}"
+
+    defp changed_effort(_role, nil, _current), do: nil
+    defp changed_effort(_role, level, level), do: nil
+
+    defp changed_effort(role, previous, current),
+      do: "#{role} effort changed from #{previous} to #{current || "role defaults"}."
 
     defp success(""), do: "Check the lead's proposed verification steps."
     defp success(criteria), do: criteria

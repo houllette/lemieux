@@ -1,6 +1,6 @@
 defmodule Lemieux.Conversation.Command.Plan do
   @moduledoc """
-  `/plan [TOPIC | approve | edit TOPIC | export PATH | end]`.
+  `/plan [TOPIC | show | approve | edit TOPIC | export PATH | end]`.
 
   The person approves a concrete stored revision. Starting or editing a plan
   restricts tools before the prompt is submitted; ending planning does not
@@ -19,7 +19,7 @@ defmodule Lemieux.Conversation.Command.Plan do
   def spec,
     do: %{
       name: "plan",
-      description: "inspect, draft, approve or export a plan",
+      description: "start a planning conversation or review the current draft",
       accepts_arguments?: true,
       action: {:plan, ""}
     }
@@ -33,24 +33,24 @@ defmodule Lemieux.Conversation.Command.Plan do
     do: Dispatch.say(acc, host, "no session is running")
 
   def perform(acc, host, {:plan, arguments}) do
-    session = host.session
-    context = %{cwd: Dispatch.cwd(host), environment: Dispatch.environment(host)}
-    Dispatch.run(acc, host, fn -> action(session, context, arguments) end)
+    Dispatch.run(acc, host, fn -> action(host, arguments) end)
   end
 
-  defp action(session, _cwd, "") do
+  defp action(%{session: session}, "") do
     case TeamPlan.review(session) do
       {:ok, %{summary: ""}} -> waiting_for_draft()
       {:ok, _} -> {:team_review, session, :open}
-      :none -> inspect_plan(session)
+      :none -> start_or_inspect(session)
       error -> failed(error)
     end
   end
 
+  defp action(%{session: session}, "show"), do: inspect_plan(session)
+
   # A command can be queued before the lead saves a draft or supplied as
   # a startup prompt on resume. Only the screen showing the actual draft
   # can bind approval to the revision the person has seen.
-  defp action(session, _cwd, "approve") do
+  defp action(%{session: session}, "approve") do
     case TeamPlan.review(session) do
       {:ok, %{summary: ""}} -> waiting_for_draft()
       {:ok, _} -> {:team_review, session, :open}
@@ -59,47 +59,50 @@ defmodule Lemieux.Conversation.Command.Plan do
     end
   end
 
-  defp action(session, _cwd, "end") do
+  defp action(%{session: session}, "end") do
     case Workflow.enter(session, "idle") do
       {:ok, %{value: %{"required_plan" => _}}} ->
         {:said, "Planning ended. Use /plan edit with your instructions to draft a new team plan."}
 
       {:ok, _document} ->
-        {:said, "planning ended; no plan was approved"}
+        {:said, "planning ended without approval"}
 
       error ->
         failed(error)
     end
   end
 
-  defp action(session, %{cwd: cwd, environment: environment}, "export " <> path) do
+  defp action(%{session: session} = host, "export " <> path) do
     path = String.trim(path)
 
-    with {:ok, plan} <- Planning.read(session),
+    with {:ok, workflow} <- Workflow.read(session),
+         {:ok, plan} <- Planning.read(session),
+         true <- Workflow.current_draft?(workflow.value, plan.revision),
          {:ok, _effect} <-
            Environment.write_file(
-             environment,
-             cwd,
+             Dispatch.environment(host),
+             Dispatch.cwd(host),
              path,
              "# Plan\n\n" <> Planning.summary(plan) <> "\n"
            ) do
       {:said, "exported plan revision #{plan.revision} to #{path}"}
     else
+      false -> {:said, "No draft to export yet. Continue planning in chat."}
       error -> failed(error)
     end
   end
 
-  # Wizard feedback is data. Recursively dispatching "edit approve" would
-  # approve the previous draft instead of asking the lead to revise it.
-  defp action(session, cwd, "edit " <> topic),
-    do: propose(session, topic, fn -> action(session, cwd, topic) end)
+  # Feedback is data. Recursively dispatching "edit approve" would approve
+  # the previous draft instead of asking for a revision.
+  defp action(%{session: session}, "edit " <> topic),
+    do: propose(session, String.trim(topic), :revise)
 
-  defp action(session, _cwd, topic), do: propose(session, topic, fn -> draft(session, topic) end)
+  defp action(%{session: session}, topic), do: propose(session, topic, :start)
 
-  defp propose(session, topic, ordinary) do
+  defp propose(session, topic, intent) do
     case TeamPlan.revise(session, topic) do
       {:ok, prompt} -> {:team_review, session, {:revision_prompt, prompt}}
-      {:error, :not_team_plan} -> ordinary.()
+      {:error, :not_team_plan} -> draft(session, topic, intent)
       error -> failed(error)
     end
   end
@@ -108,33 +111,100 @@ defmodule Lemieux.Conversation.Command.Plan do
     {:said, "No new team draft to approve. Use /plan edit with instructions for the lead."}
   end
 
+  defp start_or_inspect(session) do
+    case Workflow.read(session) do
+      {:ok, %{value: %{"required_plan" => _}}} -> inspect_plan(session)
+      {:ok, %{value: %{"phase" => "planning"} = workflow}} -> resume_or_inspect(session, workflow)
+      {:ok, _} -> draft(session, nil, :start)
+      error -> failed(error)
+    end
+  end
+
+  # Earlier terminal versions could save a topic without submitting its
+  # prompt. A bare /plan lets those sessions pick up where they stopped.
+  defp resume_or_inspect(session, workflow) do
+    case Planning.read(session) do
+      {:ok, %{revision: 0}} -> draft(session, workflow["topic"], :start)
+      {:ok, plan} -> show(workflow, plan)
+      error -> failed(error)
+    end
+  end
+
   defp inspect_plan(session) do
     with {:ok, workflow} <- Workflow.read(session), {:ok, plan} <- Planning.read(session) do
-      {:said, "plan: #{workflow.value["phase"]}\n" <> Planning.summary(plan)}
+      show(workflow.value, plan)
     else
       error -> failed(error)
     end
   end
 
+  defp show(workflow, plan),
+    do: {:said, "plan: #{workflow["phase"]}\n" <> describe_plan(workflow, plan)}
+
+  defp describe_plan(%{"required_plan" => _}, plan), do: Planning.summary(plan)
+
+  defp describe_plan(%{"phase" => "planning"} = workflow, plan) do
+    if plan.revision > 0 and Workflow.current_draft?(workflow, plan.revision) do
+      approval = if Planning.tasks(plan.value) == [], do: "", else: "/plan approve to execute · "
+
+      Planning.summary(plan) <>
+        "\nReply to revise · " <> approval <> "/team for setup · /plan end to leave"
+    else
+      topic = if workflow["topic"], do: "Topic: #{workflow["topic"]}\n", else: ""
+
+      topic <>
+        "No draft saved yet. Reply to continue, /plan edit TOPIC to revise, or /plan end to leave."
+    end
+  end
+
+  defp describe_plan(_workflow, %{value: %{"tasks" => []} = value})
+       when not is_map_key(value, "brief"),
+       do: "No tasks saved yet. Use /plan to start planning."
+
+  defp describe_plan(_workflow, plan), do: Planning.summary(plan)
+
   defp approve(session) do
-    with {:ok, _workflow} <- Workflow.approve(session), {:ok, plan} <- Planning.read(session) do
+    with {:ok, plan} <- Planning.read(session),
+         {:ok, _workflow} <- Workflow.approve(session, plan.revision) do
       {:send_prompt,
        "Execute this human-approved plan under the current host permissions:\n" <>
          Planning.summary(plan), "approved plan revision #{plan.revision}"}
     else
+      {:error, :no_plan_to_approve} ->
+        {:said, "No draft to approve. Keep chatting and ask for concrete steps."}
+
+      error ->
+        failed(error)
+    end
+  end
+
+  defp draft(session, topic, intent) do
+    details = if topic, do: %{"discovery" => true, "topic" => topic}, else: %{"discovery" => true}
+
+    with {:ok, prompt} <- kickoff(session, topic, intent),
+         {:ok, _document} <- Workflow.enter(session, "planning", details) do
+      {:send_prompt, prompt,
+       "Planning · read-only · reply to refine the goal · F5 inspect · /plan end to leave"}
+    else
       error -> failed(error)
     end
   end
 
-  defp draft(session, topic) do
-    case Workflow.enter(session, "planning", %{"topic" => topic}) do
-      {:ok, _document} ->
-        {:send_prompt,
-         "Investigate and draft a concrete plan for: #{topic}. Record tasks with todo. Stop for human approval before executing.",
-         "planning: #{topic}"}
+  defp kickoff(_session, nil, :start) do
+    {:ok,
+     "Start a new planning conversation. Ask me what outcome I want and wait for my answer. " <>
+       "If the conversation suggests a goal, check it with me first. Do not assume an earlier task list is the goal."}
+  end
 
-      error ->
-        failed(error)
+  defp kickoff(_session, topic, :start),
+    do: {:ok, "Help me clarify the outcome and shape a plan together.\n\n" <> topic}
+
+  defp kickoff(session, feedback, :revise) do
+    with {:ok, previous} <- Planning.read(session) do
+      {:ok,
+       "Revise this draft with me using todo set.\n" <>
+         Planning.summary(previous) <>
+         "\n\nMy feedback\n" <> feedback}
     end
   end
 
